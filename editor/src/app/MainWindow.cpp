@@ -1,6 +1,8 @@
+#include <QToolButton>
 #include <QCloseEvent>
 #include "MainWindow.h"
 #include "ProjectManager.h"
+#include "../core/compiler/XcodeIo.h"
 
 #include <QApplication>
 #include <QMenuBar>
@@ -834,7 +836,7 @@ void MainWindow::setupToolBar()
         { "set",    "Set Coil  -(S)-",                  Mode_AddCoil_S,     false },
         { "rst",    "Reset Coil  -(R)-",                Mode_AddCoil_R,     false },
         { "fb",     "Function Block",                   Mode_AddFuncBlock,  false },
-        { "wire",   "Wire Connection",                  Mode_AddWire,       false },
+        { "wire",   "连线：点击端口开始，点击空白添加直角折点，点击目标端口完成\nSpace 切换转向 · Backspace 回退 · Esc 取消", Mode_AddWire, false },
     };
 
     for (const auto& e : ldTools) {
@@ -854,6 +856,20 @@ void MainWindow::setupToolBar()
         });
     }
 
+    auto* sfcMenu=new QMenu(tr("SFC 图元"),this);
+    const QStringList sfcNames{tr("步"),tr("转换"),tr("动作块"),tr("跳转"),tr("选择分支"),tr("选择合并"),tr("并行分支"),tr("并行合并")};
+    for(int i=0;i<sfcNames.size();++i) {
+        const auto mode=static_cast<EditorMode>(Mode_SfcStep+i);
+        auto* action=sfcMenu->addAction(sfcNames[i]); action->setCheckable(true);
+        modeGroup->addAction(action); m_ldModeActions[mode]=action;
+        connect(action,&QAction::triggered,this,[this,mode]{if(m_scene) m_scene->setMode(mode);});
+    }
+    m_sfcInsertAction=tb->addAction(QIcon(":/images/SFC.png"),tr("SFC 图元"));
+    m_sfcInsertAction->setMenu(sfcMenu); m_ldToolActions<<m_sfcInsertAction;
+    if(auto* button=qobject_cast<QToolButton*>(tb->widgetForAction(m_sfcInsertAction))) {
+        button->setPopupMode(QToolButton::InstantPopup); button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    }
+
     // 初始状态：没有任何视图激活，先隐藏全部 LD 工具
     for (QAction* a : m_ldToolActions) a->setVisible(false);
 }
@@ -865,6 +881,12 @@ void MainWindow::onLdModeChanged(EditorMode mode)
 {
     for (auto it = m_ldModeActions.begin(); it != m_ldModeActions.end(); ++it)
         it.value()->setChecked(it.key() == mode);
+    if (mode >= Mode_SfcStep)
+        statusBar()->showMessage(tr("SFC：点击画布放置图元，双击编辑属性；Esc 返回选择模式"));
+    else if (mode == Mode_AddWire)
+        statusBar()->showMessage(tr("连线：端口 → 折点 → 目标端口；Space 切换转向，Backspace 回退，Esc/右键取消"));
+    else if (mode == Mode_Select)
+        statusBar()->showMessage(tr("选中连线可拖动线段和方形折点；圆形端点可重连，Alt 精细调整，右键添加绕行或重置路径"), 10000);
 }
 
 // ============================================================
@@ -1221,6 +1243,11 @@ void MainWindow::setupCentralArea()
              pou->language == PouLanguage::FBD ||
              pou->language == PouLanguage::SFC) && m_scene && !m_scene->isReadOnly();
         for (QAction* a : m_ldToolActions) a->setVisible(isGraphical);
+        const bool sfc=isGraphical && m_scene->isSfc();
+        for(auto it=m_ldModeActions.begin();it!=m_ldModeActions.end();++it)
+            it.value()->setVisible(isGraphical && (it.key()==Mode_Select || it.key()==Mode_AddWire ||
+                (sfc ? it.key()>=Mode_SfcStep : it.key()<Mode_SfcStep)));
+        if(m_sfcInsertAction) m_sfcInsertAction->setVisible(sfc);
 
         // 根据视图类型连接 Undo/Redo 使能信号
         if (isGraphical && m_scene) {
@@ -2033,7 +2060,7 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
 
         auto* view = new LadderView();
         view->setScene(scene);
-        if (scene->isReadOnly()) view->setToolTip("SFC preview — graphical editing is not supported yet.");
+        if(scene->isSfc()) view->setToolTip(tr("SFC：从工具栏或右键添加图元；双击修改属性。流程从上到下，步右侧端口连接动作块。"));
 
         if (!m_scene) m_scene = scene;
 
@@ -2580,8 +2607,8 @@ void MainWindow::buildProject()
             QString(WASI_SDK_DIR),
         };
         for (const QString& p : candidates) {
-            if (QFileInfo(p + "/bin/clang").exists())
-                return p;
+            if (!p.isEmpty() && QFileInfo(p + "/bin/clang").isExecutable() &&
+                (QFileInfo(p + "/share/wasi-sysroot/include/stdio.h").exists() || QFileInfo(p + "/share/wasi-sysroot/include/wasm32-wasi/stdio.h").exists())) return p;
         }
         return {};
     };
@@ -2612,6 +2639,12 @@ void MainWindow::buildProject()
             return;
         }
         driver  = doc.object();
+        const auto supported = driver["mode"];
+        const bool supports = supported.isArray() ? supported.toArray().contains(m_project->mode) : supported.toString()==m_project->mode;
+        if (!supports) {
+            m_consoleEdit->appendPlainText(QString("Error: target %1 does not support %2").arg(driver["name"].toString(),m_project->mode));
+            statusBar()->showMessage("Build failed: unsupported target mode.",4000); return;
+        }
         // 根据项目编译模式（NCC/XCODE）读取对应的 compiler 子节
         const QString modeKey = m_project->mode.toLower(); // "ncc" or "xcode"
         compObj = driver["compiler"][modeKey].toObject();
@@ -2630,7 +2663,8 @@ void MainWindow::buildProject()
         if (wasiSdkDir.isEmpty()) {
             m_consoleEdit->appendPlainText(
                 "       Error: WASI-SDK not found.\n"
-                "       Set WASI_SDK_DIR to a native WASI-SDK installation, or install one at:\n"
+                "       Run python3 editor/tools/install_wasi_sdk.py, or set WASI_SDK_DIR.\n"
+                "       Default installation:\n"
                 "       " + QString(WASI_SDK_DIR));
             statusBar()->showMessage("Build failed.", 4000);
             return;
@@ -2668,6 +2702,17 @@ void MainWindow::buildProject()
         }
         m_consoleEdit->appendPlainText("       OK");
 
+        const QString ioFile = buildDir + "/plc_io.c";
+        try {
+            QFile locations(outDir+"/LOCATED_VARIABLES.h");
+            if(!locations.open(QIODevice::ReadOnly)) throw QString("Cannot read located variable declarations");
+            const auto code=xcodeIoSource(QString::fromUtf8(locations.readAll()),compObj["di_count"].toInt(0),compObj["do_count"].toInt(0));
+            QFile io(ioFile);
+            if(!io.open(QIODevice::WriteOnly|QIODevice::Truncate) || io.write(code.toUtf8())!=code.toUtf8().size()) throw QString("Cannot write XCODE I/O bindings");
+        } catch(const QString& error) {
+            m_consoleEdit->appendPlainText("Error: "+error); return;
+        }
+
         // Step 5/5: wasi-clang → .wasm
         m_consoleEdit->appendPlainText("[ 5/5 ] Compiling to WASM (wasi-clang) ...");
         {
@@ -2694,7 +2739,7 @@ void MainWindow::buildProject()
             // 注意：WASI sysroot 自带 time.h，不需要 -include time.h
 
             // 源文件
-            args << wrapperFile << iecSources;
+            args << wrapperFile << ioFile << iecSources;
 
             // 输出
             args << "-o" << wasmFile;
@@ -2719,7 +2764,7 @@ void MainWindow::buildProject()
             const QString ccErr = QString::fromUtf8(proc.readAllStandardError()).trimmed();
             if (!ccOut.isEmpty()) m_consoleEdit->appendPlainText(ccOut);
             if (!ccErr.isEmpty()) m_consoleEdit->appendPlainText(ccErr);
-            if (proc.exitCode() != 0) {
+            if (proc.exitStatus()!=QProcess::NormalExit || proc.exitCode() != 0) {
                 m_consoleEdit->appendPlainText("       WASM compilation FAILED.");
                 statusBar()->showMessage("Build failed.", 4000);
                 return;
@@ -2735,6 +2780,9 @@ void MainWindow::buildProject()
                 return;
             }
             const QByteArray wasmBytes = wasmIn.readAll();
+            if(wasmBytes.left(8)!=QByteArray::fromHex("0061736d01000000")) {
+                m_consoleEdit->appendPlainText("Error: compiler did not produce valid WASM bytecode"); return;
+            }
 
             QFile imageOut(imageFile);
             if (!imageOut.open(QFile::WriteOnly | QFile::Truncate)) {
@@ -2752,7 +2800,7 @@ void MainWindow::buildProject()
         qint64 wasmSize = QFileInfo(wasmFile).size();
         qint64 imageSize = QFileInfo(imageFile).size();
         const QJsonObject memMap = driver["memory_map"].toObject();
-        const qint64 maxImageSize = qint64(memMap["user_flash_size_kb"].toInt(0)) * 1024;
+        const qint64 maxImageSize = compObj["max_image_bytes"].toInteger(qint64(memMap["user_flash_size_kb"].toInt(0))*1024);
         if (maxImageSize > 0 && imageSize > maxImageSize) {
             m_consoleEdit->appendPlainText(
                 QString("       Error: XCODE image too large: %1 bytes / %2 max")
@@ -2967,6 +3015,21 @@ void MainWindow::downloadProject()
     }
 
     DownloadDialog dlg(this);
+    if(m_project) {
+        const QString driverName = m_project->driver.isEmpty() ? (m_project->targetType=="Embedded" ? "lpc824" : m_project->targetType=="Mac" ? "macos" : "linux") : m_project->driver;
+        for(const auto& root : {QCoreApplication::applicationDirPath()+"/drivers",QString(DRIVERS_DIR)}) {
+            QFile file(root+"/"+driverName+"/driver.json");
+            if(!file.open(QIODevice::ReadOnly)) continue;
+            const auto driver=QJsonDocument::fromJson(file.readAll()).object();
+            const auto modes=driver["mode"];
+            const auto supports=[&](const QString& mode) {return modes.isArray() ? modes.toArray().contains(mode) : modes.toString()==mode;};
+            dlg.setAllowedModes((supports("NCC") ? 1 : 0) | (supports("XCODE") ? 2 : 0));
+            const auto compiler=driver["compiler"].toObject()[m_project->mode.toLower()].toObject();
+            const auto limit=compiler["max_image_bytes"].toInteger(driver["memory_map"].toObject()["user_flash_size_kb"].toInteger()*1024);
+            if(limit>0) dlg.setImageLimit(limit);
+            break;
+        }
+    }
     if (!m_lastBuildOutput.isEmpty() && QFileInfo::exists(m_lastBuildOutput)) {
         dlg.setBinaryPath(m_lastBuildOutput);
     } else {

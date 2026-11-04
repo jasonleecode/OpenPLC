@@ -61,8 +61,12 @@ set(PROJECT_SOURCES
     src/editor/scene/LadderView.cpp
     src/editor/scene/LadderView.h
     src/editor/scene/PlcOpenViewer.h
+    src/editor/scene/WireGeometry.h
     src/editor/scene/PlcOpenViewer.cpp
     src/editor/scene/PlcOpenSerialization.cpp
+    src/editor/items/SfcItem.h
+    src/editor/items/SfcItem.cpp
+    src/core/models/SfcGraph.h
     src/editor/items/BaseItem.h
     src/editor/items/ContactItem.h
     src/editor/items/ContactItem.cpp
@@ -74,6 +78,7 @@ set(PROJECT_SOURCES
     src/core/compiler/CodeGenerator.cpp
     src/core/compiler/StGenerator.h
     src/core/compiler/StGenerator.cpp
+    src/core/compiler/GraphTypes.h
     src/sim/simdebugsession.h
     src/sim/simdebugsession.cpp
     src/sim/smartsim.h
@@ -135,6 +140,8 @@ target_compile_definitions(TiZi PRIVATE
     LIBRARY_XML_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/conf/library.xml"
     MATIEC_DIR="${TIZI_MATIEC_DIR}"
     SIM_RUNTIME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/sim_runtime"
+    XCODE_RUNTIME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../runtime"
+    WAMR_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/wasm_linux"
     DRIVERS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/drivers"
     WASI_SDK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/wasm/wasi-sdk"
 )
@@ -183,6 +190,11 @@ if(TIZI_BUILD_TESTS)
     target_compile_definitions(TiZiPersistenceTests PRIVATE ${EDITOR_DEFINITIONS}
         TIZI_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(TiZiPersistenceTests PRIVATE ${EDITOR_LIBRARIES} Qt6::Test)
+    add_executable(TiZiProtocolTests tests/protocol_test.cpp src/comm/PlcProtocol.cpp src/comm/TcpTransport.cpp src/comm/IPlcTransport.h)
+    target_compile_definitions(TiZiProtocolTests PRIVATE TIZI_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(TiZiProtocolTests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+    add_test(NAME editor_protocol COMMAND TiZiProtocolTests)
+    set_tests_properties(editor_protocol PROPERTIES TIMEOUT 60)
     add_test(NAME editor_persistence COMMAND TiZiPersistenceTests)
     set_tests_properties(editor_persistence PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
     add_executable(TiZiTypeSemanticsTests tests/type_semantics_test.cpp
@@ -191,4 +203,18 @@ if(TIZI_BUILD_TESTS)
     target_link_libraries(TiZiTypeSemanticsTests PRIVATE Qt6::Core Qt6::Xml Qt6::Test)
     add_test(NAME editor_type_semantics COMMAND TiZiTypeSemanticsTests)
     set_tests_properties(editor_type_semantics PROPERTIES TIMEOUT 120)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(TiZiStgen tests/stgen_cli.cpp src/core/compiler/StGenerator.cpp)
+    target_include_directories(TiZiStgen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(TiZiStgen PRIVATE Qt6::Core Qt6::Xml)
+    target_compile_definitions(TiZiStgen PRIVATE LIBRARY_XML_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/conf/library.xml")
+    add_test(NAME editor_graph_semantics COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/audit_graph_compiler.py
+        --stgen $<TARGET_FILE:TiZiStgen> --output ${CMAKE_CURRENT_BINARY_DIR}/graph-semantics
+        --matiec ${TIZI_MATIEC_DIR})
+    set_tests_properties(editor_graph_semantics PROPERTIES TIMEOUT 120)
+    add_test(NAME editor_xcode COMMAND ${CMAKE_COMMAND} -E env
+        "TIZI_TEST_BIN=$<TARGET_FILE:TiZiPersistenceTests>"
+        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_xcode_pipeline.py)
+    set_tests_properties(editor_xcode PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
 endif()

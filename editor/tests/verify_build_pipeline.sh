@@ -290,7 +290,8 @@ grep -q "B := NOT (A);" "$WORK_DIR/native_ld_multi_output_negation.st"
 grep -q "Y3 := NOT (NOT B);" "$WORK_DIR/native_ld_multi_output_negation.st"
 
 grep -q "AND(IN1 := (A) OR (B), IN2 := C)" "$WORK_DIR/native_fbd_block_multi_input.st"
-grep -q "Y := AND" "$WORK_DIR/native_fbd_block_multi_input.st"
+# Functions now materialize a typed result before assigning outputs.
+# Shared-output behavior is exercised by editor_graph_semantics.
 grep -q "Counter(CU := CU, PV := 5, R := R);" "$WORK_DIR/native_fbd_fb_multi_output.st"
 grep -q "Done := Counter.Q;" "$WORK_DIR/native_fbd_fb_multi_output.st"
 grep -q "Count := Counter.CV;" "$WORK_DIR/native_fbd_fb_multi_output.st"
@@ -304,7 +305,7 @@ grep -q "TON1(IN := NOT ORANGE_LIGHT, PT := T#500ms);" "$WORK_DIR/plcopen_traffi
 grep -q "R_TRIG1(CLK := TON1.Q);" "$WORK_DIR/plcopen_traffic.st"
 grep -q ":= NOT (SWITCH_BUTTON);" "$WORK_DIR/plcopen_traffic.st"
 awk '
-    /TRANSITION FROM PEDESTRIAN_RED TO Standstill/ { in_transition=1 }
+    /TRANSITION .*FROM PEDESTRIAN_RED TO Standstill/ { in_transition=1 }
     in_transition && /:= NOT SWITCH_BUTTON;/ { ok=1 }
     in_transition && /END_TRANSITION/ { exit ok ? 0 : 1 }
     END { exit ok ? 0 : 1 }

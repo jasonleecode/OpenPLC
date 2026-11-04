@@ -4,6 +4,8 @@
 editor/build/
 **/.tizi_sim/
 runtime/build/
+editor/tools/wasm/wasi-sdk/*
+editor/tools/wasm/.wasi-install-*/
 
 # Compiled Object files
 *.slo
@@ -43,3 +45,6 @@ runtime/build/
 
 # debug information files
 *.dwo
+
+# Python regression tooling
+__pycache__/

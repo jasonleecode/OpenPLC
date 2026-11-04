@@ -27,7 +27,6 @@ Flash 地址映射：
 ├─────────────────────────────────┤
 │  0x00004000  UserLogic B  16KB  │  ← 由 Editor 通过串口动态更新
 │  (扇区 16-31)                   │     NCC: UserLogic_t 接口表 + ARM 代码
-│                                 │     XCODE: XCODE 头 + .wasm 字节码
 └─────────────────────────────────┘
 
 SRAM 地址映射：
@@ -42,7 +41,7 @@ SRAM 地址映射：
 
 ## 编译模式
 
-Runtime A 支持两种模式（通过 `make MODE=` 切换），决定如何执行 B 区内容：
+此目录的 LPC824 固件只支持 NCC。XCODE 引擎供资源充足的平台集成，不是 LPC824 的可选运行模式。
 
 ### NCC 模式（默认）
 
@@ -67,9 +66,11 @@ typedef struct {
 } UserLogic_t;
 ```
 
-### XCODE 模式
+### XCODE 引擎（资源充足的平台）
 
-B 区为 WASM 字节码，Runtime A 内嵌 WAMR（WebAssembly Micro Runtime）解释执行，调用 `.wasm` 导出的 `plc_init()` / `plc_run(ms)` 函数。
+`app/xcode_runner.h` 提供 `xcode_runner_load(image, size, api)`、`xcode_runner_loop(ms)`、`xcode_runner_shutdown()` 和 `xcode_runner_error()`。使用 WAMR 2.4.3，加载时验证镜像并分配可写副本，失败释放资源；运行异常返回 false 并停止该实例。平台调度器据此停止扫描并显示错误。
+
+默认池为 1 MiB、执行栈 64 KiB、镜像上限 1 MiB，可通过 `XCODE_HEAP_SIZE`、`XCODE_STACK_SIZE`、`XCODE_MAX_IMAGE_SIZE` 按目标预算配置。预算不足会返回错误，不能用 LPC824 的 8 KB RAM 配置。每次扫描从 `tizi.get_di` 读取输入，扫描后通过 `tizi.set_do` 写输出；当前支持 BOOL `%IX0.n`/`%QX0.n`（桌面 driver 为 4 入/4 出），无回调或索引越界会终止扫描。宿主需提供与 driver 一致的真实 I/O 回调。
 
 ```
 B 区布局（XCODE）:
@@ -115,8 +116,7 @@ runtime/
 # NCC 模式（默认）
 make
 
-# XCODE 模式（内嵌 WAMR）
-make MODE=XCODE
+# LPC824 使用 NCC；XCODE 引擎由资源充足目标独立集成
 
 # 查看 ELF 段大小
 make dump
@@ -164,20 +164,14 @@ typedef struct {
 
 ---
 
-## WAMR 配置（XCODE 模式）
-
-WAMR 源码位于 `../library/wasm/`，编译时以纯解释模式（Interpreter Only）链接，不使用 AOT / JIT：
-
-| 宏 | 值 |
-|----|----|
-| `WASM_ENABLE_INTERP` | 1 |
-| `WASM_ENABLE_AOT` | 0 |
-| `WASM_ENABLE_FAST_JIT` | 0 |
-| `WASM_ENABLE_LIBC_WASI` | 0 |
-| `WASM_ENABLE_MULTI_MODULE` | 0 |
-
-可通过 `WAMR_ROOT` 变量覆盖 WAMR 路径：
+## XCODE 回归与目标集成
 
 ```bash
-make MODE=XCODE WAMR_ROOT=/path/to/wamr
+# 仓库根目录；使用 Linux WAMR 静态库编译生产引擎并验证它
+python3 editor/tools/install_wasi_sdk.py
+REQUIRE_XCODE_TOOLS=1 bash editor/tests/verify_xcode_pipeline.sh
 ```
+
+测试覆盖真实编辑器 Build、重复加载、同实例扫描、BOOL I/O、不可变镜像、坏头部、错误导出签名、运行异常与内存不足。目标整机仍需独立移植 WAMR 平台层、调度、I/O 和下载存储；这里没有把测试 TCP 服务当成设备 Runtime。
+
+下载协议新增 `CAPABILITIES (0x13)` 和 `VERIFY32 (0x06)`。LPC824 只报告 NCC、16 KiB 和 256 字节页；未实现能力查询的旧设备回退到同样的 NCC 限制。支持 XCODE 的平台需报告其实际容量和模式，并实现 32 位长度校验。详见 [XCODE 修复记录](../docs/editor-xcode-audit.md)。

@@ -17,9 +17,13 @@ extern void config_init__(void);
 extern void config_run__(unsigned long tick);
 
 static unsigned long s_tick = 0;
+extern void plc_read_inputs(void);
+extern void plc_write_outputs(void);
 
 __attribute__((visibility("default")))
 void plc_init(void) {
+    s_tick = 0;
+    __CURRENT_TIME.tv_sec = 0; __CURRENT_TIME.tv_nsec = 0;
     config_init__();
 }
 
@@ -27,5 +31,7 @@ __attribute__((visibility("default")))
 void plc_run(uint32_t ms) {
     __CURRENT_TIME.tv_sec  = (long)(ms / 1000u);
     __CURRENT_TIME.tv_nsec = (long)((ms % 1000u) * 1000000u);
+    plc_read_inputs();
     config_run__(s_tick++);
+    plc_write_outputs();
 }

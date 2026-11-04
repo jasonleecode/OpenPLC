@@ -179,6 +179,7 @@ private:
     QMap<EditorMode, QAction*> m_ldModeActions;
     // LD 专属工具栏动作（含前置分隔符），切换到文本视图时隐藏
     QList<QAction*> m_ldToolActions;
+    QAction* m_sfcInsertAction = nullptr;
 
     // 工具栏动作（需随状态动态 enable/disable）
     QAction* m_aUndo    = nullptr;

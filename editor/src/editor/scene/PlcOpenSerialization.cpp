@@ -1,8 +1,10 @@
+#include "WireGeometry.h"
 #include "PlcOpenViewer.h"
 #include "../items/ContactItem.h"
 #include "../items/CoilItem.h"
 #include "../items/FunctionBlockItem.h"
 #include "../items/VarBoxItem.h"
+#include "../items/SfcItem.h"
 #include <QGraphicsRectItem>
 #include <QSet>
 
@@ -55,10 +57,9 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
     auto doc = m_bodyDoc.cloneNode(true).toDocument();
     if (doc.documentElement().isNull()) doc.appendChild(doc.createElement(m_bodyLanguage));
     auto root = doc.documentElement();
-    // SFC is currently a preview; preserve actions, transitions and extensions.
-    if (m_bodyLanguage == "SFC") return doc;
     const QSet<QString> editable = {"block", "contact", "coil", "inVariable", "outVariable",
-        "inOutVariable", "leftPowerRail", "rightPowerRail"};
+        "inOutVariable", "leftPowerRail", "rightPowerRail", "step", "transition", "actionBlock", "jumpStep",
+        "selectionDivergence", "selectionConvergence", "simultaneousDivergence", "simultaneousConvergence"};
     for (auto e = root.firstChildElement(); !e.isNull();) {
         auto next = e.nextSiblingElement();
         if (editable.contains(e.tagName()) && !m_items.contains(e.attribute("localId").toInt()))
@@ -71,7 +72,11 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
         if (!item || item->scene() != this) continue;
         auto e = findElemById(root, it.key());
         QString tag;
-        if (dynamic_cast<ContactItem*>(item)) tag = "contact";
+        if (auto* sfc=dynamic_cast<SfcItem*>(item)) {
+            tag=sfc->tag(); auto replacement=doc.importNode(sfc->element(),true).toElement();
+            if(e.isNull()) root.appendChild(replacement); else root.replaceChild(replacement,e);
+            e=replacement;
+        } else if (dynamic_cast<ContactItem*>(item)) tag = "contact";
         else if (dynamic_cast<CoilItem*>(item)) tag = "coil";
         else if (dynamic_cast<FunctionBlockItem*>(item)) tag = "block";
         else if (auto* v = dynamic_cast<VarBoxItem*>(item))
@@ -95,7 +100,10 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
             if (output) point(doc, child(doc, e, "connectionPointOut"), "relPosition",
                               getOutputPortScene(it.key(), {}) - item->pos());
         };
-        if (auto* c = dynamic_cast<ContactItem*>(item)) {
+        if (auto* sfc=dynamic_cast<SfcItem*>(item)) {
+            for(auto cp=e.firstChildElement("connectionPointIn");!cp.isNull();cp=cp.nextSiblingElement("connectionPointIn")) removeConnections(cp);
+            if(sfc->inputKeys().contains("condition")) removeConnections(e.firstChildElement("condition").firstChildElement("connectionPointIn"));
+        } else if (auto* c = dynamic_cast<ContactItem*>(item)) {
             text(doc, e, "variable", c->tagName());
             // Kind is immutable in the item UI. Preserve imported combinations
             // (e.g. a negated rising edge) that its enum cannot fully represent.
@@ -143,11 +151,21 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
         auto destination = elements.value(c.dstId);
         if (destination.tagName() == "block")
             destination = port(doc, destination, "inputVariables", c.dstParam);
-        auto cp = child(doc, destination, "connectionPointIn");
+        QDomElement cp;
+        if(dynamic_cast<SfcItem*>(m_items.value(c.dstId))) {
+            if(c.dstParam=="condition") cp=child(doc,child(doc,destination,"condition"),"connectionPointIn");
+            else {
+                cp=destination.firstChildElement("connectionPointIn"); int n=c.dstParam.section(':',1).toInt();
+                while(n-- > 0 && !cp.isNull()) cp=cp.nextSiblingElement("connectionPointIn");
+            }
+        } else cp=child(doc,destination,"connectionPointIn");
+        if(cp.isNull()) continue;
         auto connection = c.sourceConnection.isNull() ? doc.createElement("connection")
             : doc.importNode(c.sourceConnection, true).toElement();
         connection.setAttribute("refLocalId", c.srcId);
-        if (!c.srcParam.isEmpty()) connection.setAttribute("formalParameter", c.srcParam);
+        auto parameter=c.srcParam;
+        if(auto* source=dynamic_cast<SfcItem*>(m_items.value(c.srcId))) parameter=source->portElement(c.srcParam,true).attribute("formalParameter");
+        if(!parameter.isEmpty()) connection.setAttribute("formalParameter",parameter);
         else connection.removeAttribute("formalParameter");
         // Some imported nodes are not editable/rendered yet. Keep their original
         // connection and route rather than losing it when an unrelated item changes.
@@ -156,7 +174,8 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
             auto next = p.nextSiblingElement("position"); connection.removeChild(p); p = next;
         }
         // PLCopen stores points destination to source; QPainterPath is source to destination.
-        const auto path = c.wire->path();
+        const auto path = WireGeometry::path(WireGeometry::anchored(c.route,
+            getOutputPortScene(c.srcId, c.srcParam), getInputPortScene(c.dstId, c.dstParam)));
         for (int i = path.elementCount() - 1; i >= 0; --i) {
             auto p = doc.createElement("position");
             p.setAttribute("x", QString::number(path.elementAt(i).x / scale, 'g', 12));

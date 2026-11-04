@@ -2,6 +2,9 @@
 // 继承 LadderScene，增加 PLCopen XML 导入/导出及 FBD/SFC 渲染
 
 #include "PlcOpenViewer.h"
+#include "WireGeometry.h"
+#include <QMenu>
+#include <QToolTip>
 
 #include "../items/ContactItem.h"
 #include "../items/CoilItem.h"
@@ -9,6 +12,8 @@
 #include "../items/VarBoxItem.h"
 #include "../items/WireItem.h"
 #include "../items/BaseItem.h"
+#include "../items/SfcItem.h"
+#include "../../core/models/SfcGraph.h"
 
 #include <QGraphicsRectItem>
 #include <QGraphicsLineItem>
@@ -68,17 +73,17 @@ public:
     }
 };
 
-// MoveWireEndpointCmd —— 重连导线端点（切换所连的端口）
-class MoveWireEndpointCmd : public QUndoCommand {
+// ChangeWireCmd —— 重连导线端点（切换所连的端口）
+class ChangeWireCmd : public QUndoCommand {
     PlcOpenViewer*         m_scene;
     QGraphicsPathItem*     m_wire;
     PlcOpenViewer::FbdConn m_before, m_after;
 public:
-    MoveWireEndpointCmd(PlcOpenViewer* scene, QGraphicsPathItem* wire,
+    ChangeWireCmd(PlcOpenViewer* scene, QGraphicsPathItem* wire,
                         const PlcOpenViewer::FbdConn& before,
                         const PlcOpenViewer::FbdConn& after,
-                        QUndoCommand* parent = nullptr)
-        : QUndoCommand("Reconnect Wire", parent)
+                        const QString& label = "Reconnect Wire", QUndoCommand* parent = nullptr)
+        : QUndoCommand(label, parent)
         , m_scene(scene), m_wire(wire), m_before(before), m_after(after) {}
     void redo() override {
         for (auto& c : m_scene->m_connections)
@@ -88,60 +93,6 @@ public:
     void undo() override {
         for (auto& c : m_scene->m_connections)
             if (c.wire == m_wire) { auto* w = c.wire; c = m_before; c.wire = w; break; }
-        m_scene->updateAllWires();
-    }
-};
-
-// MoveWireHorizCmd —— 拖动导线水平线段（上下移动，更新 srcJogY 或 dstJogY）
-class MoveWireHorizCmd : public QUndoCommand {
-    PlcOpenViewer*     m_scene;
-    QGraphicsPathItem* m_wire;
-    bool               m_isSrc;    // true=srcJogY, false=dstJogY
-    qreal              m_before, m_after;
-public:
-    MoveWireHorizCmd(PlcOpenViewer* scene, QGraphicsPathItem* wire,
-                     bool isSrc, qreal before, qreal after,
-                     QUndoCommand* parent = nullptr)
-        : QUndoCommand("Move Wire Segment", parent)
-        , m_scene(scene), m_wire(wire), m_isSrc(isSrc)
-        , m_before(before), m_after(after) {}
-    void redo() override {
-        for (auto& c : m_scene->m_connections)
-            if (c.wire == m_wire) {
-                if (m_isSrc) c.srcJogY = m_after; else c.dstJogY = m_after;
-                break;
-            }
-        m_scene->updateAllWires();
-    }
-    void undo() override {
-        for (auto& c : m_scene->m_connections)
-            if (c.wire == m_wire) {
-                if (m_isSrc) c.srcJogY = m_before; else c.dstJogY = m_before;
-                break;
-            }
-        m_scene->updateAllWires();
-    }
-};
-
-// MoveWireSegmentCmd —— 拖动导线中间折点（调整走线，仅更新 customMidX）
-class MoveWireSegmentCmd : public QUndoCommand {
-    PlcOpenViewer*     m_scene;
-    QGraphicsPathItem* m_wire;
-    qreal              m_before, m_after;
-public:
-    MoveWireSegmentCmd(PlcOpenViewer* scene, QGraphicsPathItem* wire,
-                       qreal before, qreal after,
-                       QUndoCommand* parent = nullptr)
-        : QUndoCommand("Move Wire Segment", parent)
-        , m_scene(scene), m_wire(wire), m_before(before), m_after(after) {}
-    void redo() override {
-        for (auto& c : m_scene->m_connections)
-            if (c.wire == m_wire) { c.customMidX = m_after; break; }
-        m_scene->updateAllWires();
-    }
-    void undo() override {
-        for (auto& c : m_scene->m_connections)
-            if (c.wire == m_wire) { c.customMidX = m_before; break; }
         m_scene->updateAllWires();
     }
 };
@@ -163,7 +114,10 @@ PlcOpenViewer::PlcOpenViewer(QObject* parent)
     m_wireTimer = new QTimer(this);
     m_wireTimer->setSingleShot(true);
     m_wireTimer->setInterval(0);
-    connect(m_wireTimer, &QTimer::timeout, this, [this] { updateAllWires(false); });
+    connect(m_wireTimer, &QTimer::timeout, this, [this] { updateAllWires(); });
+    connect(m_undoStack, &QUndoStack::indexChanged, this, [this] {
+        if (m_wireDrag.connection >= 0) cancelWireGesture();
+    });
 
     // m_undoStack 已由 LadderScene 构造函数创建
 }
@@ -195,7 +149,7 @@ QList<QGraphicsItem*> PlcOpenViewer::deletionItems(const QList<QGraphicsItem*>& 
 
 void PlcOpenViewer::editorContentChanged()
 {
-    updateAllWires(false);
+    updateAllWires();
     LadderScene::editorContentChanged();
 }
 
@@ -230,7 +184,9 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
     m_tempWire = nullptr;
     m_wirePoints.clear();
     m_dragStartPos.clear();
-    m_epDragIdx = m_segDragIdx = m_horizDragIdx = -1;
+    m_wireDrag = {};
+    m_wireHistory.clear();
+    m_wireStart = {};
     clear();
     m_outPort.clear();
     m_namedOutPort.clear();
@@ -238,7 +194,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
 
     int nl = xmlBody.indexOf('\n');
     m_bodyLanguage = xmlBody.left(nl).trimmed().toUpper();
-    m_readOnly = m_bodyLanguage == "SFC";
+    m_readOnly = false;
     m_mode = Mode_Select;
     const QString xml  = xmlBody.mid(nl + 1);
 
@@ -550,7 +506,8 @@ void PlcOpenViewer::drawFbdWires(const QDomElement& body)
                         wire->setPath(routeHvh(src, dst));
                 }
 
-                FbdConn binding{refId, fp, lid, dstFp, wire};
+                FbdConn binding{refId, fp, lid, dstFp, wire, {}};
+                binding.route = WireGeometry::points(wire->path());
                 binding.sourceConnection = conn;
                 m_connections << binding;
             }
@@ -598,201 +555,102 @@ QGraphicsTextItem* PlcOpenViewer::addLabel(const QString& text,
 
 void PlcOpenViewer::createSfcItems(const QDomElement& body)
 {
-    QPen stepPen(kColStep, 1.5);
-    QPen transPen(kColTrans, 2.0);
-    QPen divPen(kColTrans, 1.5);
-
-    for (QDomElement e = body.firstChildElement();
-         !e.isNull(); e = e.nextSiblingElement())
-    {
-        const QString tag = e.tagName();
-        int lid = e.attribute("localId","-1").toInt();
-        QPointF p = absPos(e);
-        double w  = e.attribute("width","80").toDouble() * kScale;
-        double h  = e.attribute("height","30").toDouble() * kScale;
-        QRectF rect(p.x(), p.y(), w, h);
-
-        if (tag == "step") {
-            QString name = e.attribute("name");
-            bool initial = (e.attribute("initialStep","false") == "true");
-            auto* r = new QGraphicsRectItem(rect);
-            r->setPen(stepPen);
-            r->setBrush(QBrush(kColStepFill));
-            r->setFlag(QGraphicsItem::ItemIsSelectable, true);
-            r->setFlag(QGraphicsItem::ItemIsMovable, true);
-            addItem(r);
-            if (initial) {
-                QRectF inner = rect.adjusted(3, 3, -3, -3);
-                auto* ri = new QGraphicsRectItem(inner);
-                ri->setPen(stepPen); ri->setBrush(Qt::NoBrush); addItem(ri);
-            }
-            addLabel(name, rect);
-            m_outPort[lid] = QPointF(p.x() + w/2, p.y() + h);
-        }
-        else if (tag == "transition") {
-            double cx = p.x() + w / 2.0;
-            auto* line = new QGraphicsLineItem(cx - 15*kScale, p.y(),
-                                               cx + 15*kScale, p.y());
-            line->setPen(transPen); addItem(line);
-
-            QDomElement condElem = e.firstChildElement("condition");
-            QString condText;
-            QDomElement inlineEl = condElem.firstChildElement("inline");
-            if (!inlineEl.isNull()) {
-                QDomNodeList ps = inlineEl.firstChildElement("ST").childNodes();
-                for (int k = 0; k < ps.count(); ++k) {
-                    QDomElement pe = ps.at(k).toElement();
-                    if (!pe.isNull()) { condText = pe.text().trimmed(); break; }
-                }
-            }
-            if (condText.isEmpty()) {
-                QDomElement refEl = condElem.firstChildElement("reference");
-                if (!refEl.isNull())
-                    condText = refEl.attribute("name");
-            }
-            if (!condText.isEmpty()) {
-                auto* t = new QGraphicsTextItem(condText);
-                QFont f("Arial");
-                f.setPixelSize(18);
-                t->setFont(f);
-                t->setPos(cx + 18*kScale/2, p.y() - 12);
-                addItem(t);
-            }
-
-            m_outPort[lid] = QPointF(p.x() + w/2, p.y() + 2);
-        }
-        else if (tag == "selectionDivergence") {
-            auto* line = new QGraphicsLineItem(p.x(), p.y(), p.x()+w, p.y());
-            line->setPen(divPen); addItem(line);
-            QDomNodeList outPorts = e.elementsByTagName("connectionPointOut");
-            for (int k = 0; k < outPorts.count(); ++k) {
-                QDomElement cpO = outPorts.at(k).toElement();
-                QDomElement rel = cpO.firstChildElement("relPosition");
-                double ox = rel.attribute("x","0").toDouble() * kScale;
-                double oy = rel.attribute("y","0").toDouble() * kScale;
-                m_namedOutPort[lid][QString::number(k)] =
-                    QPointF(p.x()+ox, p.y()+oy);
-            }
-            m_outPort[lid] = m_namedOutPort[lid].value("0");
-        }
-        else if (tag == "selectionConvergence") {
-            auto* line = new QGraphicsLineItem(p.x(), p.y(), p.x()+w, p.y());
-            line->setPen(divPen); addItem(line);
-            QDomElement cpOut = e.firstChildElement("connectionPointOut")
-                                   .firstChildElement("relPosition");
-            double ox = cpOut.attribute("x","0").toDouble() * kScale;
-            double oy = cpOut.attribute("y","0").toDouble() * kScale;
-            m_outPort[lid] = QPointF(p.x()+ox, p.y()+oy);
-        }
-        else if (tag == "jumpStep") {
-            QString target = e.attribute("targetName");
-            QPolygonF tri;
-            tri << QPointF(p.x()+w/2-6, p.y())
-                << QPointF(p.x()+w/2+6, p.y())
-                << QPointF(p.x()+w/2,   p.y()+h);
-            auto* poly = new QGraphicsPolygonItem(tri);
-            poly->setPen(QPen(kColStep,1.5));
-            poly->setBrush(QBrush(kColStepFill));
-            poly->setFlag(QGraphicsItem::ItemIsSelectable, true);
-            poly->setFlag(QGraphicsItem::ItemIsMovable, true);
-            addItem(poly);
-            auto* t = new QGraphicsTextItem(target);
-            QFont f("Arial");
-            f.setPixelSize(18);
-            t->setFont(f);
-            t->setPos(p.x()+w/2+10, p.y()); addItem(t);
-        }
-        else if (tag == "actionBlock") {
-            QStringList lines;
-            QDomNodeList actions = e.elementsByTagName("action");
-            for (int k = 0; k < actions.count(); ++k) {
-                QDomElement ac = actions.at(k).toElement();
-                QString qualifier = ac.attribute("qualifier");
-                QString duration  = ac.attribute("duration");
-
-                QString actionName;
-                QDomElement refEl = ac.firstChildElement("reference");
-                if (!refEl.isNull()) {
-                    actionName = refEl.attribute("name");
-                } else {
-                    QDomElement inl = ac.firstChildElement("inline");
-                    QDomNodeList ps = inl.firstChildElement("ST").childNodes();
-                    for (int m2 = 0; m2 < ps.count(); ++m2) {
-                        QDomElement pe = ps.at(m2).toElement();
-                        if (!pe.isNull()) { actionName = pe.text().trimmed(); break; }
-                    }
-                }
-
-                QString line = qualifier.leftJustified(2);
-                line += " | " + actionName;
-                if (!duration.isEmpty()) line += "  [" + duration + "]";
-                lines << line;
-            }
-
-            auto* r = new QGraphicsRectItem(rect);
-            r->setPen(QPen(kColBlock, 1.2));
-            r->setBrush(QBrush(QColor("#FFF9C4")));
-            r->setFlag(QGraphicsItem::ItemIsSelectable, true);
-            addItem(r);
-            auto* t = new QGraphicsTextItem();
-            QFont f("Courier New");
-            f.setPixelSize(qMax(14, (int)(rect.height() * 0.05)));
-            t->setFont(f);
-            t->setTextWidth(rect.width() - 4);
-            t->setPlainText(lines.join("\n"));
-            t->setPos(rect.x() + 2, rect.y() + 2);
-            addItem(t);
-        }
+    // Graphical transition conditions may contain ordinary LD/FBD elements.
+    createFbdItems(body);
+    for(auto e=body.firstChildElement();!e.isNull();e=e.nextSiblingElement()) {
+        if(!SfcItem::supports(e.tagName())) continue;
+        auto* item=new SfcItem(e); const int id=e.attribute("localId").toInt();
+        item->setData(0,id); item->setPos(absPos(e)); addItem(item); m_items[id]=item;
     }
 }
 
 void PlcOpenViewer::drawSfcWires(const QDomElement& body)
 {
-    QPen wirePen(kColTrans, 1.5);
-
-    for (QDomElement e = body.firstChildElement();
-         !e.isNull(); e = e.nextSiblingElement())
-    {
-        for (QDomElement cpIn = e.firstChildElement("connectionPointIn");
-             !cpIn.isNull(); cpIn = cpIn.nextSiblingElement("connectionPointIn"))
-        {
-            QDomElement relPos = cpIn.firstChildElement("relPosition");
-            QPointF ePos = absPos(e);
-            QPointF dst(ePos.x() + relPos.attribute("x","0").toDouble()*kScale,
-                        ePos.y() + relPos.attribute("y","0").toDouble()*kScale);
-
-            QDomNodeList conns = cpIn.elementsByTagName("connection");
-            for (int k = 0; k < conns.count(); ++k) {
-                QDomElement conn = conns.at(k).toElement();
-                int refId = conn.attribute("refLocalId","-1").toInt();
-
-                auto* pi = new QGraphicsPathItem();
-                QPainterPath path;
-
-                QDomNodeList posList = conn.elementsByTagName("position");
-                if (posList.count() >= 2) {
-                    for (int j = posList.count() - 1; j >= 0; --j) {
-                        QDomElement pos = posList.at(j).toElement();
-                        QPointF pt(pos.attribute("x","0").toDouble() * kScale,
-                                   pos.attribute("y","0").toDouble() * kScale);
-                        if (j == posList.count() - 1)
-                            path.moveTo(pt);
-                        else
-                            path.lineTo(pt);
+    drawFbdWires(body);
+    for(auto* gi : m_items) {
+        auto* target=dynamic_cast<SfcItem*>(gi); if(!target) continue;
+        for(const auto& input : target->inputKeys()) {
+            const auto cp=target->portElement(input,false);
+            for(auto con=cp.firstChildElement("connection");!con.isNull();con=con.nextSiblingElement("connection")) {
+                const int sourceId=con.attribute("refLocalId").toInt();
+                QString sourcePort=con.attribute("formalParameter");
+                QList<QPointF> route;
+                for(auto p=con.firstChildElement("position");!p.isNull();p=p.nextSiblingElement("position"))
+                    route.prepend(QPointF(p.attribute("x").toDouble()*kScale,p.attribute("y").toDouble()*kScale));
+                if(auto* source=dynamic_cast<SfcItem*>(m_items.value(sourceId))) {
+                    if(target->tag()=="actionBlock") sourcePort="action";
+                    else {
+                        qreal distance=1e100;
+                        for(const auto& key : source->outputKeys()) {
+                            if(key=="action") continue;
+                            const auto declared=source->portElement(key,true).attribute("formalParameter");
+                            if(!con.attribute("formalParameter").isEmpty() && declared==con.attribute("formalParameter")) { sourcePort=key; break; }
+                            const auto d=QLineF(source->port(key,true),route.isEmpty() ? target->port(input,false) : route.first()).length();
+                            if(d<distance) { distance=d; sourcePort=key; }
+                        }
                     }
-                } else {
-                    QPointF src = m_outPort.value(refId, QPointF(-1e9,-1e9));
-                    if (src.x() < -1e8) continue;
-                    path.moveTo(src);
-                    path.lineTo(dst);
                 }
-
-                pi->setPath(path);
-                pi->setPen(wirePen);
-                addItem(pi);
+                auto* wire=new WireItem({},{}); wire->setZValue(-1); addItem(wire);
+                FbdConn binding{sourceId,sourcePort,target->data(0).toInt(),input,wire,route};
+                if(route.size()<2) binding.route=automaticRoute(binding);
+                binding.sourceConnection=con; wire->setPath(WireGeometry::path(binding.route)); m_connections<<binding;
             }
         }
     }
+}
+
+void PlcOpenViewer::addSfcItem(const QString& tag,const QPointF& pos)
+{
+    if(!isSfc() || !SfcItem::supports(tag)) return;
+    QSet<QString> names; QString firstStep;
+    for(auto* gi : m_items) if(auto* item=dynamic_cast<SfcItem*>(gi); item && item->tag()=="step") {
+        names.insert(item->element().attribute("name").toUpper());
+        if(firstStep.isEmpty()) firstStep=item->element().attribute("name");
+    }
+    QString name;
+    if(tag=="step") { int n=1; do { name=QString("Step%1").arg(n++); } while(names.contains(name.toUpper())); }
+    if(tag=="jumpStep") name=firstStep;
+    auto element=SfcItem::create(tag,name);
+    if(tag=="step" && names.isEmpty()) element.setAttribute("initialStep","true");
+    element.setAttribute("localId",m_nextLocalId++);
+    auto* item=new SfcItem(element); item->setData(0,element.attribute("localId").toInt()); item->setData(1,tag);
+    item->setPos(qRound(pos.x()/GridSize)*GridSize,qRound(pos.y()/GridSize)*GridSize);
+    m_undoStack->push(new AddItemCmd(this,item,tr("Add SFC Element")));
+    clearSelection(); item->setSelected(true);
+}
+
+QString PlcOpenViewer::changeSfcProperties(SfcItem* item,const QString& xml)
+{
+    QDomDocument doc; if(!doc.setContent(xml)) return tr("无效的 SFC 属性");
+    const auto next=doc.documentElement(); const auto tag=item->tag();
+    const auto oldName=item->element().attribute("name"), newName=next.attribute("name");
+    const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]*$");
+    if(tag=="step") {
+        if(!identifier.match(newName).hasMatch()) return tr("步名称须为有效的 IEC 标识符");
+        for(auto* gi : m_items) if(auto* other=dynamic_cast<SfcItem*>(gi); other && other!=item && other->tag()=="step" &&
+            other->element().attribute("name").compare(newName,Qt::CaseInsensitive)==0) return tr("步名称已存在");
+    }
+    if(tag=="jumpStep") {
+        bool found=false;
+        for(auto* gi : m_items) if(auto* other=dynamic_cast<SfcItem*>(gi); other && other->tag()=="step" &&
+            other->element().attribute("name").compare(next.attribute("targetName"),Qt::CaseInsensitive)==0) found=true;
+        if(!found) return tr("跳转目标步不存在");
+    }
+    SfcItem candidate(next);
+    for(const auto& c : m_connections) if(c.wire && c.wire->scene()==this) {
+        if(c.srcId==item->data(0).toInt() && !candidate.outputKeys().contains(c.srcParam)) return tr("请先删除将被移除端口上的连线");
+        if(c.dstId==item->data(0).toInt() && !candidate.inputKeys().contains(c.dstParam)) return tr("请先删除将被移除端口上的连线");
+    }
+    if(item->xml()==doc.toString()) return {};
+    m_undoStack->beginMacro(tr("Edit SFC Properties"));
+    editItemText(item,item->xml(),doc.toString(),[item](const QString& value){item->setXml(value);});
+    if(tag=="step" && oldName!=newName) for(auto* gi : m_items) {
+        auto* jump=dynamic_cast<SfcItem*>(gi);
+        if(!jump || jump->tag()!="jumpStep" || jump->element().attribute("targetName").compare(oldName,Qt::CaseInsensitive)!=0) continue;
+        QDomDocument updated; updated.setContent(jump->xml()); updated.documentElement().setAttribute("targetName",newName);
+        editItemText(jump,jump->xml(),updated.toString(),[jump](const QString& value){jump->setXml(value);});
+    }
+    m_undoStack->endMacro(); return {};
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -804,6 +662,7 @@ QPointF PlcOpenViewer::getOutputPortScene(int lid, const QString& param) const
     QGraphicsItem* gi = m_items.value(lid);
     if (!gi) return {-1e9, -1e9};
 
+    if (auto* sfc = dynamic_cast<SfcItem*>(gi)) return sfc->port(param,true);
     if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
         int idx = param.isEmpty() ? 0 : fb->outputPortIndex(param);
         if (idx < 0) idx = 0;
@@ -822,6 +681,7 @@ QPointF PlcOpenViewer::getInputPortScene(int lid, const QString& param) const
     QGraphicsItem* gi = m_items.value(lid);
     if (!gi) return {-1e9, -1e9};
 
+    if (auto* sfc = dynamic_cast<SfcItem*>(gi)) return sfc->port(param,false);
     if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
         int idx = param.isEmpty() ? 0 : fb->inputPortIndex(param);
         if (idx < 0) idx = 0;
@@ -835,46 +695,21 @@ QPointF PlcOpenViewer::getInputPortScene(int lid, const QString& param) const
     return {-1e9, -1e9};
 }
 
-// ── 通用路径构建：H-V-H，支持 src/dst 侧垂直折点 ─────────────
-static QPainterPath buildWirePath(const QPointF& src, const QPointF& dst,
-                                   qreal midX, qreal srcJogY, qreal dstJogY)
-{
-    const qreal sY = qIsNaN(srcJogY) ? src.y() : srcJogY;
-    const qreal dY = qIsNaN(dstJogY) ? dst.y() : dstJogY;
-    QPainterPath path;
-    path.moveTo(src);
-    if (!qIsNaN(srcJogY))
-        path.lineTo(src.x(), sY);   // src 侧垂直折
-    path.lineTo(midX, sY);          // 上段水平
-    path.lineTo(midX, dY);          // 中间垂直
-    if (!qIsNaN(dstJogY))
-        path.lineTo(dst.x(), dY);   // 下段水平
-    path.lineTo(dst);               // dst 侧垂直折（若 dstJogY 有效）
-    return path;
-}
-
-void PlcOpenViewer::updateAllWires(bool reroute)
+void PlcOpenViewer::updateAllWires()
 {
     if (m_updatingWires) return;
     m_updatingWires = true;
-
-    for (FbdConn& c : m_connections) {
+    for (auto& c : m_connections) {
         if (!c.wire || c.wire->scene() != this) continue;
-        QPointF src = getOutputPortScene(c.srcId, c.srcParam);
-        QPointF dst = getInputPortScene (c.dstId, c.dstParam);
-        if (src.x() < -1e8 || dst.x() < -1e8) {
-            c.wire->setPath(QPainterPath());
-            continue;
-        }
-        const auto oldPath = c.wire->path();
-        if (!reroute && oldPath.elementCount() >= 2 &&
-            QLineF(QPointF(oldPath.elementAt(0)), src).length() < 0.01 &&
-            QLineF(oldPath.currentPosition(), dst).length() < 0.01) continue;
-        qreal midX = qIsNaN(c.customMidX) ? (src.x() + dst.x()) / 2.0 : c.customMidX;
-        c.wire->setPath(buildWirePath(src, dst, midX, c.srcJogY, c.dstJogY));
+        // A drag is only a preview until released (or cancelled).
+        if (m_wireDrag.connection >= 0 && c.wire == m_wireDragBefore.wire) continue;
+        const auto src = getOutputPortScene(c.srcId, c.srcParam);
+        const auto dst = getInputPortScene(c.dstId, c.dstParam);
+        if (src.x() < -1e8 || dst.x() < -1e8) c.wire->setPath({});
+        else c.wire->setPath(WireGeometry::path(WireGeometry::anchored(c.route, src, dst)));
     }
-
     m_updatingWires = false;
+    update();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -895,7 +730,10 @@ PlcOpenViewer::PortRef PlcOpenViewer::findPortAt(const QPointF& pos, qreal radiu
     for (auto it = m_items.cbegin(); it != m_items.cend(); ++it) {
         int lid = it.key();
         QGraphicsItem* gi = it.value();
-        if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
+        if (auto* sfc = dynamic_cast<SfcItem*>(gi)) {
+            for(const auto& key : sfc->inputKeys()) check(lid,key,false,sfc->port(key,false));
+            for(const auto& key : sfc->outputKeys()) check(lid,key,true,sfc->port(key,true));
+        } else if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
             for (int i = 0; i < fb->inputCount(); ++i)
                 check(lid, fb->inputPortName(i),  false, fb->inputPortPos(i));
             for (int i = 0; i < fb->outputCount(); ++i)
@@ -919,422 +757,363 @@ PlcOpenViewer::PortRef PlcOpenViewer::findPortAt(const QPointF& pos, qreal radiu
     return best;
 }
 
-bool PlcOpenViewer::nearWireVertSeg(const FbdConn& c, const QPointF& pos, qreal tol) const
+QPointF PlcOpenViewer::portPosition(const PortRef& port) const
 {
-    if (!c.wire) return false;
-    QPainterPath p = c.wire->path();
-    if (p.elementCount() < 4) return false;
-    // 在路径中找垂直线段（dx ≈ 0, 有一定长度），检测 pos 是否在其附近
-    int n = p.elementCount();
-    for (int i = 0; i < n-1; ++i) {
-        qreal dx = p.elementAt(i+1).x - p.elementAt(i).x;
-        qreal y0 = qMin(p.elementAt(i).y, p.elementAt(i+1).y);
-        qreal y1 = qMax(p.elementAt(i).y, p.elementAt(i+1).y);
-        if (qAbs(dx) < 1.0 && (y1 - y0) > 4.0) {   // 垂直线段
-            qreal mx = p.elementAt(i).x;
-            if (qAbs(pos.x() - mx) <= tol && pos.y() >= y0 - tol && pos.y() <= y1 + tol)
-                return true;
-        }
-    }
-    return false;
+    return port.isOutput ? getOutputPortScene(port.lid, port.param) : getInputPortScene(port.lid, port.param);
 }
 
-int PlcOpenViewer::nearWireHorizSeg(const FbdConn& c, const QPointF& pos, qreal tol) const
+QPointF PlcOpenViewer::portDirection(const PortRef& port) const
 {
-    if (!c.wire) return 0;
-    QPainterPath p = c.wire->path();
-    int n = p.elementCount();
-    // 收集所有水平线段（dy ≈ 0）
-    QVector<int> hSegs;
-    for (int i = 0; i < n-1; ++i) {
-        qreal dy = qAbs(p.elementAt(i+1).y - p.elementAt(i).y);
-        if (dy < 1.0)
-            hSegs << i;
-    }
-    // 对每段判断 pos 是否在上面
-    for (int k = 0; k < hSegs.size(); ++k) {
-        int  i  = hSegs[k];
-        qreal y  = p.elementAt(i).y;
-        qreal x0 = qMin(p.elementAt(i).x, p.elementAt(i+1).x);
-        qreal x1 = qMax(p.elementAt(i).x, p.elementAt(i+1).x);
-        if ((x1 - x0) < 2.0) continue;          // 退化线段，跳过
-        if (qAbs(pos.y() - y) <= tol && pos.x() >= x0-tol && pos.x() <= x1+tol) {
-            // 第一条 = src 侧，最后一条 = dst 侧
-            return (k == 0) ? 1 : 2;
-        }
-    }
-    return 0;
+    if(auto* sfc=dynamic_cast<SfcItem*>(m_items.value(port.lid))) return sfc->portDirection(port.param,port.isOutput);
+    return {port.isOutput ? 1. : -1.,0};
 }
 
-// ═══════════════════════════════════════════════════════════════
-// 鼠标事件覆盖：导线确认绑定 + 线段拖拽 + 端点重连
-// ═══════════════════════════════════════════════════════════════
+bool PlcOpenViewer::compatiblePorts(const PortRef& a,const PortRef& b,int ignored) const
+{
+    if(!a.valid() || !b.valid() || a.lid==b.lid || a.isOutput==b.isOutput) return false;
+    if(!isSfc()) return true;
+    const auto src=a.isOutput ? a : b, dst=a.isOutput ? b : a;
+    auto* source=dynamic_cast<SfcItem*>(m_items.value(src.lid));
+    auto* target=dynamic_cast<SfcItem*>(m_items.value(dst.lid));
+    if(dst.param=="condition") { if(source) return false; }
+    else if(source && target) {
+        if((src.param=="action") != (target->tag()=="actionBlock")) return false;
+        if(!SfcGraph::allowed(source->tag(),target->tag())) return false;
+    } else if(source || target) return false;
+    for(int i=0;i<m_connections.size();++i) {
+        const auto& c=m_connections[i];
+        if(i==ignored || !c.wire || c.wire->scene()!=this) continue;
+        if(c.dstId==dst.lid && c.dstParam==dst.param) return false;
+        if(source && src.param!="action" && c.srcId==src.lid && c.srcParam==src.param) return false;
+    }
+    return true;
+}
+
+QList<QPointF> PlcOpenViewer::finishRoute(const PortRef& end) const
+{
+    const auto direction=portDirection(end); const auto pos=portPosition(end);
+    if(qAbs(direction.y())>.5) {
+        QList<QPointF> rotated; for(const auto& p : m_wirePoints) rotated<<QPointF(p.y(),p.x());
+        auto result=WireGeometry::finish(rotated,{pos.y(),pos.x()},direction.y()>0);
+        for(auto& p : result) p={p.y(),p.x()};
+        return result;
+    }
+    return WireGeometry::finish(m_wirePoints,pos,direction.x()>0);
+}
+
+QList<QPointF> PlcOpenViewer::automaticRoute(const FbdConn& c) const
+{
+    const auto src=getOutputPortScene(c.srcId,c.srcParam), dst=getInputPortScene(c.dstId,c.dstParam);
+    const auto dir=portDirection({c.srcId,c.srcParam,true});
+    if(qAbs(dir.y())>.5) {
+        auto result=WireGeometry::automatic({src.y(),src.x()},{dst.y(),dst.x()});
+        for(auto& p : result) p={p.y(),p.x()}; return result;
+    }
+    return WireGeometry::automatic(src,dst);
+}
+
+qreal PlcOpenViewer::sceneTolerance(qreal pixels) const
+{
+    if (views().isEmpty()) return pixels;
+    const auto t = views().first()->viewportTransform();
+    const auto scale = qSqrt(t.m11()*t.m11() + t.m12()*t.m12());
+    return pixels / qMax(scale, .05);
+}
+
+PlcOpenViewer::WireHit PlcOpenViewer::hitWire(const QPointF& pos) const
+{
+    WireHit best;
+    // Selected wire wins at shared endpoints/crossings. Handles only appear on
+    // selected wires, so clicking a block port cannot silently detach a branch.
+    for (bool selected : {true, false}) {
+        qreal nearest = sceneTolerance(7);
+        for (int i = 0; i < m_connections.size(); ++i) {
+            auto* wire = m_connections[i].wire;
+            if (!wire || wire->scene() != this || wire->isSelected() != selected) continue;
+            const auto points = WireGeometry::points(wire->path());
+            if (selected) for (int j = 0; j < points.size(); ++j) {
+                const auto d = QLineF(pos, points[j]).length();
+                if (d < nearest) { nearest = d; best = {i, j, -1}; }
+            }
+            if (best.vertex >= 0) continue;
+            for (int j = 0; j+1 < points.size(); ++j) {
+                const auto d = WireGeometry::distanceToSegment(pos, points[j], points[j+1]);
+                if (d < nearest) { nearest = d; best = {i, -1, j}; }
+            }
+        }
+        if (best.connection >= 0) return best;
+    }
+    return best;
+}
+
+void PlcOpenViewer::cancelWireGesture()
+{
+    if (m_wireDrag.connection >= 0) {
+        m_wireDrag = {};
+        updateAllWires();
+    }
+    if (m_tempWire) { removeItem(m_tempWire); delete m_tempWire; m_tempWire = nullptr; }
+    m_wirePoints.clear(); m_wireHistory.clear(); m_wireStart = {};
+    m_showPortSnap = false;
+    for (auto* view : views()) view->unsetCursor();
+    update();
+}
+
+void PlcOpenViewer::setMode(EditorMode mode)
+{
+    cancelWireGesture();
+    if(isSfc() && mode>Mode_Select && mode<Mode_AddWire) mode=Mode_Select;
+    if(!isSfc() && mode>=Mode_SfcStep) mode=Mode_Select;
+    LadderScene::setMode(mode);
+}
+
+void PlcOpenViewer::previewWire(const QPointF& pos)
+{
+    m_wirePointer = pos;
+    const auto port = findPortAt(pos, sceneTolerance(12));
+    const bool compatible = port.valid() && (!m_wireStart.valid() || compatiblePorts(m_wireStart,port));
+    m_showPortSnap = compatible;
+    m_portSnapPos = compatible ? portPosition(port) : pos;
+    if (m_tempWire) {
+        const QPointF end = compatible ? m_portSnapPos : QPointF(qRound(pos.x()/GridSize)*GridSize, qRound(pos.y()/GridSize)*GridSize);
+        m_tempWire->setPath(WireGeometry::path(compatible
+            ? finishRoute(port)
+            : WireGeometry::extend(m_wirePoints,end,m_verticalFirst)));
+    }
+    update();
+}
+
+void PlcOpenViewer::commitRoute(int index, const QList<QPointF>& route, const QString& label)
+{
+    const auto before = m_connections[index];
+    auto after = before; after.route = WireGeometry::simplified(route);
+    if (WireGeometry::path(after.route) == before.wire->path()) return;
+    m_undoStack->push(new ChangeWireCmd(this, before.wire, before, after, label));
+}
 
 void PlcOpenViewer::mousePressEvent(QGraphicsSceneMouseEvent* event)
 {
-    const QPointF pos = event->scenePos();
-
-    // ── Mode_AddWire: 全部拦截（多折点画线）──────────────────────
+    if (m_readOnly) { LadderScene::mousePressEvent(event); return; }
+    const auto pos = event->scenePos();
+    if(isSfc() && m_mode>=Mode_SfcStep && event->button()==Qt::LeftButton) {
+        const QStringList tags{"step","transition","actionBlock","jumpStep","selectionDivergence","selectionConvergence","simultaneousDivergence","simultaneousConvergence"};
+        addSfcItem(tags.value(m_mode-Mode_SfcStep),pos); event->accept(); return;
+    }
     if (m_mode == Mode_AddWire) {
-        auto snapG = [](qreal v){ return qRound(v / GridSize) * (qreal)GridSize; };
-
         if (event->button() == Qt::RightButton) {
-            // 右键：≥2 个折点则确认，否则取消
-            if (m_wirePoints.size() >= 2) {
-                // 构建最终路径
-                QPainterPath path;
-                path.moveTo(m_wirePoints[0]);
-                for (int i = 1; i < m_wirePoints.size(); ++i)
-                    path.lineTo(m_wirePoints[i]);
-
-                WireItem* wire = m_tempWire;
-                m_tempWire = nullptr;
-                removeItem(wire);   // AddWireCmd/AddItemCmd 的 redo 会重新 addItem
-                wire->setPath(path);
-
-                PortRef srcPort = findPortAt(m_wirePoints.first(), 20.0);
-                PortRef dstPort = findPortAt(m_wirePoints.last(),  20.0);
-
-                if (srcPort.valid() && dstPort.valid() && srcPort.isOutput != dstPort.isOutput) {
-                    if (!srcPort.isOutput) wire->setPath(path.toReversed());
-                    int     sid = srcPort.isOutput ? srcPort.lid : dstPort.lid;
-                    QString sp  = srcPort.isOutput ? srcPort.param : dstPort.param;
-                    int     did = srcPort.isOutput ? dstPort.lid : srcPort.lid;
-                    QString dp  = srcPort.isOutput ? dstPort.param : srcPort.param;
-                    FbdConn conn{ sid, sp, did, dp, nullptr, qQNaN() };
-                    m_undoStack->push(new AddWireCmd(this, wire, conn));
-                } else {
-                    delete wire;
+            if (m_tempWire) cancelWireGesture(); else setMode(Mode_Select);
+        } else if (event->button() == Qt::LeftButton) {
+            const auto port = findPortAt(pos, sceneTolerance(12));
+            if (!m_tempWire) {
+                if (!port.valid()) { QToolTip::showText(event->screenPos(), tr("从元件端口开始连线")); event->accept(); return; }
+                m_wireStart = port; m_verticalFirst = false;
+                const auto start = portPosition(port);
+                m_wirePoints = {start,start+portDirection(port)*20};
+                m_tempWire = new WireItem(m_wirePoints.first(), m_wirePoints.first());
+                m_tempWire->setFlag(QGraphicsItem::ItemIsSelectable, false);
+                m_tempWire->setZValue(-.5); addItem(m_tempWire);
+            } else if (port.valid()) {
+                if (!compatiblePorts(m_wireStart,port)) {
+                    QToolTip::showText(event->screenPos(), tr("连接不兼容或端口已占用；SFC 流程需交替连接步与转换，分支请使用分支图元"));
+                    event->accept(); return;
                 }
+                auto route = finishRoute(port);
+                const auto src = m_wireStart.isOutput ? m_wireStart : port;
+                const auto dst = m_wireStart.isOutput ? port : m_wireStart;
+                if (!m_wireStart.isOutput) std::reverse(route.begin(), route.end());
+                for (const auto& c : m_connections) if (c.wire && c.wire->scene() == this &&
+                    c.srcId == src.lid && c.srcParam == src.param && c.dstId == dst.lid && c.dstParam == dst.param) {
+                    QToolTip::showText(event->screenPos(), tr("这两个端口已经连接"));
+                    event->accept(); return;
+                }
+                auto* wire = m_tempWire; m_tempWire = nullptr;
+                removeItem(wire); wire->setPath(WireGeometry::path(route));
+                wire->setFlag(QGraphicsItem::ItemIsSelectable, true); wire->setZValue(-1);
+                FbdConn connection{src.lid, src.param, dst.lid, dst.param, wire, route};
+                m_wirePoints.clear(); m_wireHistory.clear(); m_wireStart = {}; m_showPortSnap = false;
+                m_undoStack->push(new AddWireCmd(this, wire, connection));
             } else {
-                // 点数不足：取消
-                if (m_tempWire) {
-                    removeItem(m_tempWire);
-                    delete m_tempWire;
-                    m_tempWire = nullptr;
-                }
+                m_wireHistory << m_wirePoints;
+                const QPointF end(qRound(pos.x()/GridSize)*GridSize, qRound(pos.y()/GridSize)*GridSize);
+                m_wirePoints = WireGeometry::extend(m_wirePoints, end, m_verticalFirst);
             }
-            m_wirePoints.clear();
-            m_showPortSnap = false;
-            update();
-            event->accept();
-            return;
+            previewWire(pos);
         }
-
-        if (event->button() == Qt::LeftButton) {
-            QPointF snap = snapToNearestPort(pos, 20.0);
-            if (snap == pos)
-                snap = QPointF(snapG(pos.x()), snapG(pos.y()));
-
-            if (m_wirePoints.isEmpty()) {
-                // 第一个折点：创建预览导线
-                m_wirePoints << snap;
-                m_tempWire = new WireItem(snap, snap);
-                addItem(m_tempWire);
-            } else {
-                // 追加折点，更新预览路径
-                m_wirePoints << snap;
-                QPainterPath path;
-                path.moveTo(m_wirePoints[0]);
-                for (int i = 1; i < m_wirePoints.size(); ++i)
-                    path.lineTo(m_wirePoints[i]);
-                if (m_tempWire) m_tempWire->setPath(path);
-            }
-            m_showPortSnap = snapToNearestPort(pos, 20.0) != pos;
-            m_portSnapPos  = snap;
-            event->accept();
-            return;
-        }
-
-        // 其他按键在画线模式下忽略
-        event->accept();
-        return;
+        event->accept(); return;
     }
-
-    if (event->button() != Qt::LeftButton) {
-        LadderScene::mousePressEvent(event);
-        return;
-    }
-
-    // ── 2. Select 模式：检测端点拖拽 & 线段拖拽 ─────────────────
-    if (m_mode == Mode_Select) {
-        // 端点优先：8 px 以内
-        for (int i = 0; i < m_connections.size(); ++i) {
-            const FbdConn& c = m_connections[i];
-            if (!c.wire || c.wire->scene() != this) continue;
-            QPointF srcPt = getOutputPortScene(c.srcId, c.srcParam);
-            QPointF dstPt = getInputPortScene (c.dstId, c.dstParam);
-            auto dist = [&](const QPointF& a){ return QLineF(pos, a).length(); };
-            if (dist(srcPt) < 8.0) {
-                m_epDragIdx     = i;
-                m_epDragIsSrc   = true;
-                m_epDragOldConn = c;
-                event->accept();
-                return;
-            }
-            if (dist(dstPt) < 8.0) {
-                m_epDragIdx     = i;
-                m_epDragIsSrc   = false;
-                m_epDragOldConn = c;
-                event->accept();
-                return;
-            }
-        }
-        // 垂直线段拖拽（左右）
-        for (int i = 0; i < m_connections.size(); ++i) {
-            if (!m_connections[i].wire) continue;
-            if (nearWireVertSeg(m_connections[i], pos)) {
-                m_segDragIdx     = i;
-                const QPainterPath& p = m_connections[i].wire->path();
-                // 找路径中第一条垂直段的 x 作为 oldMidX
-                int pn = p.elementCount();
-                qreal oldMx = 0.0;
-                for (int k = 0; k < pn-1; ++k) {
-                    if (qAbs(p.elementAt(k+1).x - p.elementAt(k).x) < 1.0) {
-                        oldMx = p.elementAt(k).x; break;
-                    }
-                }
-                m_segDragOldMidX = oldMx;
-                event->accept();
-                return;
-            }
-        }
-        // 水平线段拖拽（上下）
-        for (int i = 0; i < m_connections.size(); ++i) {
-            if (!m_connections[i].wire) continue;
-            int side = nearWireHorizSeg(m_connections[i], pos);
-            if (side != 0) {
-                m_horizDragIdx   = i;
-                m_horizDragIsSrc = (side == 1);
-                // 当前 jog 值（NaN 表示尚未设置，此时取端口高度）
-                const FbdConn& c = m_connections[i];
-                if (m_horizDragIsSrc) {
-                    m_horizDragOldY = qIsNaN(c.srcJogY)
-                        ? getOutputPortScene(c.srcId, c.srcParam).y()
-                        : c.srcJogY;
-                } else {
-                    m_horizDragOldY = qIsNaN(c.dstJogY)
-                        ? getInputPortScene(c.dstId, c.dstParam).y()
-                        : c.dstJogY;
-                }
-                event->accept();
-                return;
-            }
+    if (m_mode == Mode_Select && event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ControlModifier)) {
+        const auto hit = hitWire(pos);
+        // Item interiors retain normal selection/move behavior.
+        bool overItem = false;
+        for (auto* gi : items(pos)) if (dynamic_cast<BaseItem*>(gi)) { overItem = true; break; }
+        if (hit.connection >= 0 && (!overItem || hit.vertex >= 0)) {
+            auto& c = m_connections[hit.connection];
+            clearSelection(); c.wire->setSelected(true);
+            m_wireDrag = hit; m_wireDragBefore = c;
+            m_dragRoute = WireGeometry::points(c.wire->path());
+            m_wireDragOrigin = pos; m_dragStartPos.clear();
+            event->accept(); update(); return;
         }
     }
-
     LadderScene::mousePressEvent(event);
 }
 
 void PlcOpenViewer::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 {
-    const QPointF pos = event->scenePos();
-
-    // ── 端点拖拽 ────────────────────────────────────────────────
-    if (m_epDragIdx >= 0) {
-        const QPointF snap = snapToNearestPort(pos, 20.0);
-        m_portSnapPos  = snap;
-        m_showPortSnap = (snap != pos);
-        FbdConn& c = m_connections[m_epDragIdx];
-        QPainterPath path;
-        if (m_epDragIsSrc) {
-            QPointF dst = getInputPortScene(c.dstId, c.dstParam);
-            qreal midX  = (snap.x() + dst.x()) / 2.0;
-            path.moveTo(snap);
-            path.lineTo(midX, snap.y());
-            path.lineTo(midX, dst.y());
-            path.lineTo(dst);
+    if (m_readOnly) { LadderScene::mouseMoveEvent(event); return; }
+    const auto pos = event->scenePos();
+    if (m_wireDrag.connection >= 0) {
+        auto& c = m_connections[m_wireDrag.connection];
+        QList<QPointF> route;
+        const auto vertex = m_wireDrag.vertex;
+        if (vertex == 0 || vertex == m_dragRoute.size()-1) {
+            const auto port = findPortAt(pos, sceneTolerance(12));
+            const bool source = vertex == 0;
+            const PortRef opposite=source ? PortRef{c.dstId,c.dstParam,false} : PortRef{c.srcId,c.srcParam,true};
+            m_showPortSnap = compatiblePorts(port,opposite,m_wireDrag.connection);
+            m_portSnapPos = m_showPortSnap ? portPosition(port) : pos;
+            route = WireGeometry::anchored(m_dragRoute, source ? m_portSnapPos : m_dragRoute.first(), source ? m_dragRoute.last() : m_portSnapPos);
         } else {
-            QPointF src = getOutputPortScene(c.srcId, c.srcParam);
-            qreal midX  = (src.x() + snap.x()) / 2.0;
-            path.moveTo(src);
-            path.lineTo(midX, src.y());
-            path.lineTo(midX, snap.y());
-            path.lineTo(snap);
+            auto delta = pos-m_wireDragOrigin;
+            if (!(event->modifiers() & Qt::AltModifier))
+                delta = {qRound(delta.x()/GridSize)*qreal(GridSize), qRound(delta.y()/GridSize)*qreal(GridSize)};
+            route = qAbs(delta.x()) + qAbs(delta.y()) < .01 ? m_dragRoute
+                : vertex >= 0 ? WireGeometry::moveVertex(m_dragRoute, vertex, delta)
+                : WireGeometry::moveSegment(m_dragRoute, m_wireDrag.segment, delta);
         }
-        if (c.wire) c.wire->setPath(path);
-        update();
-        return;
+        c.wire->setPath(WireGeometry::path(route));
+        event->accept(); update(); return;
     }
-
-    // ── 垂直线段拖拽（左右） ─────────────────────────────────────
-    if (m_segDragIdx >= 0) {
-        qreal newMidX = qRound(pos.x() / GridSize) * (qreal)GridSize;
-        FbdConn& c = m_connections[m_segDragIdx];
-        c.customMidX = newMidX;
-        QPointF src = getOutputPortScene(c.srcId, c.srcParam);
-        QPointF dst = getInputPortScene (c.dstId, c.dstParam);
-        if (src.x() > -1e8 && dst.x() > -1e8)
-            c.wire->setPath(buildWirePath(src, dst, newMidX, c.srcJogY, c.dstJogY));
-        for (auto* v : views()) v->setCursor(Qt::SizeHorCursor);
-        update();
-        return;
-    }
-
-    // ── 水平线段拖拽（上下） ─────────────────────────────────────
-    if (m_horizDragIdx >= 0) {
-        qreal newY = qRound(pos.y() / GridSize) * (qreal)GridSize;
-        FbdConn& c = m_connections[m_horizDragIdx];
-        if (m_horizDragIsSrc) c.srcJogY = newY; else c.dstJogY = newY;
-        QPointF src = getOutputPortScene(c.srcId, c.srcParam);
-        QPointF dst = getInputPortScene (c.dstId, c.dstParam);
-        qreal midX  = qIsNaN(c.customMidX) ? (src.x() + dst.x()) / 2.0 : c.customMidX;
-        if (src.x() > -1e8 && dst.x() > -1e8)
-            c.wire->setPath(buildWirePath(src, dst, midX, c.srcJogY, c.dstJogY));
-        for (auto* v : views()) v->setCursor(Qt::SizeVerCursor);
-        update();
-        return;
-    }
-
-    // ── 悬停反馈：改变光标 ──────────────────────────────────────
+    if (m_mode == Mode_AddWire) { previewWire(pos); event->accept(); return; }
     if (m_mode == Mode_Select) {
-        Qt::CursorShape cur = Qt::ArrowCursor;
-        for (const FbdConn& c : m_connections) {
-            if (!c.wire || c.wire->scene() != this) continue;
-            if (nearWireVertSeg(c, pos))         { cur = Qt::SizeHorCursor; break; }
-            if (nearWireHorizSeg(c, pos) != 0)   { cur = Qt::SizeVerCursor; break; }
-            QPointF srcPt = getOutputPortScene(c.srcId, c.srcParam);
-            QPointF dstPt = getInputPortScene (c.dstId, c.dstParam);
-            if (QLineF(pos, srcPt).length() < 8.0 ||
-                QLineF(pos, dstPt).length() < 8.0)
-            { cur = Qt::CrossCursor; break; }
+        const auto hit = hitWire(pos);
+        auto cursor = Qt::ArrowCursor;
+        if (hit.vertex >= 0) cursor = Qt::SizeAllCursor;
+        else if (hit.segment >= 0) {
+            auto points = WireGeometry::points(m_connections[hit.connection].wire->path());
+            cursor = qAbs(points[hit.segment].x()-points[hit.segment+1].x()) < .01 ? Qt::SizeHorCursor : Qt::SizeVerCursor;
         }
-        for (auto* v : views()) v->setCursor(cur);
+        for (auto* view : views()) view->setCursor(cursor);
     }
-
-    // ── 折线画线预览：有积累折点时更新预览路径 ──────────────────
-    if (m_mode == Mode_AddWire && !m_wirePoints.isEmpty() && m_tempWire) {
-        QPointF snap = snapToNearestPort(pos, 20.0);
-        if (snap == pos) {
-            auto snapG = [](qreal v){ return qRound(v / GridSize) * (qreal)GridSize; };
-            snap = QPointF(snapG(pos.x()), snapG(pos.y()));
-        }
-        m_showPortSnap = (snap != pos);
-        m_portSnapPos  = snap;
-        QPainterPath p;
-        p.moveTo(m_wirePoints[0]);
-        for (int i = 1; i < m_wirePoints.size(); ++i)
-            p.lineTo(m_wirePoints[i]);
-        p.lineTo(snap);
-        m_tempWire->setPath(p);
-        update();
-        return;  // 跳过 LadderScene（防止 setEndPos 覆盖自定义路径）
-    }
-
     LadderScene::mouseMoveEvent(event);
 }
 
 void PlcOpenViewer::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
-    if (event->button() != Qt::LeftButton) {
-        LadderScene::mouseReleaseEvent(event);
-        return;
-    }
-
-    // ── 端点拖拽结束 ────────────────────────────────────────────
-    if (m_epDragIdx >= 0) {
-        const QPointF snap = snapToNearestPort(event->scenePos(), 20.0);
-        PortRef newPort = findPortAt(snap, 20.0);
-
-        FbdConn& c = m_connections[m_epDragIdx];
-        FbdConn newConn = m_epDragOldConn;
-        newConn.wire    = c.wire;
-        bool valid = false;
-
-        if (newPort.valid()) {
-            if (m_epDragIsSrc && newPort.isOutput
-                && newPort.lid != m_epDragOldConn.dstId) {
-                newConn.srcId   = newPort.lid;
-                newConn.srcParam = newPort.param;
-                valid = true;
-            } else if (!m_epDragIsSrc && !newPort.isOutput
-                       && newPort.lid != m_epDragOldConn.srcId) {
-                newConn.dstId   = newPort.lid;
-                newConn.dstParam = newPort.param;
-                valid = true;
+    if (m_wireDrag.connection >= 0 && event->button() == Qt::LeftButton) {
+        // Release may arrive without a final move event.
+        mouseMoveEvent(event);
+        const auto hit = m_wireDrag;
+        auto before = m_wireDragBefore, after = before;
+        const bool endpoint = hit.vertex == 0 || hit.vertex == m_dragRoute.size()-1;
+        bool valid = true;
+        if (endpoint) {
+            const auto port = findPortAt(event->scenePos(), sceneTolerance(12));
+            const bool source = hit.vertex == 0;
+            const PortRef opposite=source ? PortRef{before.dstId,before.dstParam,false} : PortRef{before.srcId,before.srcParam,true};
+            valid = compatiblePorts(port,opposite,hit.connection);
+            if (valid) {
+                if (source) { after.srcId = port.lid; after.srcParam = port.param; }
+                else { after.dstId = port.lid; after.dstParam = port.param; }
+                for (int i=0; i<m_connections.size(); ++i) {
+                    const auto& c = m_connections[i];
+                    if (i != hit.connection && c.wire && c.wire->scene() == this &&
+                        c.srcId == after.srcId && c.srcParam == after.srcParam &&
+                        c.dstId == after.dstId && c.dstParam == after.dstParam) valid = false;
+                }
             }
         }
-
-        if (valid) {
-            FbdConn oldConn = m_epDragOldConn;
-            oldConn.wire    = c.wire;
-            m_undoStack->push(new MoveWireEndpointCmd(this, c.wire, oldConn, newConn));
-        } else {
-            // 恢复原连接
-            c = m_epDragOldConn;
-            updateAllWires();
-        }
-        m_epDragIdx    = -1;
-        m_showPortSnap = false;
-        for (auto* v : views()) v->setCursor(Qt::ArrowCursor);
-        update();
-        return;
+        const bool geometryChanged = before.wire->path() != WireGeometry::path(m_dragRoute);
+        after.route = WireGeometry::simplified(WireGeometry::points(before.wire->path()));
+        const bool changed = after.srcId != before.srcId || after.dstId != before.dstId ||
+            after.srcParam != before.srcParam || after.dstParam != before.dstParam ||
+            geometryChanged;
+        m_wireDrag = {}; m_showPortSnap = false;
+        if (valid && changed) m_undoStack->push(new ChangeWireCmd(this, before.wire, before, after,
+            endpoint ? tr("Reconnect Wire") : tr("Edit Wire Route")));
+        else updateAllWires();
+        for (auto* view : views()) view->unsetCursor();
+        event->accept(); return;
     }
-
-    // ── 垂直线段拖拽结束 ─────────────────────────────────────────
-    if (m_segDragIdx >= 0) {
-        qreal newMidX = m_connections[m_segDragIdx].customMidX;
-        if (!qIsNaN(newMidX) && qAbs(newMidX - m_segDragOldMidX) > 1.0) {
-            m_undoStack->push(new MoveWireSegmentCmd(
-                this, m_connections[m_segDragIdx].wire,
-                m_segDragOldMidX, newMidX));
-        } else {
-            m_connections[m_segDragIdx].customMidX = qQNaN();
-            updateAllWires();
-        }
-        m_segDragIdx = -1;
-        for (auto* v : views()) v->setCursor(Qt::ArrowCursor);
-        return;
-    }
-
-    // ── 水平线段拖拽结束 ─────────────────────────────────────────
-    if (m_horizDragIdx >= 0) {
-        FbdConn& c = m_connections[m_horizDragIdx];
-        qreal newY = m_horizDragIsSrc ? c.srcJogY : c.dstJogY;
-        if (!qIsNaN(newY) && qAbs(newY - m_horizDragOldY) > 1.0) {
-            m_undoStack->push(new MoveWireHorizCmd(
-                this, c.wire, m_horizDragIsSrc, m_horizDragOldY, newY));
-        } else {
-            // 未移动 → 恢复原值
-            if (m_horizDragIsSrc) c.srcJogY = qIsNaN(m_horizDragOldY) ? qQNaN() : m_horizDragOldY;
-            else                  c.dstJogY = qIsNaN(m_horizDragOldY) ? qQNaN() : m_horizDragOldY;
-            updateAllWires();
-        }
-        m_horizDragIdx = -1;
-        for (auto* v : views()) v->setCursor(Qt::ArrowCursor);
-        return;
-    }
-
     LadderScene::mouseReleaseEvent(event);
 }
 
-// keyPressEvent: Escape 清除折线画线状态，其余交给 LadderScene
 void PlcOpenViewer::keyPressEvent(QKeyEvent* event)
 {
-    if (event->key() == Qt::Key_Escape && m_mode == Mode_AddWire) {
-        m_wirePoints.clear();
-        // LadderScene::keyPressEvent 会清理 m_tempWire 并切换到 Mode_Select
+    if (m_readOnly) { LadderScene::keyPressEvent(event); return; }
+    if (event->key() == Qt::Key_Escape && (m_tempWire || m_wireDrag.connection >= 0)) {
+        cancelWireGesture(); event->accept(); return;
     }
+    if (m_tempWire) {
+        if (event->key() == Qt::Key_Backspace) {
+            if (!m_wireHistory.isEmpty()) m_wirePoints = m_wireHistory.takeLast();
+            previewWire(m_wirePointer); event->accept(); return;
+        }
+        if (event->key() == Qt::Key_Space) {
+            m_verticalFirst = !m_verticalFirst;
+            previewWire(m_wirePointer); event->accept(); return;
+        }
+    }
+    if (m_wireDrag.connection >= 0 && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)) cancelWireGesture();
     LadderScene::keyPressEvent(event);
 }
 
-// drawForeground: 在继承的端口吸附指示器基础上，画出导线端点小圆圈
+void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
+{
+    if (m_mode == Mode_AddWire || m_wireDrag.connection >= 0) { event->accept(); return; }
+    const auto hit = hitWire(event->scenePos());
+    if(isSfc() && hit.connection<0) {
+        for(auto* gi : items(event->scenePos())) if(dynamic_cast<BaseItem*>(gi)) { LadderScene::contextMenuEvent(event); return; }
+        QMenu menu;
+        const QStringList tags{"step","transition","actionBlock","jumpStep","selectionDivergence","selectionConvergence","simultaneousDivergence","simultaneousConvergence"};
+        const QStringList labels{tr("添加步"),tr("添加转换"),tr("添加动作块"),tr("添加跳转"),tr("添加选择分支"),tr("添加选择合并"),tr("添加并行分支"),tr("添加并行合并")};
+        for(int i=0;i<tags.size();++i) menu.addAction(labels[i])->setData(tags[i]);
+        if(auto* chosen=menu.exec(event->screenPos())) addSfcItem(chosen->data().toString(),event->scenePos());
+        event->accept(); return;
+    }
+    if (m_readOnly || hit.connection < 0) { LadderScene::contextMenuEvent(event); return; }
+    auto& c = m_connections[hit.connection];
+    clearSelection(); c.wire->setSelected(true);
+    QMenu menu;
+    auto* detour = menu.addAction(tr("添加绕行折点")); detour->setEnabled(hit.segment >= 0);
+    auto* reset = menu.addAction(tr("重置连线路径"));
+    menu.addSeparator(); auto* remove = menu.addAction(tr("删除连线"));
+    const auto chosen = menu.exec(event->screenPos());
+    if (chosen == reset) commitRoute(hit.connection, automaticRoute(c), tr("Reset Wire Route"));
+    else if (chosen == detour && hit.segment >= 0) {
+        auto route = WireGeometry::points(c.wire->path());
+        const auto a = route[hit.segment], b = route[hit.segment+1];
+        const auto p = a+(b-a)/3, q = a+2*(b-a)/3;
+        const QPointF shift = qAbs(a.y()-b.y()) < .01 ? QPointF(0,GridSize*2) : QPointF(GridSize*2,0);
+        int at = hit.segment+1;
+        for (const auto& v : {p,p+shift,q+shift,q}) route.insert(at++,v);
+        commitRoute(hit.connection, route, tr("Add Wire Bends"));
+    } else if (chosen == remove) m_undoStack->push(new DeleteItemsCmd(this, {c.wire}, tr("Delete Wire")));
+    event->accept();
+}
+
 void PlcOpenViewer::drawForeground(QPainter* painter, const QRectF& rect)
 {
-    LadderScene::drawForeground(painter, rect);   // 端口吸附绿圈
-
-    if (m_mode != Mode_Select) return;
-    // 在每条连接导线的两个端点画蓝色小圆，提示可拖拽
-    painter->setPen(QPen(QColor("#0078D7"), 1.2));
-    painter->setBrush(QColor("#FFFFFF"));
-    const qreal r = 3.5;
-    for (const FbdConn& c : m_connections) {
-        if (!c.wire || c.wire->scene() != this) continue;
-        QPointF srcPt = getOutputPortScene(c.srcId, c.srcParam);
-        QPointF dstPt = getInputPortScene (c.dstId, c.dstParam);
-        if (srcPt.x() > -1e8) painter->drawEllipse(srcPt, r, r);
-        if (dstPt.x() > -1e8) painter->drawEllipse(dstPt, r, r);
+    if (m_readOnly) return;
+    painter->save();
+    const qreal scale = qMax(qSqrt(qPow(painter->worldTransform().m11(),2)+qPow(painter->worldTransform().m12(),2)), .05);
+    QPen pen(QColor("#0078D7"), 1.3); pen.setCosmetic(true);
+    painter->setPen(pen); painter->setBrush(Qt::white);
+    if (m_mode == Mode_Select) for (const auto& c : m_connections) {
+        if (!c.wire || c.wire->scene() != this || !c.wire->isSelected()) continue;
+        const auto points = WireGeometry::points(c.wire->path());
+        const qreal r = 4/scale;
+        for (int i = 0; i < points.size(); ++i) {
+            if (i == 0 || i == points.size()-1) painter->drawEllipse(points[i],r,r);
+            else painter->drawRect(QRectF(points[i]-QPointF(r,r),QSizeF(2*r,2*r)));
+        }
     }
+    if (m_showPortSnap) {
+        pen.setColor(QColor("#00AA44")); painter->setPen(pen); painter->setBrush(QColor(0,170,68,60));
+        painter->drawEllipse(m_portSnapPos,7/scale,7/scale);
+    }
+    painter->restore();
+    Q_UNUSED(rect);
 }
 
 QDomElement PlcOpenViewer::findElemById(const QDomElement& root, int lid)
@@ -1356,14 +1135,16 @@ void PlcOpenViewer::initEmpty(const QString& lang)
     m_tempWire = nullptr;
     m_wirePoints.clear();
     m_dragStartPos.clear();
-    m_epDragIdx = m_segDragIdx = m_horizDragIdx = -1;
+    m_wireDrag = {};
+    m_wireHistory.clear();
+    m_wireStart = {};
     clear();
     m_outPort.clear();
     m_namedOutPort.clear();
     m_items.clear();
 
     m_bodyLanguage = lang.toUpper().isEmpty() ? "LD" : lang.toUpper();
-    m_readOnly = m_bodyLanguage == "SFC";
+    m_readOnly = false;
     m_mode = Mode_Select;
     m_bodyDoc      = QDomDocument();
     m_bodyDoc.appendChild(m_bodyDoc.createElement(m_bodyLanguage));

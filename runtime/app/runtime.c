@@ -44,6 +44,7 @@
 #define CMD_GET_STATUS   0x10u
 #define CMD_SET_RUN      0x11u
 #define CMD_READ_IO      0x12u
+#define CMD_CAPABILITIES 0x13u
 
 /* IAP 写入/擦除要求的最小单元 */
 #define FLASH_PAGE_SIZE  256u   /* IAP CopyRamToFlash 最小 256 字节 */
@@ -167,6 +168,13 @@ static void process_command(void)
         break;
     }
 
+    case CMD_CAPABILITIES: {
+        /* TZCP, v1, NCC only, page=256, base=0x4000, capacity=16KiB */
+        const uint8_t caps[16] = {'T','Z','C','P',1,1,0,1,0,0x40,0,0,0,0x40,0,0};
+        send_response(CMD_CAPABILITIES,caps,sizeof caps);
+        break;
+    }
+
     /* ---- ERASE ------------------------------------------------------- */
     case CMD_ERASE: {
         uint8_t r = flash_erase_user();
@@ -204,6 +212,8 @@ static void process_command(void)
                        | ((uint32_t)s_rx_buf[3] << 24u);
         uint16_t vlen  = (uint16_t)s_rx_buf[4]
                        | ((uint16_t)s_rx_buf[5] << 8u);
+        if (addr < USER_FLASH_BASE || vlen > USER_FLASH_SIZE ||
+            addr - USER_FLASH_BASE > USER_FLASH_SIZE - vlen) { send_nak(); break; }
         uint8_t  ecrc  = s_rx_buf[6];
         uint8_t  acrc  = crc8((const uint8_t *)addr, vlen);
         if (acrc == ecrc) send_ack(); else send_nak();

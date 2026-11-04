@@ -31,8 +31,10 @@ public:
 
 signals:
     void commandReady(const QJsonObject& command);
+    void runtimeBackend(const QString& backend);
     void runtimeHello(const QString& name, int version, int variableCount);
     void runtimeError(const QString& message);
+    void runtimeFault();
     void statusUpdated(bool running, quint64 tick, int scanTimeUs, int intervalMs);
     void valuesUpdated(const QVector<SimDebugValue>& values);
     void stopped();

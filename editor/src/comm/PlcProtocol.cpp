@@ -1,6 +1,7 @@
 #include "PlcProtocol.h"
 #include "IPlcTransport.h"
 #include <QTimer>
+#include <QtEndian>
 
 PlcProtocol::PlcProtocol(IPlcTransport* transport, QObject* parent)
     : QObject(parent)
@@ -47,7 +48,7 @@ QByteArray PlcProtocol::buildFrame(uint8_t cmd, const QByteArray& payload)
 
 void PlcProtocol::sendFrame(uint8_t cmd, const QByteArray& payload)
 {
-    m_transport->write(buildFrame(cmd, payload));
+    if (!m_transport->write(buildFrame(cmd, payload))) fail("Transport write failed");
 }
 
 void PlcProtocol::armTimeout(int ms) { m_timeoutTimer->start(ms); }
@@ -59,21 +60,38 @@ void PlcProtocol::downloadBinary(const QByteArray& bin)
 {
     if (m_dlStep != DlStep::Idle) return;
 
+    if (bin.isEmpty() || bin.size() > 64*1024*1024) { fail("Invalid image size (maximum 64 MiB)"); return; }
     m_binData = bin;
-    // 末尾补 0xFF 对齐到 PAGE_SIZE
-    while (m_binData.size() % static_cast<int>(FLASH_PAGE_SIZE) != 0)
-        m_binData.append('\xFF');
+    m_flashBase = USER_FLASH_BASE; m_flashSize = USER_FLASH_SIZE;
+    m_pageSize = FLASH_PAGE_SIZE; m_capFlags = 1;
 
     m_dlPage   = 0;
-    m_dlTotal  = m_binData.size() / static_cast<int>(FLASH_PAGE_SIZE);
+    m_dlTotal  = m_binData.size() / static_cast<int>(m_pageSize);
     m_aborting = false;
     m_dlStep   = DlStep::Ping;
 
     emit logMessage(QString("Starting download: %1 bytes → %2 pages")
                     .arg(bin.size()).arg(m_dlTotal));
 
-    sendFrame(CMD_PING);
     armTimeout(3000);
+    sendFrame(CMD_PING);
+}
+
+void PlcProtocol::beginErase()
+{
+    const bool xcode = m_binData.size() >= 4 && qFromLittleEndian<quint32>(m_binData.constData()) == XCODE_WASM_MAGIC;
+    if (!(m_capFlags & (xcode ? 2 : 1))) { fail("Target does not support this image mode"); return; }
+    const quint64 padded = (quint64(m_binData.size())+m_pageSize-1)/m_pageSize*m_pageSize;
+    if (padded > m_flashSize || (!(m_capFlags & 4) && padded > 65535)) {
+        fail(QString("Image exceeds target download capacity: %1 padded bytes / %2 bytes")
+             .arg(padded).arg(m_flashSize)); return;
+    }
+    m_binData.append(QByteArray(int(padded)-m_binData.size(), '\xff'));
+    m_dlTotal = m_binData.size()/m_pageSize;
+    m_dlStep = DlStep::Erase;
+    emit logMessage(QString("Target partition: 0x%1, %2 bytes; erasing...").arg(m_flashBase,8,16,QChar('0')).arg(m_flashSize));
+    armTimeout(8000);
+    sendFrame(CMD_ERASE);
 }
 
 void PlcProtocol::abort()
@@ -86,8 +104,8 @@ void PlcProtocol::abort()
 
 void PlcProtocol::sendPing()
 {
-    sendFrame(CMD_PING);
     armTimeout(3000);
+    sendFrame(CMD_PING);
 }
 
 void PlcProtocol::sendGetStatus()
@@ -173,7 +191,27 @@ void PlcProtocol::onDataReceived(const QByteArray& data)
 // ─────────────────────────────────────────────────────────────────────────────
 void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
 {
+    // Unrelated frames must not acknowledge a pending destructive command.
+    if (m_dlStep != DlStep::Idle && cmd != 0 &&
+        !((m_dlStep == DlStep::Ping && cmd == CMD_PING) ||
+          (m_dlStep == DlStep::Capabilities && cmd == CMD_CAPABILITIES))) return;
     m_timeoutTimer->stop();
+    if (m_dlStep == DlStep::Capabilities) {
+        if (!isAck) { beginErase(); return; } // old firmware: unknown command -> NAK
+        if (cmd != CMD_CAPABILITIES || data.size() != 16 || data.left(4) != "TZCP" || quint8(data[4]) != 1) {
+            fail("Invalid target capabilities response"); return;
+        }
+        m_capFlags = quint8(data[5]);
+        m_pageSize = qFromLittleEndian<quint16>(data.constData()+6);
+        m_flashBase = qFromLittleEndian<quint32>(data.constData()+8);
+        m_flashSize = qFromLittleEndian<quint32>(data.constData()+12);
+        if (!m_pageSize || m_pageSize > 4096 || (m_pageSize & (m_pageSize-1)) ||
+            !m_flashSize || m_flashSize > 64*1024*1024 || m_flashSize % m_pageSize ||
+            m_flashBase % m_pageSize || quint64(m_flashBase)+m_flashSize > 0x100000000ULL) {
+            fail("Invalid target partition/page geometry"); return;
+        }
+        beginErase(); return;
+    }
 
     // ── 非下载状态：处理运行时控制命令的响应 ──────────────────
     if (m_dlStep == DlStep::Idle) {
@@ -206,10 +244,9 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
         emit logMessage(QString("Connected: %1").arg(ver));
         emit pingResponse(ver);
 
-        m_dlStep = DlStep::Erase;
-        emit logMessage("Erasing user flash (sectors 16-31)...");
-        sendFrame(CMD_ERASE);
-        armTimeout(8000);   // 擦除最多需要 ~3s/sector × 16 sectors
+        m_dlStep = DlStep::Capabilities;
+        armTimeout(2000);
+        sendFrame(CMD_CAPABILITIES);
         break;
     }
 
@@ -228,8 +265,9 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
             // 全部页写完，发校验命令
             m_dlStep = DlStep::Verify;
 
-            QByteArray vp(7, '\0');
-            uint32_t addr = USER_FLASH_BASE;
+            const bool wide = m_capFlags & 4;
+            QByteArray vp(wide ? 9 : 7, '\0');
+            uint32_t addr = m_flashBase;
             uint32_t len  = static_cast<uint32_t>(m_binData.size());
             vp[0] = static_cast<char>(addr & 0xFFu);
             vp[1] = static_cast<char>((addr >> 8u) & 0xFFu);
@@ -237,11 +275,12 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
             vp[3] = static_cast<char>((addr >> 24u) & 0xFFu);
             vp[4] = static_cast<char>(len & 0xFFu);
             vp[5] = static_cast<char>((len >> 8u) & 0xFFu);
-            vp[6] = static_cast<char>(crc8(m_binData));
+            if (wide) { vp[6] = char(len >> 16); vp[7] = char(len >> 24); }
+            vp[wide ? 8 : 6] = static_cast<char>(crc8(m_binData));
 
             emit logMessage("Verifying...");
-            sendFrame(CMD_VERIFY, vp);
             armTimeout(4000);
+            sendFrame(wide ? CMD_VERIFY32 : CMD_VERIFY, vp);
         } else {
             startNextPage();
         }
@@ -251,8 +290,8 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
     case DlStep::Verify:
         emit logMessage("Verify OK. Resetting PLC...");
         m_dlStep = DlStep::Reset;
-        sendFrame(CMD_RESET);
         armTimeout(2000);
+        sendFrame(CMD_RESET);
         break;
 
     case DlStep::Reset:
@@ -273,29 +312,29 @@ void PlcProtocol::startNextPage()
 {
     if (m_aborting) { fail("Aborted"); return; }
 
-    uint32_t addr = USER_FLASH_BASE
-                  + static_cast<uint32_t>(m_dlPage) * FLASH_PAGE_SIZE;
-    QByteArray page = m_binData.mid(m_dlPage * static_cast<int>(FLASH_PAGE_SIZE),
-                                    static_cast<int>(FLASH_PAGE_SIZE));
+    uint32_t addr = m_flashBase + static_cast<uint32_t>(m_dlPage) * m_pageSize;
+    QByteArray page = m_binData.mid(m_dlPage * static_cast<int>(m_pageSize),
+                                    static_cast<int>(m_pageSize));
 
     // 构造载荷：[addr:4LE][data:256]
-    QByteArray payload(4 + static_cast<int>(FLASH_PAGE_SIZE), '\0');
+    QByteArray payload(4 + static_cast<int>(m_pageSize), '\0');
     payload[0] = static_cast<char>(addr & 0xFFu);
     payload[1] = static_cast<char>((addr >> 8u)  & 0xFFu);
     payload[2] = static_cast<char>((addr >> 16u) & 0xFFu);
     payload[3] = static_cast<char>((addr >> 24u) & 0xFFu);
-    payload.replace(4, static_cast<int>(FLASH_PAGE_SIZE), page);
+    payload.replace(4, static_cast<int>(m_pageSize), page);
 
     emit logMessage(QString("  Page %1/%2 → 0x%3")
                     .arg(m_dlPage + 1).arg(m_dlTotal)
                     .arg(addr, 8, 16, QChar('0')));
 
-    sendFrame(CMD_WRITE_PAGE, payload);
     armTimeout(3000);
+    sendFrame(CMD_WRITE_PAGE, payload);
 }
 
 void PlcProtocol::onTimeout()
 {
+    if (m_dlStep == DlStep::Capabilities) { beginErase(); return; }
     fail(QString("Timeout waiting for response (step %1)")
          .arg(static_cast<int>(m_dlStep)));
 }

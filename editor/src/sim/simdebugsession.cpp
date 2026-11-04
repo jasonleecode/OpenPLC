@@ -32,10 +32,12 @@ QStringList SimDebugSession::traceVariables() const
 void SimDebugSession::handleRuntimeReply(const QJsonObject& reply)
 {
     if (!reply.value("ok").toBool(false)) {
+        if(reply.value("fatal").toBool()) emit runtimeFault();
         emit runtimeError(reply.value("error").toString("unknown runtime error"));
         return;
     }
 
+    if(reply.contains("backend")) emit runtimeBackend(reply.value("backend").toString());
     if (reply.contains("name")) {
         emit runtimeHello(reply.value("name").toString("SmartSim"),
                           reply.value("version").toInt(),

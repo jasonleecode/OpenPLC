@@ -5,7 +5,7 @@
  * run, pause, single-step, inspect and write PLC variables without hardware.
  */
 #include "sim_api.h"
-#include "iec_std_lib.h"
+#include "iec_types_all.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -21,6 +21,8 @@ TIME __CURRENT_TIME;
 BOOL __DEBUG = 0;
 
 extern void config_init__(void);
+extern void sim_bind_vars(void) __attribute__((weak));
+static void print_error(const char *message);
 extern void config_run__(unsigned long tick);
 extern unsigned long long common_ticktime__;
 
@@ -28,6 +30,7 @@ static int g_running = 0;
 static unsigned long g_tick = 0;
 static unsigned long g_scan_time_us = 0;
 static unsigned int g_interval_ms = 10;
+static unsigned long g_next_scan_us;
 
 static void update_time(void)
 {
@@ -87,6 +90,9 @@ static SimVar *find_var(const char *name)
 
 static double read_number(const SimVar *var)
 {
+#ifdef SIM_WASM_BACKEND
+    return sim_wasm_read((size_t)(var-sim_vars));
+#else
     switch (var->type) {
     case SIM_VAR_BOOL: return *(IEC_BOOL *)var->value ? 1.0 : 0.0;
     case SIM_VAR_INT: return (double)*(IEC_INT *)var->value;
@@ -95,10 +101,14 @@ static double read_number(const SimVar *var)
     case SIM_VAR_LREAL: return *(IEC_LREAL *)var->value;
     }
     return 0.0;
+#endif
 }
 
 static void write_number(SimVar *var, double value)
 {
+#ifdef SIM_WASM_BACKEND
+    sim_wasm_write((size_t)(var-sim_vars),value);
+#else
     switch (var->type) {
     case SIM_VAR_BOOL:
         *(IEC_BOOL *)var->value = fabs(value) > 0.000001 ? 1 : 0;
@@ -116,6 +126,7 @@ static void write_number(SimVar *var, double value)
         *(IEC_LREAL *)var->value = (IEC_LREAL)value;
         break;
     }
+#endif
 }
 
 static void apply_forces(void)
@@ -126,7 +137,7 @@ static void apply_forces(void)
     }
 }
 
-static void run_scan(void)
+static int run_scan(void)
 {
     apply_forces();
     update_time();
@@ -135,13 +146,19 @@ static void run_scan(void)
     unsigned long end = monotonic_us();
     g_scan_time_us = end >= start ? end - start : 0;
     apply_forces();
+#ifdef SIM_WASM_BACKEND
+    if(sim_wasm_error()[0]) {g_running=0;print_error(sim_wasm_error());return 0;}
+#endif
+    return 1;
 }
 
 static void print_value(const SimVar *var)
 {
     if (var->type == SIM_VAR_BOOL) {
-        fputs(*(IEC_BOOL *)var->value ? "true" : "false", stdout);
-    } else if (var->type == SIM_VAR_REAL || var->type == SIM_VAR_LREAL) {
+        fputs(read_number(var) != 0 ? "true" : "false", stdout);
+    } else if (var->type == SIM_VAR_LREAL) {
+        printf("%.17g", read_number(var));
+    } else if (var->type == SIM_VAR_REAL) {
         printf("%.9g", read_number(var));
     } else {
         printf("%lld", (long long)read_number(var));
@@ -173,6 +190,9 @@ static void print_error(const char *message)
 {
     fputs("{\"ok\":false,\"error\":", stdout);
     json_escape(message);
+#ifdef SIM_WASM_BACKEND
+    if(sim_wasm_error()[0]) fputs(",\"fatal\":true", stdout);
+#endif
     fputs("}\n", stdout);
     fflush(stdout);
 }
@@ -327,6 +347,9 @@ static void handle_write_var(const char *line, int force)
         var->forced_number = value;
     }
     write_number(var, value);
+#ifdef SIM_WASM_BACKEND
+    if(sim_wasm_error()[0]) {print_error(sim_wasm_error());return;}
+#endif
     fputs("{\"ok\":true}\n", stdout);
     fflush(stdout);
 }
@@ -350,11 +373,25 @@ static void handle_release_force(const char *line)
 
 static int handle_command(char *line)
 {
+#ifdef SIM_WASM_BACKEND
+    if(sim_wasm_error()[0] && !command_is(line,"reset") && !command_is(line,"init") && !command_is(line,"stop")) {
+        print_error(sim_wasm_error());return 1;
+    }
+#endif
     if (command_is(line, "hello")) {
-        printf("{\"ok\":true,\"name\":\"TiZi SmartSim\",\"version\":1,\"varCount\":%zu}\n", sim_var_count);
+#ifdef SIM_WASM_BACKEND
+        const char *backend="XCODE/WASM";
+#else
+        const char *backend="NCC";
+#endif
+        printf("{\"ok\":true,\"name\":\"TiZi SmartSim\",\"version\":1,\"backend\":\"%s\",\"varCount\":%zu}\n", backend,sim_var_count);
         fflush(stdout);
     } else if (command_is(line, "init") || command_is(line, "reset")) {
         config_init__();
+        if(sim_bind_vars) sim_bind_vars();
+#ifdef SIM_WASM_BACKEND
+        if(sim_wasm_error()[0]) {print_error(sim_wasm_error());return 1;}
+#endif
         g_tick = 0;
         g_scan_time_us = 0;
         g_running = 0;
@@ -365,6 +402,7 @@ static int handle_command(char *line)
         if (extract_number(line, "intervalMs", &interval) && interval > 0.0)
             g_interval_ms = (unsigned int)interval;
         g_running = 1;
+        g_next_scan_us = monotonic_us() + (unsigned long)g_interval_ms * 1000UL;
         print_status();
     } else if (command_is(line, "pause")) {
         g_running = 0;
@@ -374,8 +412,7 @@ static int handle_command(char *line)
         return 0;
     } else if (command_is(line, "step")) {
         g_running = 0;
-        run_scan();
-        print_status();
+        if(run_scan()) print_status();
     } else if (command_is(line, "status")) {
         print_status();
     } else if (command_is(line, "readVars")) {
@@ -396,9 +433,17 @@ static int handle_command(char *line)
     return 1;
 }
 
-int main(void)
+int main(int argc,char **argv)
 {
+    /* select() must see every queued command, not lose it in stdio read-ahead. */
+    setvbuf(stdin, NULL, _IONBF, 0);
+#ifdef SIM_WASM_BACKEND
+    if(argc!=2 || !sim_wasm_open(argv[1])) {print_error(sim_wasm_error()[0] ? sim_wasm_error() : "WASM image path required");sim_wasm_close();return 1;}
+#else
+    (void)argc;(void)argv;
     config_init__();
+    if(sim_bind_vars) sim_bind_vars();
+#endif
     unsigned int default_ms = (unsigned int)(common_ticktime__ / 1000000ULL);
     if (default_ms > 0)
         g_interval_ms = default_ms;
@@ -406,24 +451,32 @@ int main(void)
     char line[4096];
     int alive = 1;
     while (alive) {
+        unsigned long now = monotonic_us();
+        if(g_running && now >= g_next_scan_us) {
+            run_scan();
+            g_next_scan_us = monotonic_us() + (unsigned long)g_interval_ms * 1000UL;
+        }
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(STDIN_FILENO, &rfds);
 
         struct timeval tv;
-        tv.tv_sec = g_running ? (time_t)(g_interval_ms / 1000U) : 1;
-        tv.tv_usec = g_running ? (suseconds_t)((g_interval_ms % 1000U) * 1000U) : 0;
+        now = monotonic_us();
+        unsigned long wait_us = g_running ? (g_next_scan_us > now ? g_next_scan_us-now : 0) : 1000000UL;
+        tv.tv_sec = (time_t)(wait_us / 1000000UL);
+        tv.tv_usec = (suseconds_t)(wait_us % 1000000UL);
 
         int ready = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
         if (ready > 0 && FD_ISSET(STDIN_FILENO, &rfds)) {
             if (!fgets(line, sizeof(line), stdin))
                 break;
             alive = handle_command(line);
-        } else if (ready == 0 && g_running) {
-            run_scan();
         }
     }
 
+#ifdef SIM_WASM_BACKEND
+    sim_wasm_close();
+#endif
     fputs("{\"ok\":true,\"stopped\":true}\n", stdout);
     fflush(stdout);
     return 0;

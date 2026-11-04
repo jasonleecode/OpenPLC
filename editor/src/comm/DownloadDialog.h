@@ -31,13 +31,18 @@ class PlcProtocol;
 // ─────────────────────────────────────────────────────────────────────────────
 class DownloadDialog : public QDialog {
     Q_OBJECT
+    friend class EditorPersistenceTest;
 public:
     explicit DownloadDialog(QWidget* parent = nullptr);
 
     // 预填充 binary 路径（如果编译器输出已知路径可传入）
     void setBinaryPath(const QString& path);
+    void setImageLimit(quint64 bytes) { m_imageLimit = bytes; }
+    void setAllowedModes(quint8 modes) { m_allowedModes = modes; }
 
 private:
+    quint8 m_allowedModes = 3;
+    quint64 m_imageLimit = 64u * 1024u * 1024u; // capabilities checked before erase
     enum class BinaryKind {
         Unknown,
         NccImage,

@@ -39,7 +39,7 @@ PLC 程序 (LD/ST/...) → matiec → C 代码 → wasi-clang → .wasm 字节�
 
 - 需要目标平台有足够 RAM 运行 WAMR（WebAssembly Micro Runtime）
 - 字节码与平台无关，Runtime A 内嵌 WAMR 解释执行
-- Runtime B 区存储 `.wasm` 字节码（头部含魔数 + 大小）
+- 下载镜像 `.xcode.bin` 包含魔数、字节码大小和 `.wasm` 载荷；下载前查询目标容量与支持的模式
 - 适用于资源较丰富的平台（Linux、macOS、资源充裕的 MCU）
 
 ---
@@ -66,21 +66,27 @@ make                    # 默认 NCC 模式 → firmware.bin
 make upload TTY=/dev/ttyACM0   # 通过串口烧录到 LPC824
 ```
 
-### 3. 构建 Runtime（XCODE 模式）
+### 3. 构建 XCODE 字节码（资源充足的目标）
 
 ```bash
-cd runtime
-make MODE=XCODE         # 内嵌 WAMR → firmware.bin
+python3 editor/tools/install_wasi_sdk.py
+# Editor → Project Settings → Linux/macOS driver → XCODE → Build
+# Linux 上执行编辑器构建、WAMR 及 I/O 回归：
+REQUIRE_XCODE_TOOLS=1 bash editor/tests/verify_xcode_pipeline.sh
 ```
+
+安装器下载并校验本机对应的 WASI-SDK 30；也可用 `WASI_SDK_DIR` 指定已有安装。LPC824 的 driver 配置仅支持 NCC。资源充足平台可集成 [XCODE 引擎](runtime/app/xcode_runner.h)，提供目标内存预算和 `SystemAPI_t` I/O 回调；PC 回归不等于真机验收。
 
 ---
 
 ## 工作流程
 
+下图的 LPC824 和 16 KB 分区仅对应 NCC。XCODE 使用支持 WAMR 的目标，其容量由设备报告；不能套用 LPC824 的内存配置。
+
 ```
 ┌─────────────────────────────────────────────┐
 │              TiZi Editor (PC)               │
-│  编写 LD/ST → 编译 → NCC(.bin) / XCODE(.wasm) │
+│      编写 LD/ST → NCC 编译 → .bin          │
 └──────────────────┬──────────────────────────┘
                    │ 通过串口 / TCP 下载到 B 区
 ┌──────────────────▼──────────────────────────┐

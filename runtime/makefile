@@ -4,13 +4,12 @@
 #
 # 构建模式（MODE 变量）：
 #   MODE=NCC    (默认) Native Code Compiler — B 区为 arm-none-eabi-gcc 编译的原生 ARM 固件
-#   MODE=XCODE          XCODE —— B 区为 WASM 字节码，Runtime A 内嵌 WAMR 解释执行
+#   LPC824 does not support XCODE; capable targets integrate app/xcode_runner.c.
 #
 # 示例：
 #   make                    → NCC 模式
-#   make MODE=XCODE         → XCODE 模式（需要 WAMR 库已构建）
 #   make user               → 构建 UserLogic B（NCC）
-#   make user MODE=XCODE    → 构建 UserLogic B（XCODE，调用 editor 的 WASM 编译流程）
+#   make user MODE=NCC      → 构建 LPC824 UserLogic B
 
 # -----------------------------------------------------------------------
 # 构建模式选择
@@ -58,52 +57,6 @@ vpath %.h bsp/lpc_chip bsp/include app
 ifeq ($(MODE), NCC)
     CFLAGS += -DNCC_MODE=1
     $(info [Mode] NCC — UserLogic B is native ARM code.)
-endif
-
-# -----------------------------------------------------------------------
-# XCODE 模式：内嵌 WAMR，B 区存放 .wasm 字节码
-# -----------------------------------------------------------------------
-ifeq ($(MODE), XCODE)
-    CFLAGS += -DXCODE_MODE=1
-
-    # WAMR 解释器（纯解释模式，不使用 AOT/JIT）
-    CFLAGS += -DWASM_ENABLE_INTERP=1
-    CFLAGS += -DWASM_ENABLE_AOT=0
-    CFLAGS += -DWASM_ENABLE_FAST_JIT=0
-    CFLAGS += -DWASM_ENABLE_JIT=0
-    CFLAGS += -DWASM_ENABLE_LIBC_BUILTIN=0
-    CFLAGS += -DWASM_ENABLE_LIBC_WASI=0
-    CFLAGS += -DWASM_ENABLE_MULTI_MODULE=0
-    CFLAGS += -DWASM_ENABLE_THREAD_MGR=0
-
-    # WAMR 头文件路径
-    CFLAGS += -I$(WAMR_ROOT)/core/iwasm/include
-    CFLAGS += -I$(WAMR_ROOT)/core/shared/include
-    CFLAGS += -I$(WAMR_ROOT)/core/shared/platform/include
-    CFLAGS += -I$(WAMR_ROOT)/core/shared/mem-alloc
-
-    # WAMR 核心源文件（解释模式最小集合）
-    WAMR_SOURCES := \
-        $(WAMR_ROOT)/core/iwasm/interpreter/wasm_interp_classic.c   \
-        $(WAMR_ROOT)/core/iwasm/interpreter/wasm_loader.c            \
-        $(WAMR_ROOT)/core/iwasm/common/wasm_runtime_common.c         \
-        $(WAMR_ROOT)/core/iwasm/common/wasm_native.c                 \
-        $(WAMR_ROOT)/core/iwasm/common/wasm_exec_env.c               \
-        $(WAMR_ROOT)/core/iwasm/common/wasm_memory.c                 \
-        $(WAMR_ROOT)/core/shared/mem-alloc/ems/ems_alloc.c           \
-        $(WAMR_ROOT)/core/shared/mem-alloc/ems/ems_hmu.c             \
-        $(WAMR_ROOT)/core/shared/mem-alloc/ems/ems_kfc.c             \
-        $(WAMR_ROOT)/core/shared/mem-alloc/mem_alloc.c               \
-        $(WAMR_ROOT)/core/shared/utils/bh_common.c                   \
-        $(WAMR_ROOT)/core/shared/utils/bh_log.c                      \
-        $(WAMR_ROOT)/core/shared/utils/bh_list.c                     \
-        $(WAMR_ROOT)/core/shared/utils/bh_vector.c
-
-    # XCODE 专用运行器（WAMR 初始化 + plc_init/plc_run 调用）
-    XCODE_SOURCES := app/xcode_runner.c
-
-    $(info [Mode] XCODE — UserLogic B is WASM bytecode, executed via WAMR.)
-    $(info [WAMR] $(WAMR_ROOT))
 endif
 
 # -----------------------------------------------------------------------

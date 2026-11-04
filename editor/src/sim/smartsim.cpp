@@ -3,11 +3,15 @@
 #include "simdebugsession.h"
 
 #include "../core/compiler/StGenerator.h"
+#include "../core/compiler/XcodeIo.h"
 #include "../core/models/ProjectModel.h"
 
 #include <QDateTime>
+#include <QCoreApplication>
 #include <QDir>
 #include <QEvent>
+#include <QElapsedTimer>
+#include <QDataStream>
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
@@ -108,10 +112,19 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
     m_debugSession = new SimDebugSession(this);
     connect(m_debugSession, &SimDebugSession::commandReady,
             this, &SmartSimWidget::sendCommand);
+    connect(m_debugSession,&SimDebugSession::runtimeBackend,this,[this](const QString& backend){m_runtimeBackend=backend;});
     connect(m_debugSession, &SimDebugSession::runtimeHello, this,
             [this](const QString& name, int, int) {
-        appendLog(name + " connected.");
+        const QString expected=m_loadedMode=="XCODE" ? "XCODE/WASM" : "NCC";
+        if(m_runtimeBackend!=expected) {appendLog("Runtime backend mismatch; download again.");return;}
+        m_runtimeReady=true;
+        appendLog(name + " connected ("+m_loadedMode+").");
         emit simulationConnectionChanged(true);
+    });
+    connect(m_debugSession, &SimDebugSession::runtimeFault, this, [this] {
+        m_runtimeReady=false;
+        m_pollTimer->stop(); m_scanTimer->stop(); setRunState(RunState::Stopped);
+        emit simulationConnectionChanged(false);
     });
     connect(m_debugSession, &SimDebugSession::runtimeError, this,
             [this](const QString& message) {
@@ -174,6 +187,8 @@ bool SmartSimWidget::downloadProgram()
     if (!buildSimulator())
         return false;
 
+    m_loadedMode=m_project->mode;
+    m_runtimeText->setText(m_loadedMode=="XCODE" ? "XCODE / WASM" : "NCC / Native");
     m_programLoaded = true;
     if (m_programText) {
         QString programName = m_project->projectName.trimmed();
@@ -182,8 +197,7 @@ bool SmartSimWidget::downloadProgram()
         m_programText->setText("Program: " + programName);
     }
     appendLog("program downloaded to SmartSim.");
-    if (!startRuntimeProcess())
-        return false;
+    if (!startRuntimeProcess()) {m_programLoaded=false;return false;}
 
     setRunState(RunState::Stopped);
     requestVariables();
@@ -431,6 +445,9 @@ QWidget* SmartSimWidget::createAnalogPanel(const QString& title, bool output)
 
 bool SmartSimWidget::ensureSimulator()
 {
+    if(m_project && !m_loadedMode.isEmpty() && m_loadedMode!=m_project->mode) {
+        appendLog("Project mode changed. Download again to switch simulation backend."); return false;
+    }
     if (!m_programLoaded || m_simBinary.isEmpty()) {
         appendLog("no program downloaded to SmartSim. Connect, then use Download first.");
         return false;
@@ -461,6 +478,7 @@ bool SmartSimWidget::startRuntimeProcess()
             appendLog("runtime process error: " + m_process->errorString());
         });
         connect(m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus) {
+            m_runtimeReady=false;
             appendLog(QString("runtime exited with code %1.").arg(exitCode));
             m_pollTimer->stop();
             m_scanTimer->stop();
@@ -469,24 +487,28 @@ bool SmartSimWidget::startRuntimeProcess()
         });
     }
 
-    if (m_process->state() == QProcess::Running)
-        return true;
-
-    m_process->start(m_simBinary);
+    if (m_process->state() == QProcess::Running) return m_runtimeReady;
+    m_runtimeReady=false;m_runtimeBackend.clear();
+    m_process->start(m_simBinary,m_simArguments);
     if (!m_process->waitForStarted(5000)) {
         appendLog("cannot start simulator: " + m_process->errorString());
         return false;
     }
 
-    appendLog("runtime process launched.");
+    appendLog("runtime process launched: "+m_loadedMode);
     sendCommand(QJsonObject{{"cmd", "hello"}});
-    sendCommand(QJsonObject{{"cmd", "init"}});
-    sendCommand(QJsonObject{{"cmd", "readVars"}});
+    QElapsedTimer timer;timer.start();
+    while(!m_runtimeReady && m_process->state()!=QProcess::NotRunning && timer.elapsed()<5000)
+        m_process->waitForReadyRead(100);
+    if(!m_runtimeReady) {appendLog("Runtime initialization failed; no valid handshake.");stopRuntime();return false;}
+    requestVariables();
     return true;
 }
 
 bool SmartSimWidget::buildSimulator()
 {
+    m_simArguments.clear();
+    if(m_project && m_project->mode!="NCC" && m_project->mode!="XCODE") {appendLog("Unsupported simulation mode");return false;}
     if (!m_project || m_project->filePath.isEmpty()) {
         appendLog("project must be saved before simulation.");
         return false;
@@ -510,7 +532,7 @@ bool SmartSimWidget::buildSimulator()
     if (safeName.isEmpty())
         safeName = "project";
 
-    const QString buildDir = QFileInfo(m_project->filePath).absolutePath() + "/.tizi_sim/" + safeName;
+    const QString buildDir = QFileInfo(m_project->filePath).absolutePath() + "/.tizi_sim/" + safeName + "/" + m_project->mode;
     const QString outDir = buildDir + "/iec2c";
     QDir().mkpath(outDir);
 
@@ -555,6 +577,13 @@ bool SmartSimWidget::buildSimulator()
     for (const QFileInfo& fi : QDir(outDir).entryInfoList({"resource*.c"}, QDir::Files))
         iecSources << fi.absoluteFilePath();
 
+    if(m_project->mode=="XCODE") return buildWasmSimulator(buildDir,outDir,simVarsFile,iecSources);
+
+    const QString locationsFile=buildDir+"/sim_locations.c";
+    QFile locations(locationsFile);
+    if(!locations.open(QIODevice::WriteOnly|QIODevice::Truncate)) return false;
+    locations.write("#include \"iec_std_lib.h\"\n#define __LOCATED_VAR(type,name,...) type storage##name; type *name=&storage##name;\n#include \"LOCATED_VARIABLES.h\"\n");
+    locations.close();
     m_simBinary = buildDir + "/smart_sim_program";
     QStringList ccArgs = {
         "-w",
@@ -564,7 +593,7 @@ bool SmartSimWidget::buildSimulator()
         simRuntimeDir + "/sim_main.c",
         simVarsFile,
     };
-    ccArgs << iecSources;
+    ccArgs << iecSources << locationsFile;
     ccArgs << "-o" << m_simBinary << "-lm";
 
     if (!runProcessSync("gcc", ccArgs, 60000, &error)) {
@@ -574,6 +603,82 @@ bool SmartSimWidget::buildSimulator()
 
     appendLog("simulation binary ready.");
     return true;
+}
+
+bool SmartSimWidget::buildWasmSimulator(const QString& buildDir,const QString& outDir,
+                                      const QString& simVarsFile,const QStringList& iecSources)
+{
+    const QString runtimeDir=SIM_RUNTIME_DIR;
+    QString sdk=qEnvironmentVariable("WASI_SDK_DIR");
+    if(sdk.isEmpty()) sdk=QString(WASI_SDK_DIR);
+    QString wamr=qEnvironmentVariable("WAMR_DIR",qEnvironmentVariable("WAMR_LINUX_DIR",QString(WAMR_DIR)));
+    if(!QFileInfo(sdk+"/bin/clang").isExecutable() || !QDir(sdk+"/share/wasi-sysroot").exists()) {
+        appendLog("XCODE requires WASI-SDK. Run python3 editor/tools/install_wasi_sdk.py or set WASI_SDK_DIR.");return false;
+    }
+    if(!QFileInfo(wamr+"/lib/libiwasm.a").isFile() || !QFileInfo(wamr+"/include/wasm_export.h").isFile()) {
+        appendLog("XCODE requires a native WAMR library and headers; set WAMR_DIR.");return false;
+    }
+    QString driverName=m_project->driver;
+    if(driverName.isEmpty()) driverName=m_project->targetType=="Embedded" ? "lpc824" : m_project->targetType=="Mac" ? "macos" : "linux";
+    QString driverDir;QJsonObject driver;
+    for(const auto& base : {QCoreApplication::applicationDirPath()+"/drivers",QString(DRIVERS_DIR)}) {
+        QFile file(base+"/"+driverName+"/driver.json");if(!file.open(QIODevice::ReadOnly)) continue;
+        driver=QJsonDocument::fromJson(file.readAll()).object();driverDir=QFileInfo(file).absolutePath();break;
+    }
+    const auto modes=driver["mode"];
+    if(!(modes.isArray() ? modes.toArray().contains("XCODE") : modes.toString()=="XCODE")) {
+        appendLog("Selected driver does not support XCODE.");return false;
+    }
+    const auto compiler=driver["compiler"].toObject()["xcode"].toObject();
+    const QString wrapper=buildDir+"/plc_wasm_main.c",ioFile=buildDir+"/plc_io.c";
+    QFile input(driverDir+"/"+compiler["template"].toString());
+    if(!input.open(QIODevice::ReadOnly)) {appendLog("Cannot read WASM wrapper");return false;}
+    auto writeFile=[&](const QString& path,const QByteArray& bytes) {
+        QFile file(path);return file.open(QIODevice::WriteOnly|QIODevice::Truncate) && file.write(bytes)==bytes.size();
+    };
+    if(!writeFile(wrapper,input.readAll())) return false;
+    try {
+        QFile locations(outDir+"/LOCATED_VARIABLES.h");
+        if(!locations.open(QIODevice::ReadOnly)) throw QString("Cannot read located variables");
+        const auto io=xcodeIoSource(QString::fromUtf8(locations.readAll()),qMin(4,compiler["di_count"].toInt()),qMin(4,compiler["do_count"].toInt()));
+        if(!writeFile(ioFile,io.toUtf8())) throw QString("Cannot write I/O bindings");
+    } catch(const QString& error) {appendLog(error);return false;}
+    const QString wasm=buildDir+"/smart_sim_program.wasm";
+    QStringList args{"--sysroot="+sdk+"/share/wasi-sysroot"};
+    for(const auto& flag:compiler["cflags"].toArray()) args<<flag.toString();
+    for(const auto& include:compiler["include_dirs"].toArray()) args<<"-I"<<driverDir+"/"+include.toString();
+    args<<"-I"<<QString(MATIEC_DIR)+"/lib/C"<<"-I"<<outDir<<"-I"<<runtimeDir;
+    args<<wrapper<<ioFile<<simVarsFile<<runtimeDir+"/sim_wasm_debug.c"<<iecSources<<"-o"<<wasm;
+    for(const auto& flag:compiler["ldflags"].toArray()) args<<flag.toString();
+    for(const auto& name : {"count","interval","name","type","io","read","write"}) args<<QString("-Wl,--export=tizi_debug_%1").arg(name);
+    args<<m_project->cflags.split(' ',Qt::SkipEmptyParts)<<m_project->ldflags.split(' ',Qt::SkipEmptyParts);
+    QString error;appendLog("Building XCODE bytecode with WASI-SDK...");
+    if(!runProcessSync(sdk+"/bin/clang",args,60000,&error)) {appendLog("WASM compile failed: "+error);return false;}
+    QFile wasmFile(wasm);if(!wasmFile.open(QIODevice::ReadOnly)) return false;
+    const auto bytes=wasmFile.readAll();
+    const qint64 limit=compiler["max_image_bytes"].toInteger(1024*1024);
+    if(bytes.left(8)!=QByteArray::fromHex("0061736d01000000") || bytes.size()+8>qMin<qint64>(limit,1024*1024)) {
+        appendLog("Invalid WASM module or debug image exceeds target/SmartSim limit");return false;
+    }
+    const QString image=buildDir+"/smart_sim_program.xcode.bin";
+    QFile imageFile(image);if(!imageFile.open(QIODevice::WriteOnly|QIODevice::Truncate)) return false;
+    QDataStream stream(&imageFile);stream.setByteOrder(QDataStream::LittleEndian);
+    stream<<quint32(0x57415300)<<quint32(bytes.size());
+    if(imageFile.write(bytes)!=bytes.size()) return false;
+    imageFile.close();
+    // Compile only the host transport and production engine as native code.
+    // Generated PLC C and sim_vars.c are exclusively in the WASM module above.
+    m_simBinary=buildDir+"/smart_sim_wasm_host";
+    QStringList host{"-std=c11","-D_POSIX_C_SOURCE=200809L","-O2","-DSIM_WASM_BACKEND","-DXCODE_MODE","-I",runtimeDir,
+        "-I",QString(MATIEC_DIR)+"/lib/C","-I",QString(XCODE_RUNTIME_DIR),"-I",wamr+"/include",
+        runtimeDir+"/sim_main.c",runtimeDir+"/sim_wasm_host.c",QString(XCODE_RUNTIME_DIR)+"/app/xcode_runner.c",
+        wamr+"/lib/libiwasm.a","-lm","-lpthread"};
+#ifdef Q_OS_LINUX
+    host<<"-ldl";
+#endif
+    host<<"-o"<<m_simBinary;
+    if(!runProcessSync("cc",host,60000,&error)) {appendLog("WAMR host compile failed: "+error);return false;}
+    m_simArguments={image};appendLog("XCODE/WASM simulator ready: "+wasm);return true;
 }
 
 bool SmartSimWidget::generateSimVars(const QString& outDir, const QString& simVarsFile, QString* error) const
@@ -653,16 +758,18 @@ bool SmartSimWidget::generateSimVars(const QString& outDir, const QString& simVa
             sfcStepsByType.insert(type, steps);
     }
 
-    QStringList entries;
+    QStringList entries,bindings;
     QSet<QString> seenNames;
+    QMap<QString,int> ioBindings;
     auto addEntry = [&](const QString& displayName,
                         const QString& simType,
                         const QString& addressExpr) {
         if (seenNames.contains(displayName))
             return;
         seenNames.insert(displayName);
-        entries << QString("    {\"%1\", %2, &%3, 0, 0.0},")
-            .arg(displayName, simType, addressExpr);
+        bindings<<QString("sim_vars[%1].value = &%2;").arg(entries.size()).arg(addressExpr);
+        entries << QString("    {\"%1\", %2, NULL, 0, 0.0, 0, %3},")
+            .arg(displayName, simType).arg(ioBindings.value(displayName,0));
     };
 
     std::function<void(const QString&, const QString&, const QString&, int)> addStructVars;
@@ -677,12 +784,18 @@ bool SmartSimWidget::generateSimVars(const QString& outDir, const QString& simVa
         if (body.isEmpty())
             return;
 
-        QRegularExpression varRe("__DECLARE_VAR\\(([^,]+),([^)]+)\\)");
+        QRegularExpression varRe("__DECLARE_(VAR|LOCATED)\\(([^,]+),([^)]+)\\)");
         QRegularExpressionMatchIterator varIt = varRe.globalMatch(body);
         while (varIt.hasNext()) {
             const QRegularExpressionMatch m = varIt.next();
-            const QString iecType = m.captured(1).trimmed();
-            const QString name = m.captured(2).trimmed();
+            const bool located=m.captured(1)=="LOCATED";
+            const QString iecType = m.captured(2).trimmed();
+            const QString name = m.captured(3).trimmed();
+            if(located) for(const auto* pou : m_project->pous) if(pou->name.compare(type,Qt::CaseInsensitive)==0)
+                for(const auto& var : pou->variables) if(var.name.compare(name,Qt::CaseInsensitive)==0) {
+                    const auto address=QRegularExpression("^%([IQ])X0\\.(\\d+)$",QRegularExpression::CaseInsensitiveOption).match(var.address);
+                    if(address.hasMatch()) ioBindings[displayPrefix+"."+name]=(address.captured(1).toUpper()=="I" ? 1 : 101)+address.captured(2).toInt();
+                }
             if (name == "EN" || name == "ENO")
                 continue;
 
@@ -690,7 +803,7 @@ bool SmartSimWidget::generateSimVars(const QString& outDir, const QString& simVa
             if (!simType.isEmpty()) {
                 addEntry(displayPrefix + "." + name,
                          simType,
-                         addressPrefix + "." + name + ".value");
+                         (located ? "*" : "") + addressPrefix + "." + name + ".value");
             }
         }
 
@@ -739,6 +852,7 @@ bool SmartSimWidget::generateSimVars(const QString& outDir, const QString& simVa
     code += entries.join('\n');
     code += "\n};\n";
     code += "const size_t sim_var_count = sizeof(sim_vars) / sizeof(sim_vars[0]);\n";
+    code += "void sim_bind_vars(void) {\n"+bindings.join('\n')+"\n}\n";
     out.write(code.toUtf8());
     return true;
 }
@@ -759,7 +873,7 @@ bool SmartSimWidget::runProcessSync(const QString& program,
 
     const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
     const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
-    if (proc.exitCode() != 0) {
+    if (proc.exitStatus()!=QProcess::NormalExit || proc.exitCode() != 0) {
         if (error) *error = err.isEmpty() ? out : err;
         return false;
     }

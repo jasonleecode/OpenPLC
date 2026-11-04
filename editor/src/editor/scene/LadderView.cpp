@@ -31,6 +31,7 @@ LadderView::LadderView(QWidget *parent)
 
     // 6. 接受从 Library 面板拖放的功能块
     setAcceptDrops(true);
+    setMouseTracking(true);
 }
 
 void LadderView::wheelEvent(QWheelEvent *event)
@@ -56,40 +57,32 @@ void LadderView::wheelEvent(QWheelEvent *event)
 void LadderView::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::MiddleButton) {
-        setDragMode(QGraphicsView::ScrollHandDrag);
-        
-        // Qt6 新构造函数: (Type, LocalPos, GlobalPos, Button, Buttons, Modifiers)
-        QMouseEvent fakeEvent(QEvent::MouseButtonPress,
-                              event->position(),       // 本地坐标 (QPointF)
-                              event->globalPosition(), // 全局坐标 (QPointF)
-                              Qt::LeftButton,
-                              Qt::LeftButton,
-                              event->modifiers());
-
-        QGraphicsView::mousePressEvent(&fakeEvent);
-        event->accept();
-    } else {
-        QGraphicsView::mousePressEvent(event);
+        m_panning = true; m_panPosition = event->position();
+        m_previousCursor = cursor(); setCursor(Qt::ClosedHandCursor);
+        event->accept(); return;
     }
+    QGraphicsView::mousePressEvent(event);
+}
+
+void LadderView::mouseMoveEvent(QMouseEvent *event)
+{
+    if (m_panning) {
+        const auto delta = event->position()-m_panPosition;
+        m_panPosition = event->position();
+        horizontalScrollBar()->setValue(horizontalScrollBar()->value()-qRound(delta.x()));
+        verticalScrollBar()->setValue(verticalScrollBar()->value()-qRound(delta.y()));
+        event->accept(); return;
+    }
+    QGraphicsView::mouseMoveEvent(event);
 }
 
 void LadderView::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::MiddleButton) {
-        setDragMode(QGraphicsView::RubberBandDrag);
-
-        QMouseEvent fakeEvent(QEvent::MouseButtonRelease,
-                              event->position(),
-                              event->globalPosition(),
-                              Qt::LeftButton,
-                              Qt::LeftButton,
-                              event->modifiers());
-
-        QGraphicsView::mouseReleaseEvent(&fakeEvent);
-        event->accept();
-    } else {
-        QGraphicsView::mouseReleaseEvent(event);
+    if (event->button() == Qt::MiddleButton && m_panning) {
+        m_panning = false; setCursor(m_previousCursor);
+        event->accept(); return;
     }
+    QGraphicsView::mouseReleaseEvent(event);
 }
 
 // ──────────────────────────────────────────────────────────────

@@ -110,9 +110,7 @@ void DownloadDialog::setupUi()
     fileRow->addWidget(m_binPathEdit);
     fileRow->addWidget(btnBrowse);
 
-    m_flashAddrLbl = new QLabel(
-        QString("Flash base: <b>0x%1</b>  (UserLogic B partition)")
-        .arg(PlcProtocol::USER_FLASH_BASE, 8, 16, QChar('0')));
+    m_flashAddrLbl = new QLabel("Target partition and image mode are checked before erase.");
     m_flashAddrLbl->setStyleSheet("color: #555; font-size: 11px;");
 
     fileLayout->addLayout(fileRow);
@@ -313,12 +311,15 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
         return false;
     }
 
-    if (data.size() > static_cast<int>(PlcProtocol::USER_FLASH_SIZE)) {
+    if (!(m_allowedModes & (kind==BinaryKind::XcodeImage ? 2 : 1))) {
+        QMessageBox::critical(this,"Download","Selected target does not support this image mode."); return false;
+    }
+    if (quint64(data.size()) > m_imageLimit) {
         QMessageBox::critical(this, "Download",
-            QString("Binary is too large for UserLogic B partition.\n\n"
+            QString("Binary exceeds the selected target image limit.\n\n"
                     "File: %1 bytes\nLimit: %2 bytes")
                 .arg(data.size())
-                .arg(PlcProtocol::USER_FLASH_SIZE));
+                .arg(m_imageLimit));
         return false;
     }
 
@@ -348,7 +349,7 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
                     .arg(magic, 8, 16, QChar('0')));
             return false;
         }
-        if (wasmSize == 0 || data.size() != static_cast<int>(wasmSize + 8u)) {
+        if (wasmSize < 8 || quint64(data.size()) != quint64(wasmSize) + 8 || data.mid(8,8) != QByteArray::fromHex("0061736d01000000")) {
             QMessageBox::critical(this, "Download",
                 QString("Invalid XCODE image size.\n\n"
                         "Header wasm size: %1 bytes\n"

@@ -1,4 +1,6 @@
 #include "StGenerator.h"
+#include "GraphTypes.h"
+#include "../models/SfcGraph.h"
 #include "../models/IecType.h"
 #include <QDomDocument>
 #include <QFile>
@@ -23,7 +25,7 @@ static QString g_lastError;
 static QString elemName(const QDomElement& e)
 {
     const QString local = e.localName();
-    return local.isEmpty() ? e.tagName() : local;
+    return local.isEmpty() ? e.tagName().section(':', -1) : local;
 }
 
 static QDomElement fc(const QDomElement& p, const QString& localName)
@@ -151,7 +153,7 @@ struct Conn {
 
 struct Elem {
     enum Kind { InVar, OutVar, InOutVar,
-                Block, Contact, Coil, PowerRail, Skip };
+                Block, Contact, Coil, PowerRail, Alias, Sink, Skip };
     Kind    kind      = Skip;
     int     localId   = 0;
     int     execOrder = 0;
@@ -165,6 +167,9 @@ struct Elem {
     QString edge;           // Contact: none/rising/falling
     QString storage;        // Coil: none/set/reset
 
+    QString connectorName;
+    bool continuation = false;
+    QStringList inputPorts;
     QList<Conn>    inputs;
     QList<QString> outputPorts;
 
@@ -179,8 +184,8 @@ static QList<Conn> inputConnections(const QDomElement& owner)
     for (const QDomElement& con : ch(cpi, "connection")) {
         bool ok = false;
         const int refId = con.attribute("refLocalId").toInt(&ok);
-        if (!ok) continue;
-        inputs << Conn{refId, con.attribute("formalParameter"), {}};
+        if (!ok || refId < 0) throw QString("Invalid refLocalId: %1").arg(con.attribute("refLocalId"));
+        inputs << Conn{refId, con.attribute("formalParameter").toUpper(), {}};
     }
     return inputs;
 }
@@ -188,13 +193,13 @@ static QList<Conn> inputConnections(const QDomElement& owner)
 static QList<Conn> blockInputConnections(const QDomElement& inputVar)
 {
     QList<Conn> inputs;
-    const QString param = inputVar.attribute("formalParameter");
+    const QString param = inputVar.attribute("formalParameter").toUpper();
     const QDomElement cpi = fc(inputVar, "connectionPointIn");
     for (const QDomElement& con : ch(cpi, "connection")) {
         bool ok = false;
         const int refId = con.attribute("refLocalId").toInt(&ok);
-        if (!ok) continue;
-        inputs << Conn{refId, con.attribute("formalParameter"), param};
+        if (!ok || refId < 0) throw QString("Invalid refLocalId: %1").arg(con.attribute("refLocalId"));
+        inputs << Conn{refId, con.attribute("formalParameter").toUpper(), param};
     }
     return inputs;
 }
@@ -205,13 +210,21 @@ static QList<Conn> blockInputConnections(const QDomElement& inputVar)
 static QMap<int, Elem> parseFbd(const QDomElement& bodyEl)
 {
     QMap<int, Elem> map;
+    QSet<int> identifiers;
+    const bool sfc = elemName(bodyEl) == "SFC";
     for (QDomElement e = bodyEl.firstChildElement();
          !e.isNull(); e = e.nextSiblingElement())
     {
         const QString tag = elemName(e);
         Elem el;
-        el.localId   = e.attribute("localId").toInt();
-        el.execOrder = e.attribute("executionOrderId", "0").toInt();
+        if (tag == "addData" || tag == "documentation") continue;
+        bool validId = false, validOrder = false;
+        el.localId = e.attribute("localId").toInt(&validId);
+        el.execOrder = e.attribute("executionOrderId", "0").toInt(&validOrder);
+        if (!validId || el.localId < 0 || identifiers.contains(el.localId))
+            throw QString("Invalid or duplicate localId '%1' (%2)").arg(e.attribute("localId"), tag);
+        identifiers.insert(el.localId);
+        if (!validOrder || el.execOrder < 0) throw QString("Element %1: invalid executionOrderId").arg(el.localId);
 
         if (tag == "inVariable") {
             el.kind       = Elem::InVar;
@@ -238,11 +251,21 @@ static QMap<int, Elem> parseFbd(const QDomElement& bodyEl)
 
             QDomElement inVars = fc(e, "inputVariables");
             for (const QDomElement& v : ch(inVars, "variable")) {
+                const auto port = v.attribute("formalParameter").toUpper();
+                if (port.isEmpty() || el.inputPorts.contains(port, Qt::CaseInsensitive))
+                    throw QString("Block %1: missing or duplicate input port %2").arg(el.localId).arg(port);
+                el.inputPorts << port;
                 el.inputs << blockInputConnections(v);
             }
             QDomElement outVars = fc(e, "outputVariables");
-            for (const QDomElement& v : ch(outVars, "variable"))
-                el.outputPorts << v.attribute("formalParameter");
+            for (const QDomElement& v : ch(outVars, "variable")) {
+                const auto port = v.attribute("formalParameter").toUpper();
+                if (port.isEmpty() || el.outputPorts.contains(port))
+                    throw QString("Block %1: missing or duplicate output port %2").arg(el.localId).arg(port);
+                el.outputPorts << port;
+            }
+            if (!fc(e, "inOutVariables").isNull() && !ch(fc(e, "inOutVariables"), "variable").isEmpty())
+                throw QString("Block %1: graphical inOutVariables are not supported").arg(el.localId);
         }
         else if (tag == "contact") {
             el.kind       = Elem::Contact;
@@ -261,94 +284,108 @@ static QMap<int, Elem> parseFbd(const QDomElement& bodyEl)
         else if (tag == "leftPowerRail") {
             el.kind = Elem::PowerRail;
         }
-        else {
+        else if (tag == "connector" || tag == "continuation") {
+            el.kind = Elem::Alias;
+            el.connectorName = e.attribute("name").trimmed();
+            el.continuation = tag == "continuation";
+            if (el.connectorName.isEmpty()) throw QString("Element %1: connector name is empty").arg(el.localId);
+            if (!el.continuation) el.inputs = inputConnections(e);
+        } else if (tag == "rightPowerRail") {
+            el.kind = Elem::Sink;
+            for (const auto& cp : ch(e, "connectionPointIn"))
+                for (const auto& c : ch(cp, "connection")) {
+                    bool ok = false; int id = c.attribute("refLocalId").toInt(&ok);
+                    if (!ok || id < 0) throw QString("Rail %1: invalid refLocalId").arg(el.localId);
+                    el.inputs << Conn{id, c.attribute("formalParameter").toUpper(), {}};
+                }
+        } else {
+            const QSet<QString> sfcNodes{"step", "transition", "actionBlock", "selectionDivergence", "selectionConvergence",
+                "simultaneousDivergence", "simultaneousConvergence", "jumpStep"};
+            if (tag != "comment" && !(sfc && sfcNodes.contains(tag)))
+                throw QString("Unsupported graphical element %1 (localId %2)").arg(tag).arg(el.localId);
             el.kind = Elem::Skip;
         }
 
         if (el.kind != Elem::Skip)
             map[el.localId] = el;
     }
+    QMap<QString, int> connectors;
+    for (const auto& e : map) if (e.kind == Elem::Alias && !e.continuation) {
+        const auto name = e.connectorName.toUpper();
+        if (connectors.contains(name)) throw QString("Duplicate connector name %1").arg(e.connectorName);
+        if (e.inputs.isEmpty()) throw QString("Connector %1 has no input").arg(e.localId);
+        connectors[name] = e.localId;
+    }
+    for (auto& e : map) if (e.kind == Elem::Alias && e.continuation) {
+        if (!connectors.contains(e.connectorName.toUpper())) throw QString("Continuation %1: connector %2 not found").arg(e.localId).arg(e.connectorName);
+        e.inputs << Conn{connectors.value(e.connectorName.toUpper()), {}, {}};
+    }
+    for (const auto& e : map) for (const auto& c : e.inputs) {
+        if (!map.contains(c.refId)) throw QString("Element %1: source localId %2 not found or unsupported").arg(e.localId).arg(c.refId);
+        const auto& src = map[c.refId];
+        if (src.kind == Elem::OutVar || src.kind == Elem::Sink)
+            throw QString("Element %1: source %2 has no output").arg(e.localId).arg(c.refId);
+        if (src.kind == Elem::Block && (src.outputPorts.isEmpty() || (!c.refPort.isEmpty() && !src.outputPorts.contains(c.refPort))))
+            throw QString("Element %1: unknown output port '%2' on block %3").arg(e.localId).arg(c.refPort).arg(c.refId);
+    }
     return map;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// 拓扑排序（两阶段 Kahn 算法）
-//
-// 阶段1：先做完整依赖图的 Kahn 排序，找出哪些节点在环路中
-// 阶段2：对环路中的 InOutVar→Block 连接打断（视为旧值反馈）
-//         对非环路的 InOutVar 连接保留依赖（使用赋值后的新值）
+// 对数据依赖去重，仅打断真正闭环的 InOutVar 反馈边，保留其余新值依赖。
+// 合并显式执行顺序后做 Kahn 排序；尚未解决的环路/顺序冲突必须报错。
 // ───────────────────────────────────────────────────────────────────────────
-static QList<int> topoSort(const QMap<int, Elem>& elems)
+struct GraphOrder {
+    QList<int> nodes;
+    QSet<QPair<int, int>> feedback;
+};
+static GraphOrder topoSort(const QMap<int, Elem>& elems)
 {
-    // ── 阶段1：完整图，找环路节点 ────────────────────────────────
-    QMap<int, QSet<int>> fSuccs;
-    QMap<int, int>       fIndeg;
-    for (int id : elems.keys()) fIndeg[id] = 0;
-
-    for (const auto& [id, el] : elems.asKeyValueRange()) {
-        if (el.kind == Elem::InVar || el.kind == Elem::PowerRail) continue;
-        for (const Conn& c : el.inputs) {
-            if (c.refId < 0 || !elems.contains(c.refId)) continue;
-            Elem::Kind sk = elems[c.refId].kind;
-            if (sk == Elem::InVar || sk == Elem::PowerRail) continue;
-            fSuccs[c.refId].insert(id);
-            fIndeg[id]++;
+    GraphOrder result;
+    QMap<int, QSet<int>> dataEdges, edges;
+    for (const auto& e : elems)
+        for (const auto& c : e.inputs) dataEdges[c.refId].insert(e.localId);
+    // Only an inOutVariable edge that really closes a data cycle is a feedback
+    // edge. Nodes merely downstream of a cycle must retain their dependencies.
+    auto reaches = [&](int from, int target) {
+        QList<int> pending{from}; QSet<int> seen;
+        while (!pending.isEmpty()) {
+            const int id = pending.takeLast();
+            if (id == target) return true;
+            if (seen.contains(id)) continue;
+            seen.insert(id);
+            for (int next : dataEdges.value(id)) pending << next;
         }
-    }
-    {
-        QList<int> q;
-        for (auto it = fIndeg.cbegin(); it != fIndeg.cend(); ++it)
-            if (it.value() == 0) q << it.key();
-        while (!q.isEmpty()) {
-            int cur = q.takeFirst();
-            for (int s : fSuccs[cur])
-                if (--fIndeg[s] == 0) q << s;
+        return false;
+    };
+    edges = dataEdges;
+    for (const auto& e : elems) for (const auto& c : e.inputs)
+        if (elems[c.refId].kind == Elem::InOutVar && e.kind != Elem::OutVar && reaches(e.localId, c.refId)) {
+            edges[c.refId].remove(e.localId);
+            result.feedback.insert({c.refId, e.localId});
         }
+    QMap<int, int> explicitOrder;
+    for (const auto& e : elems) if (e.execOrder > 0) {
+        if (explicitOrder.contains(e.execOrder)) throw QString("Duplicate executionOrderId %1").arg(e.execOrder);
+        explicitOrder[e.execOrder] = e.localId;
     }
-    // fIndeg[id] > 0 的节点处于环路中
-    QSet<int> inCycle;
-    for (auto it = fIndeg.cbegin(); it != fIndeg.cend(); ++it)
-        if (it.value() > 0) inCycle.insert(it.key());
-
-    // ── 阶段2：约简图（打断反馈边）+ Kahn 排序 ────────────────────
-    QMap<int, QSet<int>> succs;
-    QMap<int, int>       indeg;
-    for (int id : elems.keys()) indeg[id] = 0;
-
-    for (const auto& [id, el] : elems.asKeyValueRange()) {
-        if (el.kind == Elem::InVar || el.kind == Elem::PowerRail) continue;
-        for (const Conn& c : el.inputs) {
-            if (c.refId < 0 || !elems.contains(c.refId)) continue;
-            Elem::Kind sk = elems[c.refId].kind;
-            if (sk == Elem::InVar || sk == Elem::PowerRail) continue;
-            // 打断反馈边：来源是环路中的 InOutVar，且目标不是 OutVar
-            if (sk == Elem::InOutVar && inCycle.contains(c.refId)
-                && el.kind != Elem::OutVar)
-                continue;
-            succs[c.refId].insert(id);
-            indeg[id]++;
-        }
+    const auto specified = explicitOrder.values();
+    for (int i = 1; i < specified.size(); ++i) edges[specified[i-1]].insert(specified[i]);
+    QMap<int, int> indegree;
+    for (int id : elems.keys()) indegree[id] = 0;
+    for (const auto& successors : edges) for (int id : successors) ++indegree[id];
+    QList<int> ready;
+    for (auto it = indegree.cbegin(); it != indegree.cend(); ++it) if (!it.value()) ready << it.key();
+    while (!ready.isEmpty()) {
+        std::sort(ready.begin(), ready.end());
+        const int id = ready.takeFirst(); result.nodes << id;
+        for (int next : edges.value(id)) if (--indegree[next] == 0) ready << next;
     }
-
-    QList<int> queue, result;
-    for (auto it = indeg.cbegin(); it != indeg.cend(); ++it)
-        if (it.value() == 0) queue << it.key();
-    std::sort(queue.begin(), queue.end());
-
-    while (!queue.isEmpty()) {
-        int cur = queue.takeFirst();
-        result << cur;
-        QList<int> ss(succs[cur].begin(), succs[cur].end());
-        std::sort(ss.begin(), ss.end());
-        for (int s : ss) {
-            if (--indeg[s] == 0) {
-                queue << s;
-                std::sort(queue.begin(), queue.end());
-            }
-        }
+    if (result.nodes.size() != elems.size()) {
+        QStringList blocked;
+        for (auto it = indegree.cbegin(); it != indegree.cend(); ++it) if (it.value()) blocked << QString::number(it.key());
+        throw QString("Unresolved graph cycle or conflicting executionOrderId at localId(s) %1; explicit inOutVariable feedback is required").arg(blocked.join(", "));
     }
-    for (int id : elems.keys())
-        if (!result.contains(id)) result << id;
     return result;
 }
 
@@ -361,37 +398,113 @@ struct FbdStResult {
     QStringList edgeTemps;
 };
 
-static FbdStResult fbdToSt(QMap<int, Elem>& elems)
+static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& context, bool expressionOnly = false)
 {
     FbdStResult result;
     int tmpN = 0;
 
+    // Named transition bodies are expressions. Never discard stateful calls or
+    // assignments while extracting their single result expression.
+    if (expressionOnly) {
+        int outputs = 0;
+        for (const auto& e : elems) {
+            if (e.kind == Elem::OutVar) ++outputs;
+            if (e.kind == Elem::Coil || e.kind == Elem::InOutVar
+                || (e.kind == Elem::Block && !e.instanceName.isEmpty()))
+                throw QString("Element %1: stateful named transition graph is not supported").arg(e.localId);
+        }
+        if (outputs != 1) throw QString("Named transition graph requires exactly one output variable");
+    }
+
     auto newBoolTemp = [&]() -> QString {
-        QString name = QString("TIZI_TMP%1").arg(++tmpN);
+        QString name = context.allocate(QString("TIZI_TMP%1").arg(++tmpN), "BOOL", false);
         result.boolTemps << name;
         return name;
     };
 
     auto edgeTemp = [&](int localId) -> QString {
-        QString name = QString("TIZI_EDGE%1").arg(localId);
+        QString name = context.allocate(QString("TIZI_EDGE%1").arg(localId), "BOOL", false);
         if (!result.edgeTemps.contains(name))
             result.edgeTemps << name;
         return name;
     };
 
-    // 预处理：统计每个图元输出端口被引用的次数
-    // refId→port 的引用数；函数调用被多次引用时需要临时变量
-    QMap<QPair<int,QString>, int> useCount;
-    for (const auto& [id, el] : elems.asKeyValueRange()) {
-        for (const Conn& c : el.inputs) {
-            if (c.refId < 0) continue;
-            useCount[{c.refId, c.refPort}]++;
+    const auto execution = topoSort(elems);
+    QSet<int> usedOutputs;
+    for (const auto& e : elems) for (const auto& c : e.inputs) usedOutputs.insert(c.refId);
+    auto returnPort = [](const Elem& e) {
+        QStringList outputs;
+        for (const auto& p : e.outputPorts) if (p.toUpper() != "ENO") outputs << p;
+        if (outputs.size() != 1) throw QString("Block %1: ambiguous or unsupported function result ports").arg(e.localId);
+        return outputs.first();
+    };
+    // Check declared ports against known signatures, including unconnected ports.
+    for (const auto& e : elems) if (e.kind == Elem::Block) {
+        const auto definition = context.signature(e.typeName);
+        if (definition.inputs.isEmpty() && definition.outputs.isEmpty())
+            throw QString("Block %1: unknown function/FB type %2").arg(e.localId).arg(e.typeName);
+        if (definition.function != e.instanceName.isEmpty())
+            throw QString("Block %1: %2 has an invalid function/FB instance declaration").arg(e.localId).arg(e.typeName);
+        for (const auto& p : e.inputPorts) {
+            const auto key = p.toUpper();
+            const bool extra = definition.extensible && QRegularExpression("^IN[0-9]+$").match(key).hasMatch();
+            if (key != "EN" && !definition.inputs.contains(key) && !extra)
+                throw QString("Block %1: unknown input port %2").arg(e.localId).arg(p);
         }
+        for (const auto& p : e.outputPorts)
+            if (p.toUpper() != "ENO" && !definition.outputs.contains(p.toUpper()))
+                throw QString("Block %1: unknown output port %2").arg(e.localId).arg(p);
     }
-
+    QMap<QPair<int, QString>, QString> typeCache;
+    QSet<QPair<int, QString>> resolving;
+    std::function<QString(int, QString)> signalType;
+    signalType = [&](int id, QString port) -> QString {
+        const auto key = qMakePair(id, port);
+        if (typeCache.contains(key)) return typeCache.value(key);
+        if (resolving.contains(key)) throw QString("Element %1: cannot infer cyclic result type").arg(id);
+        resolving.insert(key);
+        const auto& e = elems[id]; QString type;
+        if (e.kind == Elem::InVar || e.kind == Elem::InOutVar) type = context.expressionType(e.expression);
+        else if (e.kind == Elem::Contact || e.kind == Elem::Coil || e.kind == Elem::PowerRail) type = "BOOL";
+        else if (e.kind == Elem::Alias) {
+            QStringList types; for (const auto& c : e.inputs) types << signalType(c.refId, c.refPort);
+            type = GraphCompiler::unifiedType(types);
+        } else if (e.kind == Elem::Block) {
+            const auto def = context.signature(e.typeName);
+            if (port.isEmpty()) port = e.instanceName.isEmpty() ? returnPort(e) : e.outputPorts.first();
+            if (port.toUpper() == "ENO") {
+                if (e.instanceName.isEmpty()) throw QString("Block %1: function ENO output is not supported").arg(id);
+                type = "BOOL";
+            } else type = e.instanceName.isEmpty() ? def.result : def.outputs.value(port.toUpper());
+            if (type.startsWith("ANY")) {
+                const auto generic = type; QStringList types;
+                for (const auto& c : e.inputs) {
+                    auto inputType = def.inputs.value(c.param.toUpper());
+                    if (inputType.isEmpty() && def.extensible && c.param.startsWith("IN", Qt::CaseInsensitive))
+                        inputType = def.inputs.value("IN1", def.inputs.value("IN0"));
+                    if (inputType == generic) types << signalType(c.refId, c.refPort);
+                }
+                type = GraphCompiler::unifiedType(types);
+                if (type.isEmpty()) throw QString("Block %1: cannot infer %2 result type").arg(id).arg(generic);
+            }
+        }
+        resolving.remove(key); typeCache[key] = type; return type;
+    };
+    QMap<int, QString> feedbackValues;
+    for (const auto& edge : execution.feedback) if (!feedbackValues.contains(edge.first)) {
+        const auto& e = elems[edge.first];
+        const auto type = signalType(edge.first, {});
+        if (type.isEmpty() || type.startsWith('#')) throw QString("Feedback %1: explicit variable type required").arg(edge.first);
+        const auto name = context.allocate(QString("TIZI_FEEDBACK%1").arg(edge.first), type);
+        feedbackValues[edge.first] = name;
+        const auto value = e.negatedOut ? "NOT (" + e.expression + ")" : e.expression;
+        result.lines << QString("  %1 := %2;").arg(name, value);
+    }
+    int consumer = -1;
     // 查询信号表达式
     auto sig = [&](int refId, const QString& refPort) -> QString {
-        if (refId < 0 || !elems.contains(refId)) return QString();
+        if (refId < 0 || !elems.contains(refId)) throw QString("Element %1: missing source %2").arg(consumer).arg(refId);
+        if (execution.feedback.contains({refId, consumer})) return feedbackValues.value(refId);
         Elem& src = elems[refId];
         switch (src.kind) {
         case Elem::InVar:
@@ -406,14 +519,17 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems)
             return "TRUE";
         case Elem::Block: {
             QString p = refPort.isEmpty()
-                ? (src.outputPorts.isEmpty() ? "OUT" : src.outputPorts.first())
-                : refPort;
+                ? (src.instanceName.isEmpty() ? returnPort(src) : src.outputPorts.first()) : refPort;
+            if (!src.outSig.contains(p)) throw QString("Element %1: output %2.%3 is unavailable").arg(consumer).arg(refId).arg(p);
             return src.outSig.value(p);
         }
         case Elem::Contact:
+        case Elem::Coil:
+        case Elem::Alias:
+            if (!src.outSig.contains({})) throw QString("Element %1: source %2 has not been evaluated").arg(consumer).arg(refId);
             return src.outSig.value({});
         default:
-            return QString();
+            throw QString("Element %1: source %2 has no supported output").arg(consumer).arg(refId);
         }
     };
 
@@ -449,15 +565,20 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems)
         return parts.join(" OR ");
     };
 
-    QList<int> order = topoSort(elems);
-
-    for (int id : order) {
+    for (int id : execution.nodes) {
+        consumer = id;
         Elem& el = elems[id];
         switch (el.kind) {
         case Elem::InVar:
         case Elem::PowerRail:
             break;
 
+        case Elem::Alias:
+            el.outSig[{}] = inputSignal(el, {});
+            break;
+        case Elem::Sink:
+            inputSignal(el, {}); // Validate all incoming signals even without an assignment.
+            break;
         case Elem::InOutVar: {
             QString s = inputSignal(el, {});
             if (!s.isEmpty() && el.negatedIn)
@@ -501,6 +622,13 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems)
 
         case Elem::Coil: {
             QString in = inputSignal(el, "FALSE");
+            // Preserve incoming rung power before this coil writes its variable.
+            // Negation/storage affects the assignment, not the downstream wire.
+            if (usedOutputs.contains(id)) {
+                const auto power = newBoolTemp();
+                result.lines << QString("  %1 := %2;").arg(power, in);
+                in = power; el.outSig[{}] = power;
+            }
             QString val = el.negated ? QString("NOT (%1)").arg(in) : in;
             if (el.storage == "set") {
                 result.lines << QString("  IF %1 THEN").arg(val);
@@ -520,9 +648,7 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems)
             QMap<QString, QStringList> namedInputs;
             QStringList positionalArgs;
             for (const Conn& c : el.inputs) {
-                if (c.refId < 0) continue;
                 QString s = connSignal(c);
-                if (s.isEmpty()) s = "FALSE";
                 if (!c.param.isEmpty())
                     namedInputs[c.param] << s;
                 else
@@ -537,10 +663,10 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems)
             args << positionalArgs;
 
             if (el.instanceName.isEmpty()) {
-                // 函数调用：检查输出是否被多次引用
-                QString port = el.outputPorts.isEmpty() ? "OUT" : el.outputPorts.first();
-                int uses = useCount.value({el.localId, {}}, 0)
-                         + useCount.value({el.localId, port}, 0);
+                const QString port = returnPort(el);
+                for (const auto& target : elems) for (const auto& c : target.inputs)
+                    if (c.refId == id && !c.refPort.isEmpty() && c.refPort != port)
+                        throw QString("Block %1: auxiliary function output %2 is not supported").arg(id).arg(c.refPort);
                 QString callExpr;
                 if (el.typeName == "NOT"
                     && namedInputs.contains("IN")
@@ -550,15 +676,14 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems)
                 } else {
                     callExpr = QString("%1(%2)").arg(el.typeName, args.join(", "));
                 }
-                if (uses > 1) {
-                    // 多次引用：需要临时变量
-                    // Without type information for arbitrary function outputs,
-                    // repeated function references are inlined instead of using
-                    // an undeclared or incorrectly typed temporary.
-                    el.outSig[port] = callExpr;
-                } else {
-                    // 单次引用：内联表达式（不生成赋值语句）
-                    el.outSig[port] = callExpr;
+                if (expressionOnly) el.outSig[port] = callExpr;
+                else {
+                    const auto type = signalType(id, port);
+                    if (type.isEmpty() || type.startsWith('#') || type.startsWith("ANY"))
+                        throw QString("Block %1: explicit result type required for %2").arg(id).arg(el.typeName);
+                    const auto name = context.allocate(QString("TIZI_VALUE%1").arg(id), type);
+                    result.lines << QString("  %1 := %2;").arg(name, callExpr);
+                    el.outSig[port] = name;
                 }
             } else {
                 // 功能块调用（有状态，必须显式调用）
@@ -594,6 +719,7 @@ static QStringList sfcToText(const QDomElement& sfcEl,
 {
     QStringList out;
     QMap<int, Elem> conditionElems = parseFbd(sfcEl);
+    SfcGraph::validate(sfcEl);
 
     struct StepInfo {
         QString name;
@@ -637,6 +763,8 @@ static QStringList sfcToText(const QDomElement& sfcEl,
 
         visiting.insert(refId);
         const Elem& src = conditionElems[refId];
+        if (src.kind == Elem::Block && !refPort.isEmpty() && !src.outputPorts.contains(refPort.toUpper()))
+            throw QString("SFC condition: unknown output port %1 on block %2").arg(refPort).arg(refId);
         QString signal;
         switch (src.kind) {
         case Elem::InVar:
@@ -750,6 +878,8 @@ static QStringList sfcToText(const QDomElement& sfcEl,
             return QString();
 
         const Elem& src = conditionElems[refId];
+        if (src.kind == Elem::Block && !refPort.isEmpty() && !src.outputPorts.contains(refPort.toUpper()))
+            throw QString("SFC condition: unknown output port %1 on block %2").arg(refPort).arg(refId);
         if (visiting.contains(refId)) {
             if (src.kind == Elem::Block && !src.instanceName.isEmpty()) {
                 QString p = refPort.isEmpty()
@@ -849,6 +979,10 @@ static QStringList sfcToText(const QDomElement& sfcEl,
         return signal;
     };
 
+    // Collect steps first: action blocks may precede their owning step in XML.
+    for(const auto& e : ch(sfcEl,"step"))
+        steps[e.attribute("localId").toInt()]={e.attribute("name"),e.attribute("initialStep")=="true"};
+
     // 解析所有节点
     for (QDomElement e = sfcEl.firstChildElement();
          !e.isNull(); e = e.nextSiblingElement())
@@ -903,6 +1037,8 @@ static QStringList sfcToText(const QDomElement& sfcEl,
                     }
                 }
             }
+            if (conditionText.isEmpty())
+                throw QString("SFC transition %1: missing, invalid or unsupported condition").arg(id);
             transCond[id] = conditionText;
         }
         else if (tag == "actionBlock") {
@@ -929,65 +1065,45 @@ static QStringList sfcToText(const QDomElement& sfcEl,
                 const QString refName = ref.attribute("name").trimmed();
                 if (!refName.isEmpty())
                     acts << actionCall(refName, qualifier, duration);
+                else
+                    throw QString("SFC actionBlock %1: missing or unsupported action body").arg(id);
             }
             if (stepId >= 0) stepActCalls[stepId] << acts;
         }
     }
 
-    // 建立连接图：nodeId → 出口节点列表
-    QMap<int, QList<int>> nodeOut;
-    for (QDomElement e = sfcEl.firstChildElement();
-         !e.isNull(); e = e.nextSiblingElement())
-    {
-        int id = e.attribute("localId").toInt();
-        // connectionPointIn 指向该节点的上游
-        for (const QDomElement& cpi : ch(e, "connectionPointIn")) {
-            QDomElement con = fc(cpi, "connection");
-            if (!con.isNull())
-                nodeOut[con.attribute("refLocalId").toInt()] << id;
+    QMap<int,QList<int>> nodeOut,nodeIn;
+    QMap<int,QDomElement> controlNodes;
+    for(auto e=sfcEl.firstChildElement();!e.isNull();e=e.nextSiblingElement()) {
+        if(!SfcGraph::node(elemName(e))) continue;
+        const int id=e.attribute("localId").toInt(); controlNodes[id]=e;
+        for(const auto& cp : ch(e,"connectionPointIn")) for(const auto& c : ch(cp,"connection")) {
+            const int source=c.attribute("refLocalId").toInt();
+            if(elemName(e)!="actionBlock") { nodeOut[source]<<id; nodeIn[id]<<source; }
         }
     }
+    auto collectSteps = [&](int transition,bool forward) {
+        QStringList names;
+        std::function<void(int,QSet<int>)> visit = [&](int id,QSet<int> active) {
+            if(active.contains(id)) throw QString("SFC: branch cycle at localId %1").arg(id);
+            if(steps.contains(id)) { names<<steps[id].name; return; }
+            const auto e=controlNodes.value(id);
+            if(forward && elemName(e)=="jumpStep") { names<<e.attribute("targetName"); return; }
+            if(!SfcGraph::branch(elemName(e))) throw QString("SFC transition %1: invalid flow through %2").arg(transition).arg(id);
+            active.insert(id);
+            for(int next : (forward ? nodeOut : nodeIn).value(id)) visit(next,active);
+        };
+        for(int next : (forward ? nodeOut : nodeIn).value(transition)) visit(next,{});
+        names.removeDuplicates(); return names;
+    };
 
     QMap<int, QList<QString>> generatedStepActions;
     for (auto it = generatedConditionActions.cbegin(); it != generatedConditionActions.cend(); ++it) {
         const int transitionId = it.key();
-        QList<int> sourceSteps;
-        for (QDomElement e = sfcEl.firstChildElement();
-             !e.isNull(); e = e.nextSiblingElement())
-        {
-            if (e.attribute("localId").toInt() != transitionId) continue;
-            for (const QDomElement& cpi : ch(e, "connectionPointIn")) {
-                QDomElement con = fc(cpi, "connection");
-                if (con.isNull()) continue;
-                int srcId = con.attribute("refLocalId").toInt();
-                if (steps.contains(srcId)) {
-                    sourceSteps << srcId;
-                } else {
-                    for (QDomElement e2 = sfcEl.firstChildElement();
-                         !e2.isNull(); e2 = e2.nextSiblingElement())
-                    {
-                        if (e2.attribute("localId").toInt() != srcId) continue;
-                        for (const QDomElement& cpi2 : ch(e2, "connectionPointIn")) {
-                            QDomElement con2 = fc(cpi2, "connection");
-                            if (!con2.isNull()) {
-                                int s2 = con2.attribute("refLocalId").toInt();
-                                if (steps.contains(s2))
-                                    sourceSteps << s2;
-                            }
-                        }
-                    }
-                }
-            }
-            break;
-        }
-        for (int stepId : sourceSteps)
-            generatedStepActions[stepId] << actionCall(it.value(), "N", {});
+        for(const auto& sourceName : collectSteps(transitionId,false))
+            for(auto step=steps.cbegin();step!=steps.cend();++step)
+                if(step.value().name==sourceName) generatedStepActions[step.key()]<<actionCall(it.value(),"N",{});
     }
-
-    // jumpStep 目标名
-    QMap<int, QString> jumpTarget;
-    for (const QDomElement& e : ch(sfcEl, "jumpStep"))
-        jumpTarget[e.attribute("localId").toInt()] = e.attribute("targetName");
 
     // ── 生成步骤定义 ──────────────────────────────────────────
     for (const auto& [id, s] : steps.asKeyValueRange()) {
@@ -1009,65 +1125,19 @@ static QStringList sfcToText(const QDomElement& sfcEl,
 
     // ── 生成转换定义 ──────────────────────────────────────────
     for (const auto& [tid, cond] : transCond.asKeyValueRange()) {
-        // 查找从哪些步骤到哪些步骤
-        QStringList fromNames, toNames;
-
-        // from: 连接到本转换的上游节点（步骤或分支）
-        for (QDomElement e = sfcEl.firstChildElement();
-             !e.isNull(); e = e.nextSiblingElement())
-        {
-            if (e.attribute("localId").toInt() != tid) continue;
-            for (const QDomElement& cpi : ch(e, "connectionPointIn")) {
-                QDomElement con = fc(cpi, "connection");
-                if (con.isNull()) continue;
-                int srcId = con.attribute("refLocalId").toInt();
-                if (steps.contains(srcId))
-                    fromNames << steps[srcId].name;
-                // selectionDivergence: 查找其上游步骤
-                else {
-                    for (QDomElement e2 = sfcEl.firstChildElement();
-                         !e2.isNull(); e2 = e2.nextSiblingElement())
-                    {
-                        if (e2.attribute("localId").toInt() != srcId) continue;
-                        for (const QDomElement& cpi2 : ch(e2, "connectionPointIn")) {
-                            QDomElement con2 = fc(cpi2, "connection");
-                            if (!con2.isNull()) {
-                                int s2 = con2.attribute("refLocalId").toInt();
-                                if (steps.contains(s2))
-                                    fromNames << steps[s2].name;
-                            }
-                        }
-                    }
-                }
-            }
-            break;
-        }
-
-        // to: 本转换的出口节点（步骤、jumpStep 或 convergence）
-        for (int dst : nodeOut.value(tid)) {
-            if (steps.contains(dst))
-                toNames << steps[dst].name;
-            else if (jumpTarget.contains(dst))
-                toNames << jumpTarget[dst];
-            else {
-                // selectionConvergence：查找其出口的 jumpStep 或步骤
-                for (int dst2 : nodeOut.value(dst)) {
-                    if (steps.contains(dst2))
-                        toNames << steps[dst2].name;
-                    else if (jumpTarget.contains(dst2))
-                        toNames << jumpTarget[dst2];
-                }
-            }
-        }
-
-        if (fromNames.isEmpty() || toNames.isEmpty()) continue;
+        const auto fromNames=collectSteps(tid,false), toNames=collectSteps(tid,true);
+        if(fromNames.isEmpty() || toNames.isEmpty())
+            throw QString("SFC transition %1: unresolved source or target step").arg(tid);
 
         QString from = fromNames.size() == 1 ? fromNames.first()
                      : "(" + fromNames.join(", ") + ")";
         QString to   = toNames.size()   == 1 ? toNames.first()
                      : "(" + toNames.join(", ") + ")";
 
-        out << QString("TRANSITION FROM %1 TO %2").arg(from, to);
+        // Explicit priority makes matiec consume source steps while resolving
+        // alternatives. Without it, multiple true alternatives can all fire.
+        const auto priority=controlNodes.value(tid).attribute("priority","0");
+        out << QString("TRANSITION (PRIORITY := %1) FROM %2 TO %3").arg(priority,from,to);
         out << QString("  := %1;").arg(cond.isEmpty() ? "TRUE" : cond);
         out << "END_TRANSITION";
         out << "";
@@ -1091,7 +1161,7 @@ struct ActionStResult {
     QStringList edgeTemps;
 };
 
-static ActionStResult convertPouActions(const QDomElement& pouEl)
+static ActionStResult convertPouActions(const QDomElement& pouEl, GraphCompiler::Context& context)
 {
     ActionStResult result;
     QDomElement actionsEl = fc(pouEl, "actions");
@@ -1110,7 +1180,7 @@ static ActionStResult convertPouActions(const QDomElement& pouEl)
         if (fbdEl.isNull()) fbdEl = fc(body, "LD");
         if (!fbdEl.isNull()) {
             auto elems = parseFbd(fbdEl);
-            FbdStResult fbdResult = fbdToSt(elems);
+            FbdStResult fbdResult = fbdToSt(elems, context);
             result.boolTemps << fbdResult.boolTemps;
             result.edgeTemps << fbdResult.edgeTemps;
             for (const QString& ln : fbdResult.lines)
@@ -1159,7 +1229,7 @@ static QString firstAssignmentExpression(const QStringList& lines, const QString
     return fallback;
 }
 
-static QMap<QString, QString> namedTransitionExpressions(const QDomElement& pouEl)
+static QMap<QString, QString> namedTransitionExpressions(const QDomElement& pouEl, GraphCompiler::Context& context)
 {
     QMap<QString, QString> result;
     QDomElement transitionsEl = fc(pouEl, "transitions");
@@ -1184,7 +1254,9 @@ static QMap<QString, QString> namedTransitionExpressions(const QDomElement& pouE
         if (fbdEl.isNull()) fbdEl = fc(body, "LD");
         if (!fbdEl.isNull()) {
             auto elems = parseFbd(fbdEl);
-            FbdStResult fbdResult = fbdToSt(elems);
+            FbdStResult fbdResult = fbdToSt(elems, context, true);
+            if (!fbdResult.boolTemps.isEmpty() || !fbdResult.edgeTemps.isEmpty())
+                throw QString("Transition %1: stateful graphical expression is not supported").arg(name);
             const QString expr = firstAssignmentExpression(fbdResult.lines, name);
             if (!expr.isEmpty())
                 result[name] = expr;
@@ -1202,6 +1274,7 @@ static QStringList convertPou(const QDomElement& pouEl)
     QStringList out;
     const QString name    = pouEl.attribute("name");
     const QString pouType = pouEl.attribute("pouType");
+    auto context = GraphCompiler::contextFor(pouEl);
 
     QDomElement iface = fc(pouEl, "interface");
     QDomElement body = fc(pouEl, "body");
@@ -1212,10 +1285,10 @@ static QStringList convertPou(const QDomElement& pouEl)
     bool hasFbdBody = !fbdEl.isNull();
     if (hasFbdBody) {
         auto elems = parseFbd(fbdEl);
-        fbdResult = fbdToSt(elems);
+        fbdResult = fbdToSt(elems, context);
     }
-    ActionStResult actionResult = convertPouActions(pouEl);
-    QMap<QString, QString> transitionExprs = namedTransitionExpressions(pouEl);
+    ActionStResult actionResult = convertPouActions(pouEl, context);
+    QMap<QString, QString> transitionExprs = namedTransitionExpressions(pouEl, context);
     QDomElement sfcEl = fc(body, "SFC");
     QStringList sfcLines;
     QStringList sfcBoolTemps;
@@ -1263,6 +1336,12 @@ static QStringList convertPou(const QDomElement& pouEl)
         if (!tempNames.contains(edgeName))
             tempNames << edgeName;
     emitBoolTemps(tempNames, out);
+    if (!context.temporaries.isEmpty()) {
+        out << "VAR";
+        for (auto it = context.temporaries.cbegin(); it != context.temporaries.cend(); ++it)
+            out << QString("  %1 : %2;").arg(it.key(), it.value());
+        out << "END_VAR";
+    }
     for (const auto& group : ch(iface, "externalVars")) emitVarBlock(group, "VAR_EXTERNAL", out);
 
     // ── 程序体 ────────────────────────────────────────────
@@ -1362,6 +1441,7 @@ static QStringList convertNativePou(const QDomElement& pouEl)
     QStringList out;
     const QString name = pouEl.attribute("name");
     const QString pouType = nativePouType(pouEl.attribute("type"));
+    auto context = GraphCompiler::contextFor(pouEl);
 
     QString keyword, endKeyword;
     if (pouType == "function") {
@@ -1403,16 +1483,17 @@ static QStringList convertNativePou(const QDomElement& pouEl)
         int nl = graph.indexOf('\n');
         QString bodyXml = (nl >= 0) ? graph.mid(nl + 1) : graph;
         QDomDocument bodyDoc;
-        if (bodyDoc.setContent(bodyXml)) {
+        if (!bodyDoc.setContent(bodyXml)) throw QString("Invalid graphical XML");
+        {
             QDomElement body = bodyDoc.documentElement();
             if (elemName(body) == "FBD" || elemName(body) == "LD") {
                 auto elems = parseFbd(body);
-                fbdResult = fbdToSt(elems);
+                fbdResult = fbdToSt(elems, context);
                 hasGraphBody = true;
             } else if (elemName(body) == "SFC") {
                 hasGraphBody = true;
-                fbdResult.lines = sfcToText(body);
-            }
+                fbdResult.lines = sfcToText(body, {}, &fbdResult.boolTemps);
+            } else throw QString("Unsupported graphical language %1").arg(elemName(body));
         }
     }
 
@@ -1426,6 +1507,12 @@ static QStringList convertNativePou(const QDomElement& pouEl)
         if (!tempNames.contains(edgeName))
             tempNames << edgeName;
     emitBoolTemps(tempNames, out);
+    if (!context.temporaries.isEmpty()) {
+        out << "VAR";
+        for (auto it = context.temporaries.cbegin(); it != context.temporaries.cend(); ++it)
+            out << QString("  %1 : %2;").arg(it.key(), it.value());
+        out << "END_VAR";
+    }
     emitNativeVarBlock(externalVars, "VAR_EXTERNAL", out);
 
     if (hasGraphBody) {

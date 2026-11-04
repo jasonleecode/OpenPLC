@@ -148,7 +148,16 @@ QTabBar::tab:hover:!selected {
     color: #D4D4D4;
 }
 QTabBar::close-button {
-    image: none;
+    image: url(:/images/tab_close_dark.svg);
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+}
+QTabBar::close-button:hover {
+    background-color: #505055;
+}
+QTabBar::close-button:pressed {
+    background-color: #64646A;
 }
 
 /* ---- 中央编辑器选项卡 ---- */

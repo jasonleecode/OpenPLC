@@ -2,6 +2,7 @@
 
 #pragma once
 #include <QGraphicsObject>
+#include <QGraphicsScene>
 #include <QPen>
 #include <QBrush>
 #include <QGraphicsSceneMouseEvent>
@@ -39,7 +40,7 @@ protected:
 
     // 位置变化时使用细网格吸附；放置元件/画线仍由场景使用 GridSize。
     QVariant itemChange(GraphicsItemChange change, const QVariant &value) override {
-        if (change == ItemPositionChange && scene()) {
+        if (change == ItemPositionChange && scene() && scene()->mouseGrabberItem() == this) {
             QPointF p = value.toPointF();
             qreal x = qRound(p.x() / MoveGridSize) * (qreal)MoveGridSize;
             qreal y = qRound(p.y() / MoveGridSize) * (qreal)MoveGridSize;

@@ -6,13 +6,14 @@
 #include <QPointF>
 #include <QString>
 #include <QTimer>
-#include <QtGlobal>       // qQNaN / qIsNaN
+#include <QtGlobal>
 
 // LadderScene 是基类，同时提供 EditorMode、编辑状态、undo stack
 #include "LadderScene.h"
 
 class QGraphicsPathItem;
 class QGraphicsTextItem;
+class SfcItem;
 
 // ─────────────────────────────────────────────────────────────
 // PlcOpenViewer — PLCopen XML 图形编辑 / 查看场景
@@ -22,9 +23,8 @@ class QGraphicsTextItem;
 //   • initEmpty()         — 新建空白画布（新 LD/FBD 程序）
 //   • toXmlString()       — 场景 → 更新后的 PLCopen body XML
 //
-//   编辑模式（setMode/currentMode/modeChanged）、撤销/重做（undoStack）
-//   以及所有鼠标/键盘事件处理均继承自 LadderScene。
-//   仅覆盖 drawBackground：使用简单点阵（无 LD 电源母线）。
+//   在 LadderScene 的编辑/撤销基础上处理正交连线、路径手柄与端点重连。
+//   路径与逻辑端口独立保存，移动元件仅调整相邻段。
 // ─────────────────────────────────────────────────────────────
 class PlcOpenViewer : public LadderScene
 {
@@ -43,7 +43,10 @@ public:
     // 序列化场景 → "FBD\n<FBD>...</FBD>"（同步 item 位置后返回）
     QString toXmlString();
 
-    // setMode / currentMode / undoStack / modeChanged 均继承自 LadderScene
+    void setMode(EditorMode mode) override;
+    bool isSfc() const { return m_bodyLanguage == "SFC"; }
+    void addSfcItem(const QString& tag, const QPointF& pos);
+    QString changeSfcProperties(SfcItem* item, const QString& xml);
 
 protected:
     // 覆盖背景绘制：简单点阵（无 LD 电源母线），Beremiz 风格
@@ -55,6 +58,7 @@ protected:
     void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
     void keyPressEvent    (QKeyEvent* event) override;
     void drawForeground   (QPainter* painter, const QRectF& rect) override;
+    void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
 
 private:
     // ── PLCopen XML 渲染 ──────────────────────────────────────
@@ -76,9 +80,7 @@ private:
         int    srcId;    QString srcParam;  // 源输出端口 localId + 参数名
         int    dstId;    QString dstParam;  // 目标输入端口 localId + 参数名
         QGraphicsPathItem* wire = nullptr;  // 可视导线（由 scene 管理生命周期）
-        qreal  customMidX = qQNaN();        // NaN=自动取中点; 否则为用户拖拽设置的折点 x
-        qreal  srcJogY    = qQNaN();        // NaN=端口同高; 否则上段水平线 y（在 src 侧加垂直折）
-        qreal  dstJogY    = qQNaN();        // NaN=端口同高; 否则下段水平线 y（在 dst 侧加垂直折）
+        QList<QPointF> route; // Committed geometry; item motion only adapts its endpoints.
         QDomElement sourceConnection {};   // Preserve unexposed connection metadata.
     };
 
@@ -90,7 +92,7 @@ private:
         bool    valid()  const { return lid >= 0; }
     };
 
-    void    updateAllWires(bool reroute = true);
+    void    updateAllWires();
     QDomDocument buildBodyFromScene() const;       // 从场景 item 重建 m_bodyDoc（新建画布用）
 
     QPointF getOutputPortScene(int lid, const QString& param) const;
@@ -99,10 +101,17 @@ private:
 
     // 端口反向查找
     PortRef findPortAt(const QPointF& pos, qreal radius = 20.0) const;
-    // 判断 pos 是否在导线 c 的垂直线段上（返回 true 可左右拖拽）
-    bool nearWireVertSeg (const FbdConn& c, const QPointF& pos, qreal tol = 5.0) const;
-    // 判断 pos 是否在导线 c 的水平线段上：0=否, 1=src侧, 2=dst侧（可上下拖拽）
-    int  nearWireHorizSeg(const FbdConn& c, const QPointF& pos, qreal tol = 5.0) const;
+    QPointF portPosition(const PortRef& port) const;
+    QPointF portDirection(const PortRef& port) const;
+    bool compatiblePorts(const PortRef& a, const PortRef& b, int ignoredConnection = -1) const;
+    QList<QPointF> finishRoute(const PortRef& end) const;
+    QList<QPointF> automaticRoute(const FbdConn& connection) const;
+    qreal sceneTolerance(qreal pixels) const;
+    struct WireHit { int connection = -1; int vertex = -1; int segment = -1; };
+    WireHit hitWire(const QPointF& pos) const;
+    void cancelWireGesture();
+    void previewWire(const QPointF& pos);
+    void commitRoute(int index, const QList<QPointF>& route, const QString& label);
 
     // localId → output port 场景坐标（PLCopen 加载时快照，SFC/兼容用）
     QMap<int, QPointF>               m_outPort;
@@ -115,19 +124,10 @@ private:
     bool           m_updatingWires = false;
     QTimer*        m_wireTimer     = nullptr;
 
-    // ── 导线线段拖拽状态 ──────────────────────────────────────
-    int   m_segDragIdx    = -1;   // 正在拖拽的 m_connections 索引（-1=未激活）
-    qreal m_segDragOldMidX = 0.0; // 拖拽前 midX（用于 undo）
-
-    // ── 水平线段拖拽状态（上下移动） ─────────────────────────
-    int   m_horizDragIdx   = -1;   // 正在拖拽的 m_connections 索引（-1=未激活）
-    bool  m_horizDragIsSrc = true; // true=src侧水平段, false=dst侧水平段
-    qreal m_horizDragOldY  = 0.0;  // 拖拽前 jogY（用于 undo）
-
-    // ── 导线端点拖拽状态 ──────────────────────────────────────
-    int     m_epDragIdx   = -1;   // 正在拖拽的 m_connections 索引（-1=未激活）
-    bool    m_epDragIsSrc = false;// true=拖拽源端点, false=拖拽目标端点
-    FbdConn m_epDragOldConn;      // 拖拽前的连接（用于 undo / 恢复）
+    WireHit m_wireDrag;
+    FbdConn m_wireDragBefore;
+    QList<QPointF> m_dragRoute;
+    QPointF m_wireDragOrigin;
 
     // m_nextLocalId 继承自 LadderScene::m_nextLocalId
 
@@ -136,7 +136,11 @@ private:
     QDomDocument m_bodyDoc;
 
     // ── 折线画线模式折点积累 ──────────────────────────────────
-    QList<QPointF> m_wirePoints;  // 已点击固定的折点（第一点到倒数第二点）
+    QList<QPointF> m_wirePoints;
+    QList<QList<QPointF>> m_wireHistory;
+    PortRef m_wireStart;
+    QPointF m_wirePointer;
+    bool m_verticalFirst = false;
 
     // m_mode / m_tempWire / m_portSnapPos / m_showPortSnap / counters 继承自 LadderScene
     // m_undoStack / m_dragStartPos 继承自 LadderScene
@@ -144,7 +148,5 @@ private:
 
     // file-local undo commands 的友元声明
     friend class AddWireCmd;
-    friend class MoveWireEndpointCmd;
-    friend class MoveWireSegmentCmd;
-    friend class MoveWireHorizCmd;
+    friend class ChangeWireCmd;
 };

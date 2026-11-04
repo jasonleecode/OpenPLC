@@ -55,6 +55,7 @@ private:
     bool ensureSimulator();
     bool startRuntimeProcess();
     bool buildSimulator();
+    bool buildWasmSimulator(const QString& buildDir,const QString& outDir,const QString& simVarsFile,const QStringList& iecSources);
     bool generateSimVars(const QString& outDir, const QString& simVarsFile, QString* error) const;
     bool runProcessSync(const QString& program, const QStringList& args, int timeoutMs, QString* error) const;
     void sendCommand(const QJsonObject& command);
@@ -100,6 +101,10 @@ private:
     SimDebugSession* m_debugSession = nullptr;
     ProjectModel* m_project = nullptr;
     QString m_simBinary;
+    QStringList m_simArguments;
+    QString m_loadedMode;
+    QString m_runtimeBackend;
+    bool m_runtimeReady = false;
     bool m_programLoaded = false;
     RunState m_state = RunState::Stopped;
     quint64 m_tick = 0;

@@ -29,12 +29,12 @@
       "id": "wasi-sdk-default",
       "kind": "wasm-c-compiler",
       "platform": "native",
-      "version": "external",
+      "version": "30.0",
       "paths": [
-        "editor/tools/wasm/wasi-sdk"
+        "editor/tools/install_wasi_sdk.py"
       ],
       "override_env": "WASI_SDK_DIR",
-      "notes": "The in-tree path is kept as the default lookup location. Linux developers should use WASI_SDK_DIR for a native installation."
+      "notes": "Run python3 editor/tools/install_wasi_sdk.py to install a SHA-256 verified native SDK in editor/tools/wasm/wasi-sdk; WASI_SDK_DIR overrides it. External SDK payloads are not committed."
     },
     {
       "id": "wamr-iwasm-linux",

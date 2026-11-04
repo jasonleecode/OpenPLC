@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QSaveFile>
 #include <QMessageBox>
+#include <QMenu>
 #include <QAbstractButton>
 #include <QFileDialog>
 #include <QInputDialog>
@@ -19,12 +20,26 @@
 #include "../src/app/MainWindow.h"
 #include "../src/app/ProjectManager.h"
 #include "../src/editor/scene/PlcOpenViewer.h"
+#include "../src/editor/scene/LadderView.h"
+#include "../src/editor/scene/WireGeometry.h"
 #include "../src/editor/items/ContactItem.h"
 #include "../src/editor/items/CoilItem.h"
 #include "../src/editor/items/FunctionBlockItem.h"
 #include "../src/editor/items/VarBoxItem.h"
+#include "../src/editor/items/SfcItem.h"
+#include <QDialogButtonBox>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMdiArea>
+#include <QMdiSubWindow>
+#include <QTabBar>
+#include <QtEndian>
+#include "../src/comm/DownloadDialog.h"
 #include "../src/utils/UndoStack.h"
 #include "../src/core/compiler/StGenerator.h"
+#include "../src/sim/smartsim.h"
 
 namespace {
 void write(const QString& path, const QByteArray& content)
@@ -90,9 +105,20 @@ private slots:
     void namedFbdPortsAndUnexposedXml();
     void savedFixtureSemantics();
     void savedProgramExecutes();
+    void savedCoilChainExecutes_data();
+    void savedCoilChainExecutes();
+    void wireRouteEditing();
+    void wireDrawingGestures();
+    void sfcEditing();
+    void xcodeBuild();
+    void smartSimBackends();
+    void sfcValidation();
+    void sfcExecution_data();
+    void sfcExecution();
     void unsavedChoices();
     void uiDirtyAndSaveFailure();
     void uiTypeDeclarations();
+    void uiClosableTabs();
 };
 
 void EditorPersistenceTest::projectRoundtrip()
@@ -213,6 +239,7 @@ void EditorPersistenceTest::newSceneWireAndReconnection()
     auto* c = item<ContactItem>(scene, 1); auto* z = item<ContactItem>(scene, 3);
     auto* w = item<WireItem>(scene); QVERIFY(c && z && w);
     // Reconnect using the production scene mouse-event path and undo it.
+    w->setSelected(true); // End handles belong to the selected wire.
     mouse(scene, QEvent::GraphicsSceneMousePress, c->rightPort());
     mouse(scene, QEvent::GraphicsSceneMouseRelease, z->rightPort());
     QCOMPARE(body(scene).elementsByTagName("connection").at(0).toElement().attribute("refLocalId"), QString("3"));
@@ -293,11 +320,13 @@ void EditorPersistenceTest::namedFbdPortsAndUnexposedXml()
     QCOMPARE(element(doc, 2).attribute("storage"), QString("set"));
 
     const auto sfc = QString("SFC\n<SFC><step localId=\"1\" name=\"Start\" initialStep=\"true\"><position x=\"10\" y=\"20\"/></step></SFC>");
-    loaded.loadFromXmlString(sfc); QVERIFY(loaded.isReadOnly());
-    const auto unchanged = loaded.toXmlString();
-    loaded.addFunctionBlock("TON", QPointF(200, 200));
-    QCOMPARE(loaded.toXmlString(), unchanged);
-    loaded.setMode(Mode_AddWire); QCOMPARE(loaded.currentMode(), Mode_Select);
+    loaded.loadFromXmlString(sfc); QVERIFY(!loaded.isReadOnly());
+    auto* step=item<SfcItem>(loaded,1); QVERIFY(step);
+    const auto oldPos=step->pos();
+    loaded.undoStack()->push(new MoveItemsCmd({{step,oldPos,oldPos+QPointF(40,40)}},"Move step"));
+    QCOMPARE(element(body(loaded),1).firstChildElement("position").attribute("x").toDouble(),30.);
+    loaded.undoStack()->undo(); QCOMPARE(step->pos(),oldPos);
+    loaded.setMode(Mode_AddWire); QCOMPARE(loaded.currentMode(),Mode_AddWire);
 }
 
 void EditorPersistenceTest::savedFixtureSemantics()
@@ -372,7 +401,7 @@ int main(void) {
 
     // Also execute a newly drawn function graph, rather than only imported LD.
     ProjectModel fbd; auto* program = fbd.addPou("main", PouType::Program, PouLanguage::FBD);
-    program->variables = {{"Result", "Local", "INT", "", ""}};
+    program->variables = {{"X", "Local", "INT", "1", ""}, {"Result", "Local", "INT", "", ""}};
     PlcOpenViewer graph; graph.initEmpty("FBD");
     graph.addFunctionBlock("ADD", QPointF(300, 100));
     auto* add = item<FunctionBlockItem>(graph); QVERIFY(add); QVERIFY(add->instanceName().isEmpty());
@@ -380,9 +409,10 @@ int main(void) {
         auto* v = new VarBoxItem(expression, role); v->setData(0, id); v->setPos(position);
         graph.undoStack()->push(new AddItemCmd(&graph, v, "Add Variable")); return v;
     };
-    auto* a = box("INT#2", VarBoxItem::InVar, QPointF(0, 100), 20000);
-    auto* b = box("INT#3", VarBoxItem::InVar, QPointF(0, 240), 20001);
-    auto* result = box("Result", VarBoxItem::OutVar, QPointF(600, 100), 20002);
+    auto* a = box("X", VarBoxItem::InVar, QPointF(0, 100), 20000);
+    auto* b = box("INT#1", VarBoxItem::InVar, QPointF(0, 240), 20001);
+    auto* alias = box("X", VarBoxItem::OutVar, QPointF(600, 100), 20002);
+    auto* result = box("Result", VarBoxItem::OutVar, QPointF(600, 240), 20003);
     auto connectPorts = [&](QPointF from, QPointF to) {
         graph.setMode(Mode_AddWire);
         mouse(graph, QEvent::GraphicsSceneMousePress, from);
@@ -391,11 +421,18 @@ int main(void) {
     };
     connectPorts(a->rightPort(), add->inputPortPos(add->inputPortIndex("IN1")));
     connectPorts(b->rightPort(), add->inputPortPos(add->inputPortIndex("IN2")));
+    connectPorts(add->outputPortPos(add->outputPortIndex("OUT")), alias->leftPort());
     connectPorts(add->outputPortPos(add->outputPortIndex("OUT")), result->leftPort());
+    graph.undoStack()->undo(); graph.undoStack()->redo();
     program->graphicalXml = graph.toXmlString();
-    QCOMPARE(body(graph).elementsByTagName("connection").count(), 3);
+    QCOMPARE(body(graph).elementsByTagName("connection").count(), 4);
     const auto fbdPath = dir.filePath("fbd.tizi"); QVERIFY(fbd.saveToFile(fbdPath));
     const auto fbdSt = StGenerator::fromFile(fbdPath); QVERIFY(!fbdSt.isEmpty());
+    ProjectModel reloaded; QVERIFY(reloaded.loadFromFile(fbdPath));
+    PlcOpenViewer reopened; reopened.loadFromXmlString(reloaded.findPou("main")->graphicalXml);
+    reloaded.findPou("main")->graphicalXml = reopened.toXmlString();
+    QVERIFY(reloaded.saveToFile(fbdPath));
+    QCOMPARE(StGenerator::fromFile(fbdPath), fbdSt);
     write(stFile, fbdSt.toUtf8());
     QCOMPARE(run(matiec + "/iec2c", {"-p", "-i", "-I", matiec + "/lib", "-T", dir.path(), stFile}), QByteArray());
     write(testC, R"(#include "iec_std_lib.h"
@@ -405,11 +442,657 @@ BOOL __DEBUG = 0;
 extern void config_init__(void);
 extern void config_run__(unsigned long tick);
 extern MAIN RESOURCE1__MAIN_INSTANCE;
-int main(void) { config_init__(); config_run__(0); return RESOURCE1__MAIN_INSTANCE.RESULT.value == 5 ? 0 : 1; }
+int main(void) {
+ config_init__(); config_run__(0);
+ if (RESOURCE1__MAIN_INSTANCE.X.value != 2 || RESOURCE1__MAIN_INSTANCE.RESULT.value != 2) return 1;
+ config_run__(1);
+ return RESOURCE1__MAIN_INSTANCE.X.value == 3 && RESOURCE1__MAIN_INSTANCE.RESULT.value == 3 ? 0 : 2;
+}
 )");
     QCOMPARE(run("cc", {"-w", "-I", matiec + "/lib/C", "-I", dir.path(), testC,
         dir.filePath("config.c"), dir.filePath("resource1.c"), "-lm", "-o", binary}), QByteArray());
     QCOMPARE(run(binary, {}), QByteArray());
+}
+
+void EditorPersistenceTest::savedCoilChainExecutes_data()
+{
+    QTest::addColumn<QString>("storage");
+    QTest::addColumn<bool>("negated");
+    QTest::addColumn<int>("first");
+    QTest::addColumn<int>("second");
+    QTest::newRow("normal") << QString("none") << false << 1 << 0;
+    QTest::newRow("negated") << QString("none") << true << 0 << 1;
+    QTest::newRow("set") << QString("set") << false << 1 << 1;
+    QTest::newRow("reset") << QString("reset") << false << 0 << 0;
+}
+
+void EditorPersistenceTest::savedCoilChainExecutes()
+{
+    QFETCH(QString, storage); QFETCH(bool, negated); QFETCH(int, first); QFETCH(int, second);
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    ProjectModel project; auto* main = project.addPou("main", PouType::Program, PouLanguage::LD);
+    main->variables = {{"A", "Local", "BOOL", "TRUE", ""}, {"Y", "Local", "BOOL", "TRUE", ""},
+        {"Z", "Local", "BOOL", "FALSE", ""}, {"W", "Local", "BOOL", "FALSE", ""}};
+    PlcOpenViewer scene;
+    scene.loadFromXmlString(QString(R"(LD
+<LD><contact localId="1"><position x="100" y="100"/><variable>A</variable><connectionPointIn/><connectionPointOut/></contact>
+<coil localId="2" storage="%1" negated="%2"><position x="200" y="100"/><variable>Y</variable><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/></coil>
+<coil localId="3"><position x="300" y="100"/><variable>Z</variable><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/></coil>
+<coil localId="4"><position x="300" y="200"/><variable>W</variable><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/></coil></LD>)").arg(storage, negated ? "true" : "false"));
+    QCOMPARE(body(scene).elementsByTagName("connection").count(), 3);
+    main->graphicalXml = scene.toXmlString();
+    const auto path = dir.filePath("coils.tizi"); QVERIFY(project.saveToFile(path));
+    const auto st = StGenerator::fromFile(path); QVERIFY(!st.isEmpty());
+    ProjectModel reloaded; QVERIFY(reloaded.loadFromFile(path));
+    PlcOpenViewer reopened; reopened.loadFromXmlString(reloaded.findPou("main")->graphicalXml);
+    QCOMPARE(body(reopened).elementsByTagName("connection").count(), 3);
+    reloaded.findPou("main")->graphicalXml = reopened.toXmlString();
+    QVERIFY(reloaded.saveToFile(path));
+    QCOMPARE(StGenerator::fromFile(path), st);
+    write(dir.filePath("program.st"), st.toUtf8());
+    auto run = [](const QString& program, const QStringList& args) {
+        QProcess proc; proc.start(program, args);
+        if (!proc.waitForStarted() || !proc.waitForFinished(30000)) return QByteArray("process timeout");
+        if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode())
+            return QByteArray("exit=") + QByteArray::number(proc.exitCode()) + proc.readAllStandardError();
+        return QByteArray();
+    };
+    const QString matiec = MATIEC_DIR;
+    QCOMPARE(run(matiec + "/iec2c", {"-p", "-i", "-I", matiec + "/lib", "-T", dir.path(), dir.filePath("program.st")}), QByteArray());
+    write(dir.filePath("test.c"), QString(R"(#include "iec_std_lib.h"
+#include "POUS.h"
+TIME __CURRENT_TIME; BOOL __DEBUG = 0;
+extern MAIN RESOURCE1__MAIN_INSTANCE;
+extern void config_init__(void); extern void config_run__(unsigned long);
+#define V(n) RESOURCE1__MAIN_INSTANCE.n.value
+int main(void) {
+ config_init__(); config_run__(0);
+ if (V(Y) != %1 || !V(Z) || !V(W)) return 1;
+ V(A) = 0; config_run__(1);
+ if (V(Y) != %2 || V(Z) || V(W)) return 2;
+ config_run__(2);
+ return V(Y) == %2 && !V(Z) && !V(W) ? 0 : 3;
+})").arg(first).arg(second).toUtf8());
+    const auto binary = dir.filePath("program");
+    QCOMPARE(run("cc", {"-w", "-I", matiec + "/lib/C", "-I", dir.path(), dir.filePath("test.c"),
+        dir.filePath("config.c"), dir.filePath("resource1.c"), "-lm", "-o", binary}), QByteArray());
+    QCOMPARE(run(binary, {}), QByteArray());
+}
+
+void EditorPersistenceTest::wireRouteEditing()
+{
+    PlcOpenViewer scene; scene.initEmpty("FBD");
+    scene.addFunctionBlock("ADD", QPointF(300,100));
+    auto* source = item<FunctionBlockItem>(scene); QVERIFY(source);
+    auto* target = new VarBoxItem("Result", VarBoxItem::OutVar);
+    target->setData(0,20000); target->setPos(900,300);
+    scene.undoStack()->push(new AddItemCmd(&scene,target,"Output"));
+    const auto src = source->outputPortPos(source->outputPortIndex("OUT")), dst = target->leftPort();
+    QVERIFY(qRound(src.y()) % LadderScene::GridSize != 0); // Exact hit off-grid.
+    scene.setMode(Mode_AddWire);
+    mouse(scene,QEvent::GraphicsSceneMousePress,src);
+    mouse(scene,QEvent::GraphicsSceneMousePress,{600,500});
+    mouse(scene,QEvent::GraphicsSceneMousePress,{760,420});
+    mouse(scene,QEvent::GraphicsSceneMousePress,dst);
+    QCOMPARE(body(scene).elementsByTagName("connection").count(),1); // No right-click required.
+    auto* wire = item<WireItem>(scene); QVERIFY(wire);
+    const auto original = wire->path();
+    auto points = WireGeometry::points(original);
+    QCOMPARE(points.first(),src); QCOMPARE(points.last(),dst);
+    QVERIFY(points.contains(QPointF(600,500))); QVERIFY(points.contains(QPointF(760,420)));
+    QCoreApplication::processEvents(); QCOMPARE(wire->path(),original);
+    scene.setMode(Mode_Select); wire->setSelected(true);
+    auto orthogonal = [](const QPainterPath& path) {
+        auto pts = WireGeometry::points(path);
+        for (int i=1; i<pts.size(); ++i)
+            if (qAbs(pts[i].x()-pts[i-1].x())>.01 && qAbs(pts[i].y()-pts[i-1].y())>.01) return false;
+        return true;
+    };
+    // Every segment, including terminal segments, is independently editable.
+    for (int i=0; i+1<points.size(); ++i) {
+        const auto midpoint = (points[i]+points[i+1])/2;
+        const bool horizontal = qAbs(points[i].y()-points[i+1].y())<.01;
+        const auto end = midpoint+(horizontal ? QPointF(0,40) : QPointF(40,0));
+        const int count = scene.undoStack()->count();
+        mouse(scene,QEvent::GraphicsSceneMousePress,midpoint);
+        mouse(scene,QEvent::GraphicsSceneMouseRelease,midpoint);
+        QCOMPARE(scene.undoStack()->count(),count); QCOMPARE(wire->path(),original);
+        mouse(scene,QEvent::GraphicsSceneMousePress,midpoint);
+        mouse(scene,QEvent::GraphicsSceneMouseMove,end);
+        mouse(scene,QEvent::GraphicsSceneMouseRelease,end);
+        QVERIFY(wire->path()!=original); QVERIFY(orthogonal(wire->path()));
+        QCOMPARE(wire->path().pointAtPercent(0),src); QCOMPARE(wire->path().currentPosition(),dst);
+        const auto edited = wire->path();
+        PlcOpenViewer loaded; loaded.loadFromXmlString(scene.toXmlString());
+        QCOMPARE(item<WireItem>(loaded)->path(),edited);
+        scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
+        scene.undoStack()->redo(); QCOMPARE(wire->path(),edited);
+        scene.undoStack()->undo();
+    }
+    // Drag each corner; neighboring legs remain orthogonal and ports stay fixed.
+    for (int i=1; i+1<points.size(); ++i) {
+        mouse(scene,QEvent::GraphicsSceneMousePress,points[i]);
+        mouse(scene,QEvent::GraphicsSceneMouseRelease,points[i]+QPointF(40,40));
+        QVERIFY(wire->path()!=original); QVERIFY(orthogonal(wire->path()));
+        QCOMPARE(wire->path().pointAtPercent(0),src); QCOMPARE(wire->path().currentPosition(),dst);
+        scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
+    }
+    // Escape discards a preview without a dirty signal or an undo entry.
+    QSignalSpy dirty(&scene,&LadderScene::contentChanged);
+    const auto savedBeforeDrag = scene.toXmlString();
+    const auto midpoint = (points[2]+points[3])/2;
+    mouse(scene,QEvent::GraphicsSceneMousePress,midpoint);
+    mouse(scene,QEvent::GraphicsSceneMouseMove,midpoint+QPointF(0,40));
+    QVERIFY(wire->path()!=original);
+    QCOMPARE(scene.toXmlString(),savedBeforeDrag); // Saving cannot commit a preview.
+    QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+    QApplication::sendEvent(&scene,&escape);
+    QCOMPARE(wire->path(),original); QCOMPARE(dirty.count(),0);
+    // Moving an item and undoing restores every original bend, not just endpoints.
+    const auto oldPos = source->pos();
+    scene.undoStack()->push(new MoveItemsCmd({{source,oldPos,oldPos+QPointF(40,40)}},"Move"));
+    const auto moved = WireGeometry::points(wire->path());
+    for (int i=2; i+2<points.size(); ++i) QCOMPARE(moved[i],points[i]);
+    QVERIFY(orthogonal(wire->path()));
+    scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
+    // Menus add a local detour and explicitly reset routing, both undoable.
+    auto menuAction = [&](const QString& text, QPointF pos) {
+        QTimer::singleShot(0,[text] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) qFatal("Expected wire context menu");
+            for (auto* action : menu->actions()) if (action->text() == text) {
+                QTest::mouseClick(menu,Qt::LeftButton,Qt::NoModifier,menu->actionGeometry(action).center()); return;
+            }
+            qFatal("Expected wire context action");
+        });
+        QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
+        event.setScenePos(pos); event.setScreenPos({100,100});
+        QApplication::sendEvent(&scene,&event);
+    };
+    menuAction(QStringLiteral("添加绕行折点"),midpoint);
+    QVERIFY(wire->path().elementCount()>original.elementCount()); QVERIFY(orthogonal(wire->path()));
+    scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
+    menuAction(QStringLiteral("重置连线路径"),midpoint);
+    QVERIFY(wire->path()!=original);
+    scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
+    // Multi-item moves translate the entire route; undo is exact.
+    const auto targetPos = target->pos();
+    scene.undoStack()->push(new MoveItemsCmd({{source,oldPos,oldPos+QPointF(40,40)},
+        {target,targetPos,targetPos+QPointF(40,40)}},"Move both"));
+    const auto translated = WireGeometry::points(wire->path());
+    for (int i=0; i<points.size(); ++i) QCOMPARE(translated[i],points[i]+QPointF(40,40));
+    scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
+}
+
+void EditorPersistenceTest::wireDrawingGestures()
+{
+    PlcOpenViewer scene; scene.loadFromXmlString(ldBody());
+    auto* wire = item<WireItem>(scene); QVERIFY(wire);
+    scene.undoStack()->push(new DeleteItemsCmd(&scene,{wire},"Delete"));
+    auto* source = item<ContactItem>(scene,1); auto* target = item<CoilItem>(scene,2);
+    const auto src=source->rightPort(), dst=target->leftPort();
+    LadderView view; view.setScene(&scene); view.resize(1000,700); view.show();
+    connect(&scene,&LadderScene::modeChanged,&view,&LadderView::onModeChanged);
+    auto key = [&](int k) { QKeyEvent event(QEvent::KeyPress,k,Qt::NoModifier); QApplication::sendEvent(&scene,&event); };
+    scene.setMode(Mode_AddWire); view.centerOn((src+dst)/2); QCoreApplication::processEvents();
+    QTest::mouseClick(view.viewport(),Qt::MiddleButton,Qt::NoModifier,view.mapFromScene(src));
+    QTest::mouseClick(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(dst));
+    QCOMPARE(body(scene).elementsByTagName("connection").count(),0); // Pan never starts a wire.
+    key(Qt::Key_Escape);
+    // Hit radius is in screen pixels, not scene units, at multiple zoom levels.
+    for (qreal zoom : {.5,1.,2.}) {
+        view.resetTransform(); view.scale(zoom,zoom); view.centerOn((src+dst)/2);
+        scene.setMode(Mode_AddWire); QCoreApplication::processEvents();
+        QTest::mouseClick(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(src)+QPoint(0,6));
+        QTest::mouseClick(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(dst)+QPoint(0,6));
+        QCOMPARE(body(scene).elementsByTagName("connection").count(),1);
+        auto* current = item<WireItem>(scene); QVERIFY(current);
+        QCOMPARE(current->path().pointAtPercent(0),src); QCOMPARE(current->path().currentPosition(),dst);
+        scene.undoStack()->undo(); QCOMPARE(body(scene).elementsByTagName("connection").count(),0);
+    }
+    scene.setMode(Mode_AddWire);
+    mouse(scene,QEvent::GraphicsSceneMousePress,src);
+    mouse(scene,QEvent::GraphicsSceneMousePress,{600,500});
+    key(Qt::Key_Backspace); key(Qt::Key_Space);
+    mouse(scene,QEvent::GraphicsSceneMousePress,{600,400});
+    mouse(scene,QEvent::GraphicsSceneMousePress,dst);
+    auto* current = item<WireItem>(scene); QVERIFY(current);
+    auto points = WireGeometry::points(current->path());
+    QVERIFY(points.contains(QPointF(src.x()+20,400))); // Space chose vertical first after port stub.
+    QVERIFY(!points.contains(QPointF(600,500))); // Backspace removed that waypoint.
+    for (int i=1; i+1<points.size(); ++i) {
+        const auto a = points[i]-points[i-1], b = points[i+1]-points[i];
+        QVERIFY(QPointF::dotProduct(a,b) >= 0); // Finishing must not retrace the last segment.
+    }
+    const int count = scene.undoStack()->count();
+    mouse(scene,QEvent::GraphicsSceneMousePress,src);
+    mouse(scene,QEvent::GraphicsSceneMousePress,{800,600});
+    key(Qt::Key_Escape);
+    QCOMPARE(scene.undoStack()->count(),count);
+    QCOMPARE(body(scene).elementsByTagName("connection").count(),1);
+    // Mode switching also cancels the draft; beginning again never uses old bends.
+    mouse(scene,QEvent::GraphicsSceneMousePress,src);
+    scene.setMode(Mode_Select); scene.setMode(Mode_AddWire);
+    mouse(scene,QEvent::GraphicsSceneMousePress,dst);
+    key(Qt::Key_Escape);
+    QCOMPARE(body(scene).elementsByTagName("connection").count(),1);
+    scene.setMode(Mode_Select); current->setSelected(true);
+    // Save an offscreen preview for human inspection of handles and route.
+    view.resetTransform(); view.centerOn(450,350); QCoreApplication::processEvents();
+    view.grab().save("/tmp/openplc-wire-editor.png");
+}
+
+void EditorPersistenceTest::xcodeBuild()
+{
+    const QString output=qEnvironmentVariable("TIZI_XCODE_OUTPUT");
+    if(output.isEmpty()) QSKIP("XCODE build regression runs through verify_xcode_pipeline.sh");
+    QDir().mkpath(output); QJsonObject artifacts;
+    const QString source=TIZI_TEST_SOURCE_DIR;
+    QStringList cases{"ST","LD","FBD","SFC","IO"};
+    if(qEnvironmentVariableIsSet("TIZI_XCODE_PROJECT")) cases<<"Custom";
+    for(const auto& name : cases) {
+        ProjectModel project;
+        if(name=="Custom") QVERIFY(project.loadFromFile(qEnvironmentVariable("TIZI_XCODE_PROJECT")));
+        else if(name=="LD") QVERIFY(project.loadFromFile(source+"/tests/fixtures/native_ld_edge_scan.tizi"));
+        else if(name=="FBD") QVERIFY(project.loadFromFile(source+"/tests/fixtures/native_fbd_fb_multi_output.tizi"));
+        else if(name=="SFC") QVERIFY(project.loadFromFile(source+"/tests/first_steps/traffic.tizi"));
+        else {
+            auto* main=project.addPou("main",PouType::Program,PouLanguage::ST);
+            main->variables={{"Count","Local","DINT","0",""}};
+            main->code="Count := Count + 1;";
+            if(name=="IO") {
+                main->variables.append(VariableDecl{"Input","Local","BOOL","",""});
+                main->variables.last().address="%IX0.0";
+                main->variables.append(VariableDecl{"Output","Local","BOOL","",""});
+                main->variables.last().address="%QX0.0";
+                main->code+="\nOutput := Input AND (Count MOD 2 = 0);";
+            }
+        }
+        project.projectName="XcodeRegression_"+name;project.mode="XCODE";project.driver="linux";project.targetType="Linux";
+        const auto file=output+"/"+name+".tizi";QVERIFY(project.saveToFile(file));
+        MainWindow window;QVERIFY(window.m_projectManager->openProject(file));window.buildProject();
+        write(output+"/"+name+".log",window.m_consoleEdit->toPlainText().toUtf8());
+        QVERIFY2(!window.m_lastBuildOutput.isEmpty(),qPrintable(window.m_consoleEdit->toPlainText()));
+        const auto image=read(window.m_lastBuildOutput);
+        QVERIFY(image.size()>16);QCOMPARE(image.mid(8,8),QByteArray::fromHex("0061736d01000000"));
+        artifacts[name]=QFileInfo(window.m_lastBuildOutput).absolutePath();
+        if(name=="IO") {
+            // Unsupported addresses fail explicitly, never build an unbound I/O variable.
+            auto* main=window.m_project->findPou("main");
+            window.closeAllPouTabs();main->variables.last().address="%QX0.9";
+            window.m_project->markDirty();window.buildProject();
+            QVERIFY(window.m_lastBuildOutput.isEmpty());QVERIFY(window.m_consoleEdit->toPlainText().contains("out of target range"));
+            main->variables.last().address="%QX0.0";window.m_project->markDirty();window.buildProject();
+            QVERIFY2(!window.m_lastBuildOutput.isEmpty(),qPrintable(window.m_consoleEdit->toPlainText()));
+        }
+        if(name=="ST") {
+            window.m_project->driver="lpc824";window.m_project->targetType="Embedded";window.m_project->markDirty();window.buildProject();
+            QVERIFY(window.m_lastBuildOutput.isEmpty());QVERIFY(window.m_consoleEdit->toPlainText().contains("does not support XCODE"));
+        }
+    }
+    DownloadDialog download;
+    QByteArray large(100001,'x');qToLittleEndian<quint32>(0x57415300,large.data());
+    qToLittleEndian<quint32>(large.size()-8,large.data()+4);
+    large.replace(8,8,QByteArray::fromHex("0061736d01000000"));
+    download.setImageLimit(1048576);QVERIFY(download.validateBinary("test.xcode.bin",large));
+    download.setAllowedModes(1);chooseMessage(QMessageBox::Ok);
+    QVERIFY(!download.validateBinary("test.xcode.bin",large));
+    download.setAllowedModes(3);download.setImageLimit(16384);chooseMessage(QMessageBox::Ok);
+    QVERIFY(!download.validateBinary("test.xcode.bin",large));
+    download.setImageLimit(1048576);large[8]='x';chooseMessage(QMessageBox::Ok);
+    QVERIFY(!download.validateBinary("test.xcode.bin",large));
+    write(output+"/artifacts.json",QJsonDocument(artifacts).toJson());
+}
+
+void EditorPersistenceTest::smartSimBackends()
+{
+    const QString output=qEnvironmentVariable("TIZI_SMARTSIM_OUTPUT");
+    if(output.isEmpty()) QSKIP("Runs with the XCODE toolchain regression");
+    QVERIFY(QDir().mkpath(output));
+    for(const QString mode : {QString("NCC"),QString("XCODE")}) {
+        ProjectModel project;
+        auto* main=project.addPou("main",PouType::Program,PouLanguage::ST);
+        main->variables={{"Count","Local","DINT","0",""},{"Small","Local","INT","-2",""},
+                         {"Rate","Local","REAL","1.5",""},{"Precise","Local","LREAL","1.25",""},
+                         {"Input","Local","BOOL","",""},{"Output","Local","BOOL","",""}};
+        main->variables[4].address="%IX0.0";main->variables[5].address="%QX0.0";
+        main->code="Count := Count + 1; Small := Small + 1; Rate := Rate + 0.5; Precise := Precise + 0.125; Output := Input AND (Count MOD 2 = 0);";
+        project.projectName="SmartSim_"+mode;project.mode=mode;project.driver="linux";project.targetType="Linux";
+        QVERIFY(project.saveToFile(output+"/"+mode+".tizi"));
+        SmartSimWidget sim(&project);QString logs;
+        connect(&sim,&SmartSimWidget::simulationEvent,this,[&](const QString& message){logs+=message+"\n";});
+        auto* session=sim.findChild<SimDebugSession*>();QVERIFY(session);
+        QSignalSpy backend(session,&SimDebugSession::runtimeBackend);
+        QSignalSpy errors(session,&SimDebugSession::runtimeError);
+        QMap<QString,SimDebugValue> values;
+        connect(&sim,&SmartSimWidget::debugValuesChanged,this,[&](const QVector<SimDebugValue>& vars){values.clear();for(const auto& v:vars) values[v.name]=v;});
+        const bool downloaded=sim.downloadProgram();write(output+"/"+mode+"-build.log",logs.toUtf8());
+        QVERIFY2(downloaded,qPrintable(logs));
+        QCOMPARE(backend.last().first().toString(),mode=="XCODE" ? QString("XCODE/WASM") : QString("NCC"));
+        auto* process=sim.findChild<QProcess*>();QVERIFY(process);
+        if(mode=="XCODE") {
+            QCOMPARE(process->arguments().size(),1);
+            QCOMPARE(read(process->arguments().first()).mid(8,8),QByteArray::fromHex("0061736d01000000"));
+            QVERIFY(process->program().endsWith("smart_sim_wasm_host"));
+        } else {QVERIFY(process->arguments().isEmpty());}
+        auto command=[&](const QString& cmd){process->write(QJsonDocument(QJsonObject{{"cmd",cmd}}).toJson(QJsonDocument::Compact)+"\n");session->requestStatusAndValues();};
+        QTRY_VERIFY(values.contains("main.COUNT"));QCOMPARE(values["main.COUNT"].value.toInt(),0);
+        command("step");QTRY_COMPARE(values["main.COUNT"].value.toInt(),1);
+        QCOMPARE(values["main.SMALL"].value.toInt(),-1);QCOMPARE(values["main.RATE"].value.toDouble(),2.0);
+        QCOMPARE(values["main.PRECISE"].value.toDouble(),1.375);
+        sim.forceVariable("main.COUNT",41);command("step");QTRY_VERIFY(values["main.COUNT"].forced);
+        QCOMPARE(values["main.COUNT"].value.toInt(),41);
+        sim.releaseVariable("main.COUNT");sim.forceVariable("main.INPUT",true);
+        command("step");QTRY_COMPARE(values["main.COUNT"].value.toInt(),42);
+        QVERIFY(values["main.OUTPUT"].value.toBool());QVERIFY(!values["main.COUNT"].forced);
+        sim.forceVariable("main.RATE",3.75);command("step");QTRY_COMPARE(values["main.RATE"].value.toDouble(),3.75);
+        sim.releaseVariable("main.RATE");command("step");QTRY_COMPARE(values["main.RATE"].value.toDouble(),4.25);
+        sim.releaseVariable("main.INPUT");command("reset");QTRY_COMPARE(values["main.COUNT"].value.toInt(),0);
+        QCOMPARE(values["main.RATE"].value.toDouble(),1.5);
+        session->setTraceVariables({"main.COUNT"});QTRY_COMPARE(values.size(),1);
+        QVERIFY(values.contains("main.COUNT"));session->clearTraceVariables();QTRY_COMPARE(values.size(),6);
+        QVERIFY(sim.runProgram());QTRY_VERIFY(values["main.COUNT"].value.toInt()>2);
+        const int beforePolling=values["main.COUNT"].value.toInt();
+        QTimer polling;connect(&polling,&QTimer::timeout,session,&SimDebugSession::requestStatusAndValues);
+        polling.start(1);QTest::qWait(150);polling.stop();
+        QTRY_VERIFY(values["main.COUNT"].value.toInt()>beforePolling+2);
+        command("pause");QTest::qWait(100);session->requestStatusAndValues();QTest::qWait(100);
+        const auto paused=values["main.COUNT"].value.toInt();QTest::qWait(300);
+        QCOMPARE(values["main.COUNT"].value.toInt(),paused);
+        command("step");QTRY_COMPARE(values["main.COUNT"].value.toInt(),paused+1);
+        QVERIFY2(errors.isEmpty(),qPrintable(logs));
+        sim.forceVariable("main.MISSING",1);QTRY_COMPARE(errors.size(),1);
+        QVERIFY(sim.runProgram());command("pause");errors.clear();
+        project.mode=mode=="NCC" ? "XCODE" : "NCC";QVERIFY(!sim.runProgram());project.mode=mode;
+        sim.stopProgram();
+        if(mode=="XCODE") {
+            const auto image=process->arguments().first();const auto bytes=read(image);write(image,"corrupt image");
+            QVERIFY(!sim.runProgram());QVERIFY(!errors.isEmpty());write(image,bytes);
+            QVERIFY(sim.downloadProgram());
+            const auto previous=qgetenv("WASI_SDK_DIR");qputenv("WASI_SDK_DIR","/missing-smartsim-sdk");
+            const bool invalid=sim.downloadProgram();
+            if(previous.isNull()) qunsetenv("WASI_SDK_DIR");else qputenv("WASI_SDK_DIR",previous);
+            QVERIFY(!invalid);QVERIFY(process->state()==QProcess::NotRunning);
+            QVERIFY(sim.downloadProgram());
+            command("reset");QTRY_COMPARE(values["main.COUNT"].value.toInt(),0);
+        }
+        sim.stopProgram();write(output+"/"+mode+"-run.log",logs.toUtf8());
+    }
+    // Exercise the same real widget build/download path for graphical languages.
+    for(const QString mode : {QString("NCC"),QString("XCODE")})
+        for(const QString fixture : {QString("fixtures/native_ld_edge_scan.tizi"),QString("fixtures/native_fbd_fb_multi_output.tizi"),QString("first_steps/traffic.tizi")}) {
+            ProjectModel project;QVERIFY(project.loadFromFile(QString(TIZI_TEST_SOURCE_DIR)+"/tests/"+fixture));
+            project.mode=mode;project.driver="linux";project.targetType="Linux";
+            const QString name=QFileInfo(fixture).baseName()+"_"+mode;
+            QVERIFY(project.saveToFile(output+"/"+name+".tizi"));SmartSimWidget sim(&project);QString logs;
+            connect(&sim,&SmartSimWidget::simulationEvent,this,[&](const QString& message){logs+=message+"\n";});
+            auto* session=sim.findChild<SimDebugSession*>();QSignalSpy errors(session,&SimDebugSession::runtimeError);
+            QSignalSpy values(session,&SimDebugSession::valuesUpdated);QSignalSpy status(session,&SimDebugSession::statusUpdated);
+            QMap<QString,SimDebugValue> state;
+            connect(&sim,&SmartSimWidget::debugValuesChanged,this,[&](const QVector<SimDebugValue>& vars){for(const auto& v:vars) state[v.name]=v;});
+            const bool downloaded=sim.downloadProgram();write(output+"/"+name+".log",logs.toUtf8());QVERIFY2(downloaded,qPrintable(logs));
+            QTRY_VERIFY(!values.isEmpty());auto* process=sim.findChild<QProcess*>();
+            process->write("{\"cmd\":\"step\"}\n");session->requestStatusAndValues();
+            QTRY_VERIFY(!status.isEmpty() && status.last()[1].toULongLong()==1);
+            auto step=[&]{process->write("{\"cmd\":\"step\"}\n");session->requestStatusAndValues();};
+            if(fixture.contains("native_ld")) {
+                sim.forceVariable("main.B",true);step();QTRY_VERIFY(state["main.YR"].value.toBool());
+                step();QTRY_VERIFY(!state["main.YR"].value.toBool());
+                sim.forceVariable("main.B",false);step();QTRY_VERIFY(state["main.YF"].value.toBool());
+                step();QTRY_VERIFY(!state["main.YF"].value.toBool());
+            } else if(fixture.contains("native_fbd")) {
+                for(int pulse=1;pulse<=5;pulse++) {
+                    sim.forceVariable("main.CU",true);step();QTRY_COMPARE(state["main.COUNT"].value.toInt(),pulse);
+                    QCOMPARE(state["main.DONE"].value.toBool(),pulse==5);
+                    QCOMPARE(state["main.DONEMIRROR"].value.toBool(),pulse==5);
+                    sim.forceVariable("main.CU",false);step();
+                }
+                sim.forceVariable("main.R",true);step();QTRY_COMPARE(state["main.COUNT"].value.toInt(),0);
+                QVERIFY(!state["main.DONE"].value.toBool());
+            } else {
+                QTRY_VERIFY(state.contains("main.TRAFIC_LIGHT_SEQUENCE0.GREEN.X"));
+                sim.forceVariable("main.SWITCHBUTTON",true);QVERIFY(sim.runProgram());
+                QTRY_VERIFY(state["main.TRAFIC_LIGHT_SEQUENCE0.ORANGE.X"].value.toBool());
+                QTRY_VERIFY_WITH_TIMEOUT(state["main.TRAFIC_LIGHT_SEQUENCE0.RED.X"].value.toBool(),5000);
+                QVERIFY(state["main.REDLIGHT"].value.toBool());
+            }
+            QVERIFY(errors.isEmpty());sim.stopProgram();
+        }
+}
+
+void EditorPersistenceTest::sfcEditing()
+{
+    MainWindow window; window.show();
+    auto* uiPou=window.m_project->addPou("EditableSfc",PouType::Program,PouLanguage::SFC);
+    window.openPouTab(uiPou); QCoreApplication::processEvents();
+    QVERIFY(window.m_sfcInsertAction->isVisible());
+    QVERIFY(window.m_ldModeActions[Mode_AddWire]->isVisible());
+    QVERIFY(!window.m_ldModeActions[Mode_AddCoil]->isVisible());
+    window.m_ldModeActions[Mode_SfcStep]->trigger();
+    QCOMPARE(window.m_scene->currentMode(),Mode_SfcStep);
+    window.openPouTab(window.m_project->findPou("CounterST")); QCoreApplication::processEvents();
+    QVERIFY(!window.m_sfcInsertAction->isVisible());
+    ProjectModel project; QVERIFY(project.loadFromFile(QString(TIZI_TEST_SOURCE_DIR)+"/tests/first_steps/traffic.tizi"));
+    auto* pou=project.findPou("traffic_light_sequence"); QVERIFY(pou);
+    PlcOpenViewer scene; scene.loadFromXmlString(pou->graphicalXml); QVERIFY(!scene.isReadOnly());
+    auto* start=item<SfcItem>(scene,1); auto* transition=item<SfcItem>(scene,2); auto* jump=item<SfcItem>(scene,17);
+    QVERIFY(start && transition && jump); QCOMPARE(start->tag(),QString("step"));
+    const auto original=scene.toXmlString(); const auto position=start->pos();
+    // Imported positions need not be on the editor grid. Undo restores them exactly.
+    scene.undoStack()->push(new MoveItemsCmd({{start,position,position+QPointF(40,60)}},"Move SFC step"));
+    QVERIFY(scene.toXmlString()!=original);
+    scene.undoStack()->undo(); QCOMPARE(start->pos(),position); QCOMPARE(scene.toXmlString(),original);
+    // Real property dialog, including jump target rename in the same undo step.
+    QTimer::singleShot(0,[] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!dialog) qFatal("Expected SFC properties");
+        dialog->findChild<QLineEdit*>("sfcName")->setText("Idle");
+        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    });
+    start->editProperties(); QCOMPARE(start->element().attribute("name"),QString("Idle"));
+    QCOMPARE(jump->element().attribute("targetName"),QString("Idle"));
+    scene.undoStack()->undo(); QCOMPARE(scene.toXmlString(),original);
+    QTimer::singleShot(0,[] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!dialog) qFatal("Expected transition properties");
+        dialog->findChild<QPlainTextEdit*>("sfcCondition")->setPlainText("NOT SWITCH_BUTTON");
+        dialog->findChild<QSpinBox*>("sfcPriority")->setValue(3);
+        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    });
+    transition->editProperties();
+    QVERIFY(transition->element().firstChildElement("condition").text().contains("NOT SWITCH_BUTTON"));
+    QCOMPARE(transition->element().attribute("priority"),QString("3"));
+    scene.undoStack()->undo(); QCOMPARE(scene.toXmlString(),original);
+    auto* actions=item<SfcItem>(scene,8); QVERIFY(actions);
+    QTimer::singleShot(0,[] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!dialog) qFatal("Expected action properties");
+        auto* table=dialog->findChild<QTableWidget*>("sfcActions");
+        if(!table || table->rowCount()!=6) qFatal("Expected all imported actions");
+        table->item(0,3)->setText("ORANGE_LIGHT := 0;");
+        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    });
+    actions->editProperties(); QCOMPARE(actions->element().elementsByTagName("action").count(),6);
+    QVERIFY(actions->xml().contains("ORANGE_LIGHT := 0;"));
+    scene.undoStack()->undo(); QCOMPARE(scene.toXmlString(),original);
+    scene.undoStack()->push(new DeleteItemsCmd(&scene,{transition},"Delete SFC transition"));
+    QVERIFY(element(body(scene),2).isNull());
+    for(const auto& id : {3}) QVERIFY(!element(body(scene),id).firstChildElement("connectionPointIn").hasChildNodes() ||
+        element(body(scene),id).firstChildElement("connectionPointIn").elementsByTagName("connection").isEmpty());
+    scene.undoStack()->undo(); QCOMPARE(scene.toXmlString(),original);
+    // SFC gets its own tool menu, while LD insertion modes are rejected.
+    scene.setMode(Mode_AddCoil); QCOMPARE(scene.currentMode(),Mode_Select);
+    scene.setMode(Mode_SfcStep); mouse(scene,QEvent::GraphicsSceneMousePress,{100,100});
+    QCOMPARE(body(scene).elementsByTagName("step").count(),7);
+    scene.undoStack()->undo(); QCOMPARE(scene.toXmlString(),original);
+    // Existing named actions/transitions stay at POU level when saved.
+    QTemporaryDir dir; pou->graphicalXml=scene.toXmlString();
+    QVERIFY(project.saveToFile(dir.filePath("traffic.tizi")));
+    const auto st=StGenerator::fromFile(dir.filePath("traffic.tizi"));
+    QVERIFY2(!st.isEmpty(),qPrintable(StGenerator::lastError()));
+    QVERIFY(st.contains("BLINK_ORANGE_LIGHT"));
+    LadderView view; view.setScene(&scene); view.resize(1100,800); view.show();
+    view.fitInView(scene.itemsBoundingRect().adjusted(-30,-30,30,30),Qt::KeepAspectRatio);
+    QCoreApplication::processEvents(); view.grab().save("/tmp/openplc-sfc-editor.png");
+}
+
+void EditorPersistenceTest::sfcValidation()
+{
+    const QString valid=R"(<SFC>
+<step localId="1" name="Start" initialStep="true"><connectionPointOut/></step>
+<transition localId="2"><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><condition><inline><ST><p>TRUE</p></ST></inline></condition></transition>
+<step localId="3" name="Finish"><connectionPointIn><connection refLocalId="2"/></connectionPointIn></step></SFC>)";
+    QTemporaryDir dir; ProjectModel project;
+    auto* pou=project.addPou("main",PouType::Program,PouLanguage::SFC);
+    auto compile=[&](const QString& xml) {
+        pou->graphicalXml="SFC\n"+xml;
+        if(!project.saveToFile(dir.filePath("test.tizi"))) qFatal("Cannot save SFC fixture");
+        return StGenerator::fromFile(dir.filePath("test.tizi"));
+    };
+    QVERIFY2(!compile(valid).isEmpty(),qPrintable(StGenerator::lastError()));
+    const QList<QPair<QString,QString>> invalid{
+        {QString(valid).replace("initialStep=\"true\"","initialStep=\"false\""),"initial step"},
+        {QString(valid).replace("name=\"Finish\"","name=\"start\""),"duplicate name"},
+        {QString(valid).replace("refLocalId=\"2\"","refLocalId=\"99\""),"not found"},
+        {QString(valid).replace("refLocalId=\"2\"","refLocalId=\"1\""),"invalid flow"},
+        {QString(valid).replace("<transition localId=\"2\">","<transition localId=\"2\" priority=\"-1\">"),"priority"},
+        {QString(valid).replace("<connection refLocalId=\"2\"/>",""),"missing outgoing"},
+        {QString(valid).replace("<connection refLocalId=\"1\"/>",""),"missing incoming"},
+        {QString(valid).replace("<p>TRUE</p>","<p/>"),"unsupported condition"},
+        {QString(valid).replace("</SFC>","<jumpStep localId=\"4\" targetName=\"Missing\"/></SFC>"),"target step"},
+        {QString(valid).replace("</SFC>","<actionBlock localId=\"4\"><connectionPointIn><connection refLocalId=\"1\"/></connectionPointIn><action><inline><LD/></inline></action></actionBlock></SFC>"),"unsupported action body"}
+    };
+    for(const auto& test : invalid) {
+        QVERIFY2(compile(test.first).isEmpty(),qPrintable(test.first));
+        QVERIFY2(StGenerator::lastError().contains(test.second),qPrintable(StGenerator::lastError()));
+    }
+    // Rejected wiring must neither create a connection nor modify undo history.
+    PlcOpenViewer scene; scene.loadFromXmlString("SFC\n"+valid);
+    auto* start=item<SfcItem>(scene,1); auto* end=item<SfcItem>(scene,3);
+    start->setPos(100,0); item<SfcItem>(scene,2)->setPos(120,150); end->setPos(100,300);
+    const auto original=scene.toXmlString(); const int count=scene.undoStack()->count();
+    scene.setMode(Mode_AddWire);
+    mouse(scene,QEvent::GraphicsSceneMousePress,start->port("out:0",true));
+    mouse(scene,QEvent::GraphicsSceneMousePress,end->port("in:0",false));
+    QCOMPARE(scene.toXmlString(),original); QCOMPARE(scene.undoStack()->count(),count);
+    scene.setMode(Mode_Select);
+}
+
+void EditorPersistenceTest::sfcExecution_data()
+{
+    QTest::addColumn<QString>("kind"); QTest::addColumn<bool>("native");
+    for(const auto& kind : {QString("sequence"),QString("selection"),QString("parallel")})
+        for(bool native : {true,false}) QTest::newRow(qPrintable(kind+(native ? " native" : " PLCopen")))<<kind<<native;
+}
+
+void EditorPersistenceTest::sfcExecution()
+{
+    QFETCH(QString,kind); QFETCH(bool,native);
+    PlcOpenViewer scene; scene.initEmpty("SFC");
+    QMap<QString,SfcItem*> steps;
+    auto add=[&](EditorMode mode,QPointF pos,const QString& text=QString()) -> SfcItem* {
+        scene.setMode(mode); mouse(scene,QEvent::GraphicsSceneMousePress,pos);
+        SfcItem* result=nullptr;
+        for(auto* gi : scene.items()) if(auto* sfc=dynamic_cast<SfcItem*>(gi); sfc && (!result || sfc->data(0).toInt()>result->data(0).toInt())) result=sfc;
+        if(!result) qFatal("SFC insertion failed");
+        QDomDocument doc; doc.setContent(result->xml()); auto e=doc.documentElement();
+        if(mode==Mode_SfcStep) { e.setAttribute("name",text); steps[text]=result; }
+        else if(mode==Mode_SfcTransition) {
+            auto p=e.firstChildElement("condition").firstChildElement("inline").firstChildElement("ST").firstChildElement();
+            while(!p.firstChild().isNull()) p.removeChild(p.firstChild()); p.appendChild(doc.createCDATASection(text));
+        } else if(mode==Mode_SfcJump) e.setAttribute("targetName",text);
+        else if(mode==Mode_SfcAction) {
+            auto p=e.firstChildElement("action").firstChildElement("inline").firstChildElement("ST").firstChildElement();
+            while(!p.firstChild().isNull()) p.removeChild(p.firstChild()); p.appendChild(doc.createCDATASection(text));
+        }
+        const auto error=scene.changeSfcProperties(result,doc.toString()); if(!error.isEmpty()) qFatal("Property update: %s",qPrintable(error));
+        return result;
+    };
+    auto wire=[&](SfcItem* a,SfcItem* b,QString out="out:0",QString in="in:0") {
+        const int before=body(scene).elementsByTagName("connection").count();
+        scene.setMode(Mode_AddWire);
+        mouse(scene,QEvent::GraphicsSceneMousePress,a->port(out,true));
+        mouse(scene,QEvent::GraphicsSceneMousePress,b->port(in,false));
+        if(body(scene).elementsByTagName("connection").count()!=before+1) qFatal("SFC connection failed: %s -> %s",qPrintable(a->tag()),qPrintable(b->tag()));
+    };
+    auto* start=add(Mode_SfcStep,{400,80},"Start");
+    QString checks;
+    if(kind=="sequence") {
+        auto* go=add(Mode_SfcTransition,{440,200},"Go");
+        auto* active=add(Mode_SfcStep,{400,300},"Active");
+        auto* back=add(Mode_SfcTransition,{440,440},"Done");
+        auto* jump=add(Mode_SfcJump,{400,550},"Start");
+        auto* action=add(Mode_SfcAction,{650,300},"Count := Count + 1;");
+        wire(start,go); wire(go,active); wire(active,back); wire(back,jump); wire(active,action,"action");
+        checks="CHECK(S(START)); V(GO)=1; config_run__(1); CHECK(S(ACTIVE) && !S(START)); config_run__(2); CHECK(V(COUNT)>0); V(GO)=0; V(DONE)=1; config_run__(3); CHECK(S(START) && !S(ACTIVE));";
+    } else if(kind=="selection") {
+        auto* split=add(Mode_SfcSelectionDivergence,{400,190}); wire(start,split);
+        auto* leftGo=add(Mode_SfcTransition,{250,280},"Go");
+        auto* rightGo=add(Mode_SfcTransition,{650,280},"Go");
+        QDomDocument d; d.setContent(leftGo->xml()); d.documentElement().setAttribute("priority",2); QVERIFY(scene.changeSfcProperties(leftGo,d.toString()).isEmpty());
+        d.setContent(rightGo->xml()); d.documentElement().setAttribute("priority",1); QVERIFY(scene.changeSfcProperties(rightGo,d.toString()).isEmpty());
+        auto* left=add(Mode_SfcStep,{200,380},"Left"); auto* right=add(Mode_SfcStep,{600,380},"Right");
+        auto* leftEnd=add(Mode_SfcTransition,{240,500},"Done"); auto* rightEnd=add(Mode_SfcTransition,{640,500},"Done");
+        auto* merge=add(Mode_SfcSelectionConvergence,{400,600}); auto* end=add(Mode_SfcStep,{400,700},"Finished");
+        wire(split,leftGo,"out:0"); wire(split,rightGo,"out:1"); wire(leftGo,left); wire(rightGo,right);
+        wire(left,leftEnd); wire(right,rightEnd); wire(leftEnd,merge,"out:0","in:0"); wire(rightEnd,merge,"out:0","in:1"); wire(merge,end);
+        checks="CHECK(S(START)); V(GO)=1; config_run__(1); CHECK(!S(LEFT) && S(RIGHT) && !S(START)); config_run__(2); CHECK(!S(LEFT) && S(RIGHT)); V(DONE)=1; config_run__(3); CHECK(S(FINISHED) && !S(RIGHT));";
+    } else {
+        auto* go=add(Mode_SfcTransition,{440,180},"Go"); auto* split=add(Mode_SfcSimultaneousDivergence,{400,260});
+        auto* left=add(Mode_SfcStep,{180,340},"Left"); auto* right=add(Mode_SfcStep,{620,340},"Right");
+        auto* leftEnd=add(Mode_SfcTransition,{220,440},"Done"); auto* rightEnd=add(Mode_SfcTransition,{660,440},"Release");
+        auto* leftDone=add(Mode_SfcStep,{180,520},"LeftDone"); auto* rightDone=add(Mode_SfcStep,{620,520},"RightDone");
+        auto* merge=add(Mode_SfcSimultaneousConvergence,{400,640}); auto* joined=add(Mode_SfcTransition,{440,730},"TRUE");
+        auto* finished=add(Mode_SfcStep,{400,810},"Finished");
+        wire(start,go); wire(go,split); wire(split,left,"out:0"); wire(split,right,"out:1");
+        wire(left,leftEnd); wire(right,rightEnd); wire(leftEnd,leftDone); wire(rightEnd,rightDone);
+        wire(leftDone,merge,"out:0","in:0"); wire(rightDone,merge,"out:0","in:1"); wire(merge,joined); wire(joined,finished);
+        checks="CHECK(S(START)); V(GO)=1; config_run__(1); CHECK(S(LEFT) && S(RIGHT)); V(DONE)=1; config_run__(2); CHECK(S(LEFTDONE) && S(RIGHT) && !S(FINISHED)); V(RELEASE)=1; config_run__(3); CHECK(S(LEFTDONE) && S(RIGHTDONE) && !S(FINISHED)); config_run__(4); CHECK(S(FINISHED) && !S(LEFTDONE) && !S(RIGHTDONE));";
+    }
+    scene.setMode(Mode_Select);
+    // Editing geometry does not change control flow or compilation.
+    auto* wireItem=item<WireItem>(scene); QVERIFY(wireItem); wireItem->setSelected(true);
+    const auto route=WireGeometry::points(wireItem->path()); QVERIFY(route.size()>=2);
+    const auto middle=(route[0]+route[1])/2;
+    mouse(scene,QEvent::GraphicsSceneMousePress,middle); mouse(scene,QEvent::GraphicsSceneMouseRelease,middle+QPointF(40,0));
+    const auto graph=scene.toXmlString();
+    PlcOpenViewer reopened; reopened.loadFromXmlString(graph); QCOMPARE(reopened.toXmlString(),graph);
+    QTemporaryDir dir; const auto path=dir.filePath("sfc.tizi"); ProjectModel project;
+    if(!native) {
+        write(path,R"(<project><types><pous><pou name="main" pouType="program"><interface/><body><SFC/></body></pou></pous></types></project>)");
+        QVERIFY(project.loadFromFile(path));
+    } else project.addPou("main",PouType::Program,PouLanguage::SFC);
+    auto* main=project.findPou("main"); main->graphicalXml=graph;
+    main->variables={{"Go","Local","BOOL","FALSE",""},{"Done","Local","BOOL","FALSE",""},{"Release","Local","BOOL","FALSE",""},{"Count","Local","INT","0",""}};
+    QVERIFY(project.saveToFile(path));
+    const auto st=StGenerator::fromFile(path); QVERIFY2(!st.isEmpty(),qPrintable(StGenerator::lastError()));
+    ProjectModel reloaded; QVERIFY(reloaded.loadFromFile(path)); QVERIFY(reloaded.saveToFile(path)); QCOMPARE(StGenerator::fromFile(path),st);
+    auto run=[](const QString& program,const QStringList& args) {
+        QProcess p; p.start(program,args);
+        if(!p.waitForStarted() || !p.waitForFinished(30000)) return QByteArray("process timeout");
+        if(p.exitStatus()!=QProcess::NormalExit || p.exitCode()) return QByteArray::number(p.exitCode())+p.readAllStandardError()+p.readAllStandardOutput();
+        return QByteArray();
+    };
+    write(dir.filePath("program.st"),st.toUtf8()); const QString matiec=MATIEC_DIR;
+    const auto error=run(matiec+"/iec2c",{"-p","-i","-I",matiec+"/lib","-T",dir.path(),dir.filePath("program.st")});
+    QVERIFY2(error.isEmpty(),qPrintable(QString::fromUtf8(error)+"\n"+st));
+    QString indexes; QMap<int,QString> ordered;
+    for(auto it=steps.cbegin();it!=steps.cend();++it) ordered[it.value()->data(0).toInt()]=it.key().toUpper();
+    int index=0; for(const auto& name : ordered) indexes+=QString("#define INDEX_%1 %2\n").arg(name).arg(index++);
+    const QString harness=QString(R"(#include "iec_std_lib.h"
+#include "POUS.h"
+TIME __CURRENT_TIME; BOOL __DEBUG=0;
+extern MAIN RESOURCE1__MAIN_INSTANCE;
+extern void config_init__(void); extern void config_run__(unsigned long);
+#define V(n) RESOURCE1__MAIN_INSTANCE.n.value
+#define S(n) RESOURCE1__MAIN_INSTANCE.__step_list[INDEX_##n].X.value
+#define CHECK(c) do {if(!(c)) return __LINE__;} while(0)
+%1
+int main(void) { config_init__(); config_run__(0); %2 return 0; }
+)").arg(indexes,checks);
+    write(dir.filePath("test.c"),harness.toUtf8()); const auto binary=dir.filePath("test");
+    QCOMPARE(run("cc",{"-w","-I",matiec+"/lib/C","-I",dir.path(),dir.filePath("test.c"),dir.filePath("config.c"),dir.filePath("resource1.c"),"-lm","-o",binary}),QByteArray());
+    QCOMPARE(run(binary,{}),QByteArray());
 }
 
 void EditorPersistenceTest::unsavedChoices()
@@ -480,6 +1163,52 @@ void EditorPersistenceTest::uiDirtyAndSaveFailure()
     QVERIFY(window.m_projectManager->openProject(path));
     QTest::qWait(70);
     QVERIFY(window.m_project->findPou("fresh"));
+}
+
+void EditorPersistenceTest::uiClosableTabs()
+{
+    for(const auto& theme : {QString("light"),QString("dark")}) {
+        MainWindow window;window.applyTheme(":/"+theme+"_theme.qss");window.show();
+        QVERIFY(!window.m_sceneMap.isEmpty());
+        auto* graphical=window.m_sceneMap.firstKey();auto* scene=window.m_sceneMap.value(graphical);
+        scene->addFunctionBlock("TON",{200,200});const auto graph=scene->toXmlString();
+        auto* text=window.m_project->findPou("CounterST");QVERIFY(text);
+        window.openPouTab(text);
+        auto* editor=window.m_mdiArea->activeSubWindow()->findChild<QPlainTextEdit*>("stEditor");QVERIFY(editor);
+        editor->setPlainText("Out := 42;");QVERIFY(window.m_project->isDirty());
+        auto* tabs=window.m_mdiArea->findChild<QTabBar*>();QVERIFY(tabs);
+        QCoreApplication::processEvents();
+        auto closeTab=[&](PouModel* pou) {
+            int index=-1;
+            for(int i=0;i<tabs->count();++i) if(tabs->tabText(i).endsWith(pou->name)) index=i;
+            if(index<0) qFatal("Missing POU tab");
+            tabs->moveTab(index,0); // Closing must still target the right document after reordering.
+            auto* button=tabs->tabButton(0,QTabBar::RightSide);
+            if(!button) button=tabs->tabButton(0,QTabBar::LeftSide);
+            if(!button || !button->isVisible()) qFatal("Missing visible tab close button");
+            QTest::mouseClick(button,Qt::LeftButton);
+            QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+            QCoreApplication::processEvents();
+        };
+        tabs->grab().save("/tmp/openplc-tabs-"+theme+".png");
+        const int count=tabs->count();
+        window.openPouTab(graphical); // Close the inactive text tab.
+        closeTab(text);QCOMPARE(tabs->count(),count-1);
+        QVERIFY(!window.m_subWinPouMap.values().contains(text));
+        QCOMPARE(text->code,QString("Out := 42;"));QVERIFY(window.m_project->isDirty());
+        window.openPouTab(text);
+        QCOMPARE(window.m_mdiArea->activeSubWindow()->findChild<QPlainTextEdit*>("stEditor")->toPlainText(),text->code);
+        closeTab(graphical);
+        QCOMPARE(window.m_sceneMap.value(graphical),scene);QCOMPARE(scene->toXmlString(),graph);
+        window.openPouTab(graphical);QCOMPARE(window.m_scene,scene);QVERIFY(scene->undoStack()->canUndo());
+        // Saving a project still includes changes from closed editor tabs.
+        closeTab(text);closeTab(graphical);
+        QTemporaryDir dir;window.m_project->filePath=dir.filePath("closed.tizi");
+        QVERIFY(window.m_projectManager->saveProject());
+        ProjectModel reloaded;QVERIFY(reloaded.loadFromFile(window.m_project->filePath));
+        QCOMPARE(reloaded.findPou(text->name)->code,QString("Out := 42;"));
+        QCOMPARE(reloaded.findPou(graphical->name)->graphicalXml,graph);
+    }
 }
 
 void EditorPersistenceTest::uiTypeDeclarations()

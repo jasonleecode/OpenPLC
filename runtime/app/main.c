@@ -97,8 +97,7 @@ void Runtime_HandleUARTByte(uint8_t byte);
  * XCODE 模式：xcode_runner.c 中实现
  * -----------------------------------------------------------------------*/
 #if defined(XCODE_MODE)
-bool xcode_runner_init(const SystemAPI_t *api);
-void xcode_runner_loop(uint32_t tick_ms);
+#include "xcode_runner.h"
 #endif
 
 /* -----------------------------------------------------------------------
@@ -229,7 +228,7 @@ int main(void)
 
 #if defined(XCODE_MODE)
                 /* XCODE 模式：通过 WAMR 执行 plc_run(ms) */
-                xcode_runner_loop(s_tick_ms);
+                if (!xcode_runner_loop(s_tick_ms)) plc_running = false;
 #else
                 /* NCC 模式：调用原生用户逻辑 */
                 if (user->magic == USER_LOGIC_MAGIC) {

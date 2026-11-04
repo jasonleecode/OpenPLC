@@ -49,19 +49,20 @@ editor/tests/verify_build_pipeline.sh
 
 ## WASI / WAMR
 
-`editor/tools/wasm/wasi-sdk` is the default in-tree WASI-SDK location. The
-checked-in contents are macOS-oriented symlinks, so Linux developers should
-install a native WASI-SDK and pass it explicitly:
+Install the SHA-256 verified WASI-SDK 30 native package (Linux/macOS, x86_64/arm64):
 
 ```bash
-WASI_SDK_DIR=/path/to/wasi-sdk editor/tests/verify_xcode_pipeline.sh
+python3 editor/tools/install_wasi_sdk.py
+# Offline archive, still checksum verified:
+python3 editor/tools/install_wasi_sdk.py --archive /path/to/wasi-sdk-30.0-x86_64-linux.tar.gz
+REQUIRE_XCODE_TOOLS=1 bash editor/tests/verify_xcode_pipeline.sh
 ```
 
-If a different native WAMR runtime should be used for the runtime execution check:
+Use Python 3.12+ (or a Python release supporting tarfile's `data` extraction filter). The SDK is installed under `editor/tools/wasm/wasi-sdk` and ignored by Git. Existing installations are not overwritten; set `WASI_SDK_DIR` to select a different SDK. `WAMR_LINUX_DIR` can select a compatible WAMR library and headers.
 
-```bash
-WAMR_IWASM=/path/to/iwasm WASI_SDK_DIR=/path/to/wasi-sdk editor/tests/verify_xcode_pipeline.sh
-```
+SmartSim selects the backend from the project mode: NCC compiles a native simulator; XCODE compiles a debug WASM module and loads it through the production WAMR engine. Set `WAMR_DIR` to a native installation containing `include/wasm_export.h` and `lib/libiwasm.a` (`WAMR_LINUX_DIR` is also accepted). The checked-in default is Linux x86_64; macOS needs a matching native library and has not been verified. Missing dependencies fail explicitly, without a native fallback.
+
+The regression builds through the real editor entry point and tests the production engine in one instance, including I/O and failure recovery. It also exercises actual SmartSim downloads and debugging in both modes for ST, LD, FBD and SFC, including force/release, single-step, reset, trace and initialization/runtime failures. Missing dependencies exit 77 (CTest SKIP), or 1 with `REQUIRE_XCODE_TOOLS=1`; they never print PASS. Results and logs are retained in a unique `/tmp/tizi-xcode-*` directory. `TIZI_TEST_BIN` selects an already built `TiZiPersistenceTests`; otherwise CMake builds it with Qt discovery (`QT_ROOT` can override).
 
 `editor/tools/wasm/wamrc/` contains macOS arm64 `wamrc` binaries. Keep this
 directory for macOS usage; Linux should use native WAMR tools instead.

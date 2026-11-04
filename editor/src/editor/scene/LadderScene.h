@@ -25,6 +25,14 @@ enum EditorMode {
     Mode_AddFuncBlock,   // 功能块（TON/CTU 等矩形块）
 
     Mode_AddWire,
+    Mode_SfcStep,
+    Mode_SfcTransition,
+    Mode_SfcAction,
+    Mode_SfcJump,
+    Mode_SfcSelectionDivergence,
+    Mode_SfcSelectionConvergence,
+    Mode_SfcSimultaneousDivergence,
+    Mode_SfcSimultaneousConvergence,
 };
 
 class BaseItem;
@@ -63,7 +71,7 @@ public:
     static const int RailTopY    = -40;
     static const int RailBottomY = 2000;
 
-    void       setMode(EditorMode mode);
+    virtual void setMode(EditorMode mode);
     EditorMode currentMode() const { return m_mode; }
 
     QUndoStack* undoStack() const { return m_undoStack; }

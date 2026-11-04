@@ -36,6 +36,8 @@ public:
     static constexpr uint8_t CMD_WRITE_PAGE  = 0x03;
     static constexpr uint8_t CMD_VERIFY      = 0x04;
     static constexpr uint8_t CMD_RESET       = 0x05;
+    static constexpr uint8_t CMD_VERIFY32    = 0x06;
+    static constexpr uint8_t CMD_CAPABILITIES = 0x13;
     static constexpr uint8_t CMD_GET_STATUS  = 0x10;
     static constexpr uint8_t CMD_SET_RUN     = 0x11;
     static constexpr uint8_t CMD_READ_IO     = 0x12;
@@ -79,7 +81,7 @@ private:
 
     // ── 下载流程步骤 ──────────────────────────────────────────
     enum class DlStep {
-        Idle, Ping, Erase, Write, Verify, Reset
+        Idle, Ping, Capabilities, Erase, Write, Verify, Reset
     };
 
     IPlcTransport* m_transport;
@@ -98,6 +100,11 @@ private:
     int        m_dlPage   = 0;
     int        m_dlTotal  = 0;
     bool       m_aborting = false;
+    uint32_t m_flashBase = USER_FLASH_BASE;
+    uint32_t m_flashSize = USER_FLASH_SIZE;
+    uint32_t m_pageSize = FLASH_PAGE_SIZE;
+    uint8_t m_capFlags = 1; // legacy firmware: NCC only, 16 KiB
+    void beginErase();
 
     static constexpr uint8_t SOF = 0xAA;
     static constexpr uint8_t ACK = 0x06;

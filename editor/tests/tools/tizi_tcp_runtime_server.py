@@ -23,6 +23,8 @@ CMD_ERASE = 0x02
 CMD_WRITE_PAGE = 0x03
 CMD_VERIFY = 0x04
 CMD_RESET = 0x05
+CMD_VERIFY32 = 0x06
+CMD_CAPABILITIES = 0x13
 CMD_GET_STATUS = 0x10
 CMD_SET_RUN = 0x11
 CMD_READ_IO = 0x12
@@ -65,6 +67,9 @@ def handle_command(state: RuntimeState, cmd: int, payload: bytes) -> bytes:
     if cmd == CMD_PING:
         return frame(CMD_PING, b"TiZiv1.0")
 
+    if cmd == CMD_CAPABILITIES:
+        return frame(cmd, b'TZCP' + struct.pack('<BBHII', 1, 7, FLASH_PAGE_SIZE, USER_FLASH_BASE, len(state.flash)))
+
     if cmd == CMD_ERASE:
         state.flash[:] = b"\xFF" * len(state.flash)
         return ACK
@@ -79,10 +84,10 @@ def handle_command(state: RuntimeState, cmd: int, payload: bytes) -> bytes:
         state.flash[offset:offset + FLASH_PAGE_SIZE] = payload[4:]
         return ACK
 
-    if cmd == CMD_VERIFY:
-        if len(payload) != 7:
+    if cmd in (CMD_VERIFY, CMD_VERIFY32):
+        if len(payload) != (9 if cmd == CMD_VERIFY32 else 7):
             return NAK
-        addr, size, expected = struct.unpack("<IHB", payload)
+        addr, size, expected = struct.unpack("<IIB" if cmd == CMD_VERIFY32 else "<IHB", payload)
         offset = state.addr_to_offset(addr, size)
         if offset is None:
             return NAK
@@ -118,13 +123,13 @@ def recv_exact(conn: socket.socket, size: int) -> bytes | None:
     return b"".join(chunks)
 
 
-def serve(host: str, port: int) -> None:
-    state = RuntimeState()
+def serve(host: str, port: int, flash_size: int = USER_FLASH_SIZE) -> None:
+    state = RuntimeState(flash=bytearray([0xFF] * flash_size))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind((host, port))
         srv.listen(1)
-        print(f"TiZi TCP runtime server listening on {host}:{port}", flush=True)
+        print(f"TiZi TCP runtime server listening on {host}:{srv.getsockname()[1]}", flush=True)
         while True:
             conn, _ = srv.accept()
             with conn:
@@ -154,8 +159,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=6699)
+    parser.add_argument('--flash-size', type=int, default=USER_FLASH_SIZE)
     args = parser.parse_args()
-    serve(args.host, args.port)
+    if not 256 <= args.flash_size <= 64*1024*1024 or args.flash_size % 256:
+        parser.error('flash-size must be page aligned and between 256 and 64 MiB')
+    serve(args.host, args.port, args.flash_size)
     return 0
 
 

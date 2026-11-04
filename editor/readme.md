@@ -6,10 +6,11 @@
 
 ## 功能特性
 
-- **多语言编辑器**：梯形图（LD）图形编辑、ST/IL 文本编辑（含语法高亮）、FBD/SFC 图形查看
+- **多语言编辑器**：梯形图（LD）图形编辑、ST/IL 文本编辑（含语法高亮）、FBD/SFC 图形编辑（支持边界见 docs）
 - **PLCopen XML 兼容**：可直接打开 Beremiz 导出的 `.xml` 项目文件
 - **完整编译流水线**：PLCopen → ST → matiec iec2c → C 代码 → NCC/XCODE 目标产物
 - **双模式编译**：NCC（原生机器码）/ XCODE（WebAssembly 字节码）
+- **SmartSim 双后端仿真**：NCC 原生执行，XCODE 通过 WAMR 执行字节码；支持基础类型监视、强制值、暂停/单步与 SFC step 值。XCODE 依赖本机 WASI-SDK 和 WAMR，见 [工具说明](tools/README.md)
 - **Driver 架构**：通过 `driver.json` 描述目标硬件，一个文件配置编译器、链接脚本、模板
 - **下载支持**：通过串口 / TCP 将编译产物下载到 PLC 设备的 B 区
 - **Undo/Redo**：图形编辑器支持完整的撤销/重做历史
@@ -125,8 +126,11 @@ include/             平台专用头文件 (嵌入式平台)
 
 XCODE 模式需要 WASI-SDK（WebAssembly System Interface 交叉编译工具链）：
 
-1. 从 [WASI-SDK Releases](https://github.com/WebAssembly/wasi-sdk/releases) 下载对应平台的包
-2. 解压后放到 `editor/tools/wasm/wasi-sdk/`
+从仓库根目录执行 `python3 editor/tools/install_wasi_sdk.py`，安装器会下载与本机匹配的 WASI-SDK 30 并校验 SHA-256；已有归档可传 `--archive`。也可设置 `WASI_SDK_DIR` 指向自己的 SDK。SDK 文件被 Git 忽略，仓库不再保存开发者机器的绝对路径链接。
+
+XCODE 编译生成 `.wasm` 和封装后的 `.xcode.bin`；下载在擦除前查询设备支持的模式、地址、容量和页大小。LPC824 仅支持 NCC。Linux/macOS driver 的默认镜像上限为 1 MiB，实际下载还受设备报告值限制。
+
+当前 XCODE I/O 绑定支持 BOOL `%IX0.n`、`%QX0.n`，由 `tizi.get_di/set_do` 对接宿主 `SystemAPI_t`；不支持的类型/地址在编译时明确报错。
 
 目录结构应为：
 ```
