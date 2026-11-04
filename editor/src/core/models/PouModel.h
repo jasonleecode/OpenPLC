@@ -28,6 +28,7 @@ public:
     PouType        pouType;
     PouLanguage    language;
     QString        description;
+    QString        returnType = "BOOL"; // FUNCTION only; legacy native projects default to BOOL.
     QList<VariableDecl> variables;
     QString        code;          // ST/IL 的文本内容
     QString        graphicalXml; // LD/FBD/SFC 的 PLCopen XML 图形体（原始 XML 字符串）

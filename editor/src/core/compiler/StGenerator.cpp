@@ -1,4 +1,5 @@
 #include "StGenerator.h"
+#include "../models/IecType.h"
 #include <QDomDocument>
 #include <QFile>
 #include <QMap>
@@ -52,46 +53,80 @@ static QString cdata(const QDomElement& langEl)
 // 从 <type> 元素提取 IEC 类型字符串
 static QString itype(const QDomElement& typeEl)
 {
-    if (typeEl.isNull()) return "ANY";
-    QDomElement child = typeEl.firstChildElement();
-    if (child.isNull()) return "ANY";
-    if (elemName(child) == "derived") {
-        const QString name = child.attribute("name");
-        if (name == "HMI_BOOL") return "BOOL";
-        return name;
-    }
-    if (elemName(child) == "array") {
-        QString base = itype(fc(child, "baseType"));
-        return QString("ARRAY OF %1").arg(base);
-    }
-    return elemName(child); // BOOL INT REAL DINT WORD TIME …
+    const auto type = IecType::fromXml(typeEl);
+    return type == "HMI_BOOL" ? "BOOL" : type;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
 // 生成变量声明块
 // ───────────────────────────────────────────────────────────────────────────
+static QString declarationQualifier(const QString& raw, const QString& keyword)
+{
+    const auto value = raw.trimmed().toUpper();
+    if (value.isEmpty()) return {};
+    if (value != "CONSTANT" && value != "RETAIN" && value != "NON_RETAIN")
+        throw QString("Unsupported or conflicting variable qualifiers: %1").arg(raw);
+    if (keyword == "VAR_GLOBAL" && value == "NON_RETAIN")
+        throw QString("VAR_GLOBAL NON_RETAIN is not supported by the bundled matiec compiler");
+    if (keyword == "VAR_TEMP" || (keyword == "VAR_EXTERNAL" && value != "CONSTANT") ||
+        (value == "CONSTANT" && keyword != "VAR" && keyword != "VAR_GLOBAL" && keyword != "VAR_EXTERNAL"))
+        throw QString("%1 does not support %2").arg(keyword, value);
+    return " " + value;
+}
+
+static QString locatedName(const QString& name, const QString& address, const QString& keyword)
+{
+    if (address.trimmed().isEmpty()) return name;
+    static const QRegularExpression location("^%[IQM](?:[XBWDL])?[0-9]+(?:\\.[0-9]+)*$",
+                                             QRegularExpression::CaseInsensitiveOption);
+    if (!location.match(address.trimmed()).hasMatch())
+        throw QString("Unsupported or invalid AT address for %1: %2 (concrete location required)").arg(name, address);
+    if (keyword != "VAR" && keyword != "VAR_GLOBAL")
+        throw QString("AT address is not supported in %1 (%2)").arg(keyword, name);
+    return name + " AT " + address.trimmed().toUpper();
+}
+
 static void emitVarBlock(const QDomElement& varsEl,
                           const QString& keyword,
-                          bool isConst,
                           QStringList& out,
                           const QString& indent = "")
 {
     if (varsEl.isNull()) return;
     auto vars = ch(varsEl, "variable");
     if (vars.isEmpty()) return;
-
-    out << indent + (isConst ? keyword + " CONSTANT" : keyword);
+    for (const auto& attr : {"constant", "retain", "nonretain", "persistent"}) {
+        if (varsEl.hasAttribute(attr) && !QStringList{"true", "false", "1", "0"}.contains(varsEl.attribute(attr)))
+            throw QString("Invalid %1 qualifier: %2").arg(attr, varsEl.attribute(attr));
+    }
+    const auto qualifier = declarationQualifier(IecType::qualifier(varsEl), keyword);
+    const bool isFunction = varsEl.parentNode().parentNode().toElement().attribute("pouType") == "function";
+    if (isFunction && qualifier.contains("RETAIN"))
+        throw QString("FUNCTION declarations cannot retain state or use AT locations");
+    bool opened = false, located = false;
     for (const QDomElement& v : vars) {
-        QString name = v.attribute("name");
-        QString type = itype(fc(v, "type"));
-        // 初始值
-        QString init;
-        QDomElement iv = fc(v, "initialValue");
-        if (!iv.isNull()) {
-            QDomElement sv = fc(iv, "simpleValue");
-            if (!sv.isNull()) init = " := " + sv.attribute("value");
+        try {
+            const bool nextLocated = !v.attribute("address").trimmed().isEmpty();
+            if (!opened || located != nextLocated) {
+                if (opened) out << indent + "END_VAR";
+                out << indent + keyword + qualifier;
+                opened = true; located = nextLocated;
+            }
+            if (isFunction && !v.attribute("address").isEmpty())
+                throw QString("FUNCTION declarations cannot use AT locations");
+            const QString name = locatedName(v.attribute("name"), v.attribute("address"), keyword);
+            const QString type = itype(fc(v, "type"));
+            QString init;
+            const auto iv = fc(v, "initialValue");
+            if (!iv.isNull()) {
+                const auto sv = iv.firstChildElement();
+                if (elemName(sv) != "simpleValue" || !sv.nextSiblingElement().isNull())
+                    throw QString("Unsupported compound initial value; only simpleValue is supported");
+                init = " := " + sv.attribute("value");
+            }
+            out << indent + QString("  %1 : %2%3;").arg(name, type, init);
+        } catch (const QString& error) {
+            throw QString("Variable %1: %2").arg(v.attribute("name"), error);
         }
-        out << indent + QString("  %1 : %2%3;").arg(name, type, init);
     }
     out << indent + "END_VAR";
 }
@@ -1191,7 +1226,8 @@ static QStringList convertPou(const QDomElement& pouEl)
     QString keyword, endKeyword;
     if (pouType == "function") {
         QDomElement ret = fc(iface, "returnType");
-        QString retType = ret.isNull() ? "VOID" : itype(ret);
+        QString retType = itype(ret);
+        if (retType.startsWith("ARRAY")) throw QString("Inline ARRAY function return types are unsupported");
         keyword    = QString("FUNCTION %1 : %2").arg(name, retType);
         endKeyword = "END_FUNCTION";
     } else if (pouType == "functionBlock") {
@@ -1205,14 +1241,14 @@ static QStringList convertPou(const QDomElement& pouEl)
     out << keyword;
 
     // ── 变量声明 ──────────────────────────────────────────
-    emitVarBlock(fc(iface, "inputVars"),
-                 "VAR_INPUT", false, out);
-    emitVarBlock(fc(iface, "outputVars"),
-                 "VAR_OUTPUT", false, out);
-    emitVarBlock(fc(iface, "inOutVars"),
-                 "VAR_IN_OUT", false, out);
-    emitVarBlock(fc(iface, "localVars"),
-                 "VAR", false, out);
+    for (const auto& pair : {qMakePair(QString("inputVars"), QString("VAR_INPUT")),
+            qMakePair(QString("outputVars"), QString("VAR_OUTPUT")),
+            qMakePair(QString("inOutVars"), QString("VAR_IN_OUT")),
+            qMakePair(QString("localVars"), QString("VAR")),
+            qMakePair(QString("tempVars"), QString("VAR_TEMP"))})
+        for (const auto& group : ch(iface, pair.first)) emitVarBlock(group, pair.second, out);
+    if (!ch(iface, "globalVars").isEmpty())
+        throw QString("POU-level globalVars are unsupported; declare globals in a configuration/resource");
     QStringList tempNames = fbdResult.boolTemps;
     for (const QString& tempName : actionResult.boolTemps)
         if (!tempNames.contains(tempName))
@@ -1227,11 +1263,7 @@ static QStringList convertPou(const QDomElement& pouEl)
         if (!tempNames.contains(edgeName))
             tempNames << edgeName;
     emitBoolTemps(tempNames, out);
-    {
-        QDomElement ev = fc(iface, "externalVars");
-        bool isConst = ev.attribute("constant") == "true";
-        emitVarBlock(ev, "VAR_EXTERNAL", isConst, out);
-    }
+    for (const auto& group : ch(iface, "externalVars")) emitVarBlock(group, "VAR_EXTERNAL", out);
 
     // ── 程序体 ────────────────────────────────────────────
     // ST
@@ -1294,19 +1326,27 @@ static void emitNativeVarBlock(const QList<QDomElement>& vars,
                                const QString& keyword,
                                QStringList& out)
 {
-    if (vars.isEmpty()) return;
-
-    out << keyword;
+    QString activeQualifier;
+    bool opened = false, located = false;
     for (const QDomElement& v : vars) {
-        QString init;
-        if (!v.attribute("init").trimmed().isEmpty())
-            init = " := " + v.attribute("init").trimmed();
-        out << QString("  %1 : %2%3;")
-               .arg(v.attribute("name"),
-                    v.attribute("type", "BOOL"),
-                    init);
+        try {
+            const auto qualifier = declarationQualifier(v.attribute("qualifier"), keyword);
+            const bool nextLocated = !v.attribute("address").trimmed().isEmpty();
+            if (!opened || qualifier != activeQualifier || located != nextLocated) {
+                if (opened) out << "END_VAR";
+                out << keyword + qualifier; activeQualifier = qualifier; opened = true;
+                located = nextLocated;
+            }
+            QString init;
+            if (!v.attribute("init").trimmed().isEmpty()) init = " := " + v.attribute("init").trimmed();
+            out << QString("  %1 : %2%3;").arg(
+                locatedName(v.attribute("name"), v.attribute("address"), keyword),
+                IecType::normalized(v.attribute("type", "BOOL")), init);
+        } catch (const QString& error) {
+            throw QString("Variable %1: %2").arg(v.attribute("name"), error);
+        }
     }
-    out << "END_VAR";
+    if (opened) out << "END_VAR";
 }
 
 static QString nativePouType(const QString& value)
@@ -1325,7 +1365,9 @@ static QStringList convertNativePou(const QDomElement& pouEl)
 
     QString keyword, endKeyword;
     if (pouType == "function") {
-        keyword = QString("FUNCTION %1 : BOOL").arg(name);
+        const auto ret = IecType::normalized(pouEl.attribute("returnType", "BOOL"));
+        if (ret.startsWith("ARRAY")) throw QString("Inline ARRAY function return types are unsupported");
+        keyword = QString("FUNCTION %1 : %2").arg(name, ret);
         endKeyword = "END_FUNCTION";
     } else if (pouType == "program") {
         keyword = QString("PROGRAM %1").arg(name);
@@ -1336,17 +1378,21 @@ static QStringList convertNativePou(const QDomElement& pouEl)
     }
     out << keyword;
 
-    QList<QDomElement> inputVars, outputVars, inOutVars, localVars, externalVars;
+    QList<QDomElement> inputVars, outputVars, inOutVars, localVars, externalVars, tempVars;
     QDomElement varsEl = pouEl.firstChildElement("variables");
     for (QDomElement v = varsEl.firstChildElement("var");
          !v.isNull(); v = v.nextSiblingElement("var"))
     {
+        if (pouType == "function" && (v.attribute("qualifier").contains("RETAIN", Qt::CaseInsensitive) || !v.attribute("address").isEmpty()))
+            throw QString("FUNCTION declarations cannot retain state or use AT locations");
         const QString cls = v.attribute("class").trimmed();
         if (cls.compare("Input", Qt::CaseInsensitive) == 0) inputVars << v;
         else if (cls.compare("Output", Qt::CaseInsensitive) == 0) outputVars << v;
         else if (cls.compare("InOut", Qt::CaseInsensitive) == 0) inOutVars << v;
         else if (cls.compare("External", Qt::CaseInsensitive) == 0) externalVars << v;
-        else localVars << v;
+        else if (cls.compare("Temp", Qt::CaseInsensitive) == 0) tempVars << v;
+        else if (cls.compare("Local", Qt::CaseInsensitive) == 0 || cls.isEmpty()) localVars << v;
+        else throw QString("Unsupported native variable class: %1").arg(cls);
     }
 
     QDomElement graphEl = pouEl.firstChildElement("graphical");
@@ -1374,6 +1420,7 @@ static QStringList convertNativePou(const QDomElement& pouEl)
     emitNativeVarBlock(outputVars, "VAR_OUTPUT", out);
     emitNativeVarBlock(inOutVars, "VAR_IN_OUT", out);
     emitNativeVarBlock(localVars, "VAR", out);
+    emitNativeVarBlock(tempVars, "VAR_TEMP", out);
     QStringList tempNames = fbdResult.boolTemps;
     for (const QString& edgeName : fbdResult.edgeTemps)
         if (!tempNames.contains(edgeName))
@@ -1411,8 +1458,8 @@ static QString doConvertNative(const QDomElement& root)
             firstProgram = pou;
         out << QString("(* %1 : %2 *)")
                .arg(pou.attribute("name"), pouType);
-        for (const QString& ln : convertNativePou(pou))
-            out << ln;
+        try { out << convertNativePou(pou); }
+        catch (const QString& error) { throw QString("POU %1: %2").arg(pou.attribute("name"), error); }
     }
 
     if (!firstProgram.isNull()) {
@@ -1461,12 +1508,14 @@ static QString doConvert(const QString& xmlContent)
 
     // ── POU 定义（必须在 CONFIGURATION 块之前）────────────────────────────
     QDomElement types = fc(root, "types");
+    if (!ch(fc(types, "dataTypes"), "dataType").isEmpty())
+        throw QString("User-defined data type definitions are not supported yet");
     QDomElement pous  = fc(types, "pous");
     for (const QDomElement& pou : ch(pous, "pou")) {
         out << QString("(* %1 : %2 *)")
                .arg(pou.attribute("name"), pou.attribute("pouType"));
-        for (const QString& ln : convertPou(pou))
-            out << ln;
+        try { out << convertPou(pou); }
+        catch (const QString& error) { throw QString("POU %1: %2").arg(pou.attribute("name"), error); }
     }
 
     // ── CONFIGURATION 块 ──────────────────────────────────────────────────
@@ -1476,8 +1525,7 @@ static QString doConvert(const QString& xmlContent)
 
         // 配置层全局变量
         for (const QDomElement& gv : ch(cfg, "globalVars")) {
-            bool isConst = gv.attribute("constant") == "true";
-            emitVarBlock(gv, "VAR_GLOBAL", isConst, out, "  ");
+            emitVarBlock(gv, "VAR_GLOBAL", out, "  ");
         }
 
         // RESOURCE 块
@@ -1486,8 +1534,7 @@ static QString doConvert(const QString& xmlContent)
 
             // resource 层全局变量
             for (const QDomElement& gv : ch(res, "globalVars")) {
-                bool isConst = gv.attribute("constant") == "true";
-                emitVarBlock(gv, "VAR_GLOBAL", isConst, out, "    ");
+                emitVarBlock(gv, "VAR_GLOBAL", out, "    ");
             }
 
             // TASK 声明 + 关联的 PROGRAM 实例
@@ -1560,7 +1607,9 @@ QString StGenerator::fromFile(const QString& filePath)
 
 QString StGenerator::fromXml(const QString& xml)
 {
-    return doConvert(xml);
+    g_lastError.clear();
+    try { return doConvert(xml); }
+    catch (const QString& error) { g_lastError = error; return {}; }
 }
 
 QString StGenerator::lastError()

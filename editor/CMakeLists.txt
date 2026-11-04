@@ -86,6 +86,7 @@ set(PROJECT_SOURCES
     
     # Core 层 — 数据模型
     src/core/models/VariableDecl.h
+    src/core/models/IecType.h
     src/core/models/PouModel.h
     src/core/models/PouModel.cpp
     src/core/models/ProjectModel.h
@@ -184,4 +185,10 @@ if(TIZI_BUILD_TESTS)
     target_link_libraries(TiZiPersistenceTests PRIVATE ${EDITOR_LIBRARIES} Qt6::Test)
     add_test(NAME editor_persistence COMMAND TiZiPersistenceTests)
     set_tests_properties(editor_persistence PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+    add_executable(TiZiTypeSemanticsTests tests/type_semantics_test.cpp
+        src/core/models/ProjectModel.cpp src/core/models/PouModel.cpp src/core/compiler/StGenerator.cpp)
+    target_compile_definitions(TiZiTypeSemanticsTests PRIVATE MATIEC_DIR="${TIZI_MATIEC_DIR}")
+    target_link_libraries(TiZiTypeSemanticsTests PRIVATE Qt6::Core Qt6::Xml Qt6::Test)
+    add_test(NAME editor_type_semantics COMMAND TiZiTypeSemanticsTests)
+    set_tests_properties(editor_type_semantics PROPERTIES TIMEOUT 120)
 endif()

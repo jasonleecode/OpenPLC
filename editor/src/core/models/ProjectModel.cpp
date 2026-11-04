@@ -1,4 +1,5 @@
 #include "ProjectModel.h"
+#include "IecType.h"
 
 #include <QFile>
 #include <QSaveFile>
@@ -98,9 +99,13 @@ bool ProjectModel::saveToFile(const QString& path) {
             return false;
         }
     }
-    if (m_isPlcOpenSource)
-        return savePlcOpen(path);
-    return saveTiZiNative(path);
+    try {
+        if (m_isPlcOpenSource) return savePlcOpen(path);
+        return saveTiZiNative(path);
+    } catch (const QString& error) {
+        m_error = error;
+        return false;
+    }
 }
 
 // ── TiZi 自有格式保存 ────────────────────────────────────────
@@ -135,6 +140,9 @@ bool ProjectModel::saveTiZiNative(const QString& path) {
         pouElem.setAttribute("type",     PouModel::typeToString(pou->pouType));
         pouElem.setAttribute("language", PouModel::langToString(pou->language));
 
+        if (pou->pouType == PouType::Function)
+            pouElem.setAttribute("returnType", IecType::normalized(pou->returnType));
+
         // description
         QDomElement descElem = doc.createElement("description");
         descElem.appendChild(doc.createTextNode(pou->description));
@@ -146,7 +154,9 @@ bool ProjectModel::saveTiZiNative(const QString& path) {
             QDomElement varElem = doc.createElement("var");
             varElem.setAttribute("name",    v.name);
             varElem.setAttribute("class",   v.varClass);
-            varElem.setAttribute("type",    v.type);
+            varElem.setAttribute("type",    IecType::normalized(v.type));
+            varElem.setAttribute("address", v.address);
+            varElem.setAttribute("qualifier", v.qualifier);
             varElem.setAttribute("init",    v.initValue);
             varElem.setAttribute("comment", v.comment);
             varsElem.appendChild(varElem);
@@ -200,14 +210,13 @@ QDomElement ensureChild(QDomDocument& doc, QDomElement parent, const QString& ta
 }
 QString typeName(const QDomElement& variable)
 {
-    const auto type = variable.firstChildElement("type").firstChildElement();
-    return type.tagName() == "derived" ? type.attribute("name") : type.tagName();
+    return IecType::display(variable.firstChildElement("type"));
 }
 QString groupName(const QString& scope)
 {
     static const QMap<QString, QString> groups = {
         {"Input", "inputVars"}, {"Output", "outputVars"}, {"InOut", "inOutVars"},
-        {"External", "externalVars"}, {"Local", "localVars"}, {"Global", "globalVars"}};
+        {"External", "externalVars"}, {"Local", "localVars"}, {"Global", "globalVars"}, {"Temp", "tempVars"}};
     return groups.value(scope, "localVars");
 }
 bool isVarGroup(const QString& tag)
@@ -289,6 +298,16 @@ bool ProjectModel::savePlcOpen(const QString& path) {
         pn.setAttribute("pouType", PouModel::typeToString(pou->pouType));
         setDocumentation(doc, pn, pou->description);
         QDomElement iface = ensureChild(doc, pn, "interface");
+        if (pou->pouType == PouType::Function) {
+            auto ret = iface.firstChildElement("returnType");
+            if (ret.isNull() || IecType::display(ret) != pou->returnType) {
+                auto replacement = doc.createElement("returnType");
+                replacement.appendChild(IecType::toXml(doc, pou->returnType));
+                if (ret.isNull()) iface.insertBefore(replacement, iface.firstChild());
+                else iface.replaceChild(replacement, ret);
+            }
+        }
+
         for (QDomElement group = iface.firstChildElement(); !group.isNull();) {
             QDomElement next = group.nextSiblingElement();
             if (isVarGroup(group.tagName())) iface.removeChild(group);
@@ -299,13 +318,18 @@ bool ProjectModel::savePlcOpen(const QString& path) {
         QMap<QString, QDomElement> groups;
         for (const VariableDecl& v : pou->variables) {
             QString tag = groupName(v.varClass);
-            if (v.varClass == "Local" && v.sourceGroup.tagName() == "tempVars") tag = "tempVars";
             QDomElement group = doc.createElement(tag);
-            const auto attrs = v.sourceGroup.attributes();
+            const auto sourceAttrs = v.sourceGroup.attributes();
+            for (int i = 0; i < sourceAttrs.count(); ++i) {
+                const auto attr = sourceAttrs.item(i).toAttr();
+                group.setAttribute(attr.name(), attr.value());
+            }
+            if (v.sourceGroup.isNull() || v.qualifier != IecType::qualifier(v.sourceGroup))
+                IecType::setQualifier(group, v.qualifier);
             QString key = tag;
+            const auto attrs = group.attributes();
             for (int i = 0; i < attrs.count(); ++i) {
                 const auto attr = attrs.item(i).toAttr();
-                group.setAttribute(attr.name(), attr.value());
                 key += "|" + attr.name() + "=" + attr.value();
             }
             if (!groups.contains(key)) { groups.insert(key, group); iface.appendChild(group); }
@@ -313,16 +337,12 @@ bool ProjectModel::savePlcOpen(const QString& path) {
             QDomElement variable = v.sourceElement.isNull() ? doc.createElement("variable")
                 : doc.importNode(v.sourceElement, true).toElement();
             variable.setAttribute("name", v.name);
+            if (v.address.isEmpty()) variable.removeAttribute("address");
+            else variable.setAttribute("address", v.address);
             if (v.sourceElement.isNull() || typeName(v.sourceElement) != v.type) {
                 auto type = ensureChild(doc, variable, "type");
                 while (!type.firstChild().isNull()) type.removeChild(type.firstChild());
-                const QSet<QString> builtin = {"BOOL", "SINT", "INT", "DINT", "LINT",
-                    "USINT", "UINT", "UDINT", "ULINT", "REAL", "LREAL", "TIME", "DATE",
-                    "TIME_OF_DAY", "TOD", "DATE_AND_TIME", "DT", "STRING", "WSTRING",
-                    "BYTE", "WORD", "DWORD", "LWORD"};
-                auto valueType = doc.createElement(builtin.contains(v.type) ? v.type : "derived");
-                if (!builtin.contains(v.type)) valueType.setAttribute("name", v.type);
-                type.appendChild(valueType);
+                type.appendChild(IecType::toXml(doc, v.type));
             }
             const QString oldInit = v.sourceElement.firstChildElement("initialValue")
                 .firstChildElement("simpleValue").attribute("value");
@@ -461,6 +481,7 @@ bool ProjectModel::loadFromFile(const QString& path) {
 
         PouModel* pou  = new PouModel(name, type, lang);
         pou->description = pe.firstChildElement("description").text();
+        pou->returnType = pe.attribute("returnType", "BOOL");
         pou->code        = pe.firstChildElement("code").text();
         // 图形内容（LD/FBD/SFC），存在 <graphical> 元素中
         QDomElement graphElem = pe.firstChildElement("graphical");
@@ -473,9 +494,11 @@ bool ProjectModel::loadFromFile(const QString& path) {
             VariableDecl v;
             v.name      = ve.attribute("name");
             v.varClass  = ve.attribute("class");
-            v.type      = ve.attribute("type");
+            v.type      = ve.attribute("type", "BOOL");
             v.initValue = ve.attribute("init");
             v.comment   = ve.attribute("comment");
+            v.address   = ve.attribute("address");
+            v.qualifier = ve.attribute("qualifier");
             pou->variables.append(v);
         }
         pous.append(pou);
@@ -527,15 +550,8 @@ bool ProjectModel::loadPlcOpenXml(const QDomDocument& doc, const QString& path)
         if (tagName == "localVars")    return "Local";
         if (tagName == "externalVars") return "External";
         if (tagName == "globalVars")   return "Global";
+        if (tagName == "tempVars")     return "Temp";
         return "Local";
-    };
-
-    // 辅助函数：解析 <type><BOOL/>|<INT/>|<derived name="..."/> 等
-    auto parseType = [](const QDomElement& typeElem) -> QString {
-        QDomElement child = typeElem.firstChildElement();
-        if (child.isNull()) return "BOOL";
-        if (child.tagName() == "derived") return child.attribute("name");
-        return child.tagName(); // BOOL INT REAL …
     };
 
     // ── 遍历 <types><pous><pou> ──
@@ -558,16 +574,18 @@ bool ProjectModel::loadPlcOpenXml(const QDomDocument& doc, const QString& path)
         // 遍历所有 varGroup
         for (QDomElement grp = iface.firstChildElement();
              !grp.isNull(); grp = grp.nextSiblingElement()) {
+            if (!isVarGroup(grp.tagName())) continue;
             const QString cls = classStr(grp.tagName());
-            QDomNodeList varNodes = grp.elementsByTagName("variable");
-            for (int j = 0; j < varNodes.count(); ++j) {
-                QDomElement ve = varNodes.at(j).toElement();
+            // Nested struct members belong to their type, not the POU's variable list.
+            for (auto ve = grp.firstChildElement("variable"); !ve.isNull(); ve = ve.nextSiblingElement("variable")) {
                 VariableDecl v;
                 v.sourceElement = ve;
                 v.sourceGroup = grp;
                 v.name     = ve.attribute("name");
                 v.varClass = cls;
-                v.type     = parseType(ve.firstChildElement("type"));
+                v.type     = IecType::display(ve.firstChildElement("type"));
+                v.address = ve.attribute("address");
+                v.qualifier = IecType::qualifier(grp);
                 // 初始值
                 QDomElement iv = ve.firstChildElement("initialValue");
                 if (!iv.isNull())
@@ -606,6 +624,8 @@ bool ProjectModel::loadPlcOpenXml(const QDomDocument& doc, const QString& path)
         PouModel* pou = new PouModel(name, type, lang);
         pou->variables = vars;
         pou->sourceElement = pe;
+        if (type == PouType::Function)
+            pou->returnType = IecType::display(iface.firstChildElement("returnType"));
         pou->description = documentation(pe);
 
         if (lang == PouLanguage::ST || lang == PouLanguage::IL) {

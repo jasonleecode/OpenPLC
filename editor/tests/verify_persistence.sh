@@ -12,5 +12,5 @@ if [[ -n "$QT_PREFIX" ]]; then
     cmake_args+=("-DCMAKE_PREFIX_PATH=$QT_PREFIX")
 fi
 cmake -S "$ROOT_DIR/editor" -B "$BUILD_DIR" "${cmake_args[@]}"
-cmake --build "$BUILD_DIR" --target TiZiPersistenceTests --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
-ctest --test-dir "$BUILD_DIR" --output-on-failure -R '^editor_persistence$'
+cmake --build "$BUILD_DIR" --target TiZiPersistenceTests TiZiTypeSemanticsTests --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+ctest --test-dir "$BUILD_DIR" --output-on-failure -R '^editor_(persistence|type_semantics)$'

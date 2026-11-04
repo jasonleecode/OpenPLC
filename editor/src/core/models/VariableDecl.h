@@ -13,4 +13,6 @@ struct VariableDecl {
     // addresses, qualifiers, vendor extensions), including after a rename.
     QDomElement sourceElement;
     QDomElement sourceGroup;
+    QString address;    // Optional IEC location, e.g. %IX0.0 or %MW2.
+    QString qualifier;  // Empty / CONSTANT / RETAIN / NON_RETAIN.
 };

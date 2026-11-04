@@ -9,6 +9,7 @@
 #include <QPlainTextEdit>
 #include <QLineEdit>
 #include <QTableWidget>
+#include <QComboBox>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QProcess>
@@ -91,6 +92,7 @@ private slots:
     void savedProgramExecutes();
     void unsavedChoices();
     void uiDirtyAndSaveFailure();
+    void uiTypeDeclarations();
 };
 
 void EditorPersistenceTest::projectRoundtrip()
@@ -478,6 +480,42 @@ void EditorPersistenceTest::uiDirtyAndSaveFailure()
     QVERIFY(window.m_projectManager->openProject(path));
     QTest::qWait(70);
     QVERIFY(window.m_project->findPou("fresh"));
+}
+
+void EditorPersistenceTest::uiTypeDeclarations()
+{
+    QTemporaryDir dir;
+    MainWindow window;
+    auto* p = window.m_project;
+    auto* f = p->addPou("typed", PouType::Function, PouLanguage::ST);
+    f->variables = {{"N", "Input", "INT", "", ""}};
+    f->code = "typed := N;";
+    window.openPouTab(f);
+    auto* ret = window.findChild<QLineEdit*>("pouReturnType"); QVERIFY(ret);
+    p->clearDirty(); ret->setText("DINT"); QVERIFY(p->isDirty());
+    auto* table = ret->parentWidget()->findChild<QTableWidget*>("varTable"); QVERIFY(table);
+    auto* delegate = table->itemDelegateForColumn(3);
+    auto* editor = delegate->createEditor(table, QStyleOptionViewItem(), table->model()->index(0, 3));
+    auto* combo = qobject_cast<QComboBox*>(editor); QVERIFY(combo); QVERIFY(combo->isEditable());
+    combo->setEditText("ARRAY [-2..2] OF INT");
+    delegate->setModelData(combo, table->model(), table->model()->index(0, 3));
+    delete editor;
+    QCOMPARE(f->variables[0].type, QString("ARRAY [-2..2] OF INT"));
+    auto* st = p->findPou("CounterST"); window.openPouTab(st);
+    auto* textEditor = window.findChild<QPlainTextEdit*>("stEditor"); QVERIFY(textEditor);
+    // Locate the declaration table associated with CounterST, not the function tab.
+    QTableWidget* variables = nullptr;
+    for (auto* candidate : window.findChildren<QTableWidget*>("varTable"))
+        if (candidate->rowCount() == st->variables.size()) variables = candidate;
+    QVERIFY(variables);
+    p->clearDirty(); variables->item(2, 6)->setText("%MW4"); QVERIFY(p->isDirty());
+    p->clearDirty(); variables->item(2, 7)->setText("RETAIN"); QVERIFY(p->isDirty());
+    p->filePath = dir.filePath("ui.tizi"); QVERIFY(window.m_projectManager->saveProject());
+    ProjectModel reload; QVERIFY(reload.loadFromFile(p->filePath));
+    QCOMPARE(reload.findPou("typed")->returnType, QString("DINT"));
+    QCOMPARE(reload.findPou("typed")->variables[0].type, QString("ARRAY [-2..2] OF INT"));
+    QCOMPARE(reload.findPou("CounterST")->variables[2].address, QString("%MW4"));
+    QCOMPARE(reload.findPou("CounterST")->variables[2].qualifier, QString("RETAIN"));
 }
 
 int main(int argc, char** argv)

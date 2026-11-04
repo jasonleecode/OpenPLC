@@ -82,9 +82,9 @@ constexpr const char* kRecentProjectsKey = "recentProjects";
 
 class ComboBoxDelegate final : public QStyledItemDelegate {
 public:
-    explicit ComboBoxDelegate(QStringList values, QObject* parent = nullptr)
+    explicit ComboBoxDelegate(QStringList values, QObject* parent = nullptr, bool editable = false)
         : QStyledItemDelegate(parent)
-        , m_values(std::move(values))
+        , m_values(std::move(values)), m_editable(editable)
     {}
 
     QWidget* createEditor(QWidget* parent,
@@ -93,6 +93,7 @@ public:
     {
         auto* combo = new QComboBox(parent);
         combo->addItems(m_values);
+        combo->setEditable(m_editable);
         combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         combo->setMinimumContentsLength(1);
         return combo;
@@ -123,6 +124,7 @@ public:
 
 private:
     QStringList m_values;
+    bool m_editable;
 };
 }
 
@@ -2112,6 +2114,16 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
         project->markDirty();
     });
     hlay->addWidget(descEdit, 1);
+    if (pou->pouType == PouType::Function) {
+        hlay->addWidget(new QLabel("Return Type:"));
+        auto* resultType = new QLineEdit(pou->returnType);
+        resultType->setObjectName("pouReturnType");
+        resultType->setMaximumWidth(140);
+        connect(resultType, &QLineEdit::textChanged, m_project, [project = m_project, pou](const QString& text) {
+            pou->returnType = text.trimmed(); project->markDirty();
+        });
+        hlay->addWidget(resultType);
+    }
     hlay->addSpacing(16);
     hlay->addWidget(new QLabel("Class Filter:"));
     auto* classFilter = new QComboBox();
@@ -2131,8 +2143,8 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
     // — 变量表格 —
     auto* table = new QTableWidget();
     table->setObjectName("varTable");
-    table->setColumnCount(6);
-    table->setHorizontalHeaderLabels({"#", "Name", "Class", "Type", "Initial Value", "Comment"});
+    table->setColumnCount(8);
+    table->setHorizontalHeaderLabels({"#", "Name", "Class", "Type", "Initial Value", "Comment", "AT Address", "Qualifier"});
     table->verticalHeader()->setVisible(false);
     table->horizontalHeader()->setStretchLastSection(true);
     table->setAlternatingRowColors(true);
@@ -2144,7 +2156,7 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
     table->setColumnWidth(3, 110);
     table->setColumnWidth(4, 100);
 
-    const QStringList varClasses = {"Input", "Output", "InOut", "Local", "External", "Global"};
+    const QStringList varClasses = {"Input", "Output", "InOut", "Local", "External", "Global", "Temp"};
     const QStringList varTypes = {
         "BOOL", "SINT", "INT", "DINT", "LINT",
         "USINT", "UINT", "UDINT", "ULINT",
@@ -2154,7 +2166,11 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
     };
 
     table->setItemDelegateForColumn(2, new ComboBoxDelegate(varClasses, table));
-    table->setItemDelegateForColumn(3, new ComboBoxDelegate(varTypes, table));
+    table->setItemDelegateForColumn(3, new ComboBoxDelegate(varTypes, table, true));
+    table->setItemDelegateForColumn(7, new ComboBoxDelegate({"", "CONSTANT", "RETAIN", "NON_RETAIN"}, table));
+    table->horizontalHeaderItem(3)->setToolTip("IEC type, e.g. INT or ARRAY [-2..2, 0..3] OF INT");
+    table->horizontalHeaderItem(6)->setToolTip("IEC location, e.g. %IX0.0; the target runtime must provide I/O mapping.");
+    table->horizontalHeaderItem(7)->setToolTip("RETAIN requires target support to restore values after restart.");
 
     // —— 辅助：将 pou->variables[row] 的数据写入 table 第 row 行 ——
     auto fillRow = [table](int row, const VariableDecl& v) {
@@ -2164,6 +2180,8 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
         table->setItem(row, 3, new QTableWidgetItem(v.type));
         table->setItem(row, 4, new QTableWidgetItem(v.initValue));
         table->setItem(row, 5, new QTableWidgetItem(v.comment));
+        table->setItem(row, 6, new QTableWidgetItem(v.address));
+        table->setItem(row, 7, new QTableWidgetItem(v.qualifier));
         table->setRowHeight(row, 24);
         // 第0列（序号）不可编辑
         if (auto* it = table->item(row, 0))
@@ -2239,6 +2257,8 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
         case 3: v.type      = it->text(); break;
         case 4: v.initValue = it->text(); break;
         case 5: v.comment   = it->text(); break;
+        case 6: v.address   = it->text().trimmed(); break;
+        case 7: v.qualifier = it->text().trimmed(); break;
         default: break;
         }
     });
