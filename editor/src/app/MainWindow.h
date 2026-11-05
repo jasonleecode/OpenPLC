@@ -10,6 +10,9 @@
 #include "../sim/simdebugsession.h"
 
 class ProjectManager;
+class DeviceDebugSession;
+class DebugTraceView;
+class QComboBox;
 class QMdiArea;
 class QMdiSubWindow;
 class QTabWidget;
@@ -143,6 +146,16 @@ private:
     QTreeWidget*    m_projectTree = nullptr;
     QTreeWidget*    m_libraryTree = nullptr;
     QTabWidget*     m_libraryTabs = nullptr;
+    QComboBox* m_debugInstance=nullptr;
+    DebugTraceView* m_traceView=nullptr;
+    QJsonObject m_debugManifest;
+    QByteArray m_deviceFingerprint;
+    QJsonArray m_deviceHistory;
+    bool m_monitorEnabled=false;
+    void refreshGraphDebug();
+    void setDebugCapabilities(bool symbolic,bool step,bool reset,bool condition);
+    void refreshDebugInstances(const QJsonObject& manifest);
+    void configurePauseCondition();
     QTableWidget*   m_debuggerTable = nullptr;
     QTabWidget*     m_consoleTabs = nullptr;
     QPlainTextEdit* m_consoleEdit = nullptr;
@@ -155,6 +168,8 @@ private:
     QVector<SimDebugValue> m_lastDebugValues;
 
     // ---- PLC 状态 ----
+    DeviceDebugSession* m_deviceDebug=nullptr;
+    void requestDeviceControl(const QString& command);
     PlcConnState    m_connState = PlcConnState::Disconnected;
     PlcRunState     m_runState  = PlcRunState::Unknown;
     QString         m_plcUri;               // e.g. "PYRO://localhost:61131"
@@ -188,6 +203,7 @@ private:
     QMetaObject::Connection m_undoConn;
     QMetaObject::Connection m_redoConn;
     QString  m_currentTheme;         // 当前主题 QRC 路径
+    QByteArray m_lastBuildIdentity;
     QString  m_lastBuildOutput;      // 最近一次成功构建出的可下载产物
     QAction* m_aConnect  = nullptr;  // 连接/断开（图标随状态切换）
     QAction* m_aTransfer = nullptr;  // 下载程序

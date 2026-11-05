@@ -17,6 +17,7 @@
 #include <QCloseEvent>
 #include <QTimer>
 #include <QSettings>
+#include <QStandardPaths>
 #include "../src/app/MainWindow.h"
 #include "../src/app/ProjectManager.h"
 #include "../src/editor/scene/PlcOpenViewer.h"
@@ -37,6 +38,7 @@
 #include <QTabBar>
 #include <QtEndian>
 #include "../src/comm/DownloadDialog.h"
+#include "../src/comm/DeviceDebugSession.h"
 #include "../src/utils/UndoStack.h"
 #include "../src/core/compiler/StGenerator.h"
 #include "../src/sim/smartsim.h"
@@ -111,7 +113,10 @@ private slots:
     void wireDrawingGestures();
     void sfcEditing();
     void xcodeBuild();
+    void runtimeBuild();
     void smartSimBackends();
+    void debugReliability();
+    void debugMultipleInstances();
     void sfcValidation();
     void sfcExecution_data();
     void sfcExecution();
@@ -730,6 +735,15 @@ void EditorPersistenceTest::xcodeBuild()
             QVERIFY(window.m_lastBuildOutput.isEmpty());QVERIFY(window.m_consoleEdit->toPlainText().contains("does not support XCODE"));
         }
     }
+    if(!QStandardPaths::findExecutable("arm-none-eabi-gcc").isEmpty()) {
+        ProjectModel native;native.projectName="DebugNativeArm";native.driver="lpc824";native.targetType="Embedded";
+        auto* main=native.addPou("main",PouType::Program,PouLanguage::ST);main->variables={{"Count","Local","DINT","0",""}};main->code="Count := Count + 1;";
+        const QString path=output+"/native_arm.tizi";QVERIFY(native.saveToFile(path));
+        MainWindow window;QVERIFY(window.m_projectManager->openProject(path));window.buildProject();
+        write(output+"/native-arm.log",window.m_consoleEdit->toPlainText().toUtf8());
+        QVERIFY2(!window.m_lastBuildOutput.isEmpty(),qPrintable(window.m_consoleEdit->toPlainText()));
+        const auto image=read(window.m_lastBuildOutput);QCOMPARE(qFromLittleEndian<quint32>(image.constData()+4),quint32(2));QVERIFY(image.size()<=16384);
+    }
     DownloadDialog download;
     QByteArray large(100001,'x');qToLittleEndian<quint32>(0x57415300,large.data());
     qToLittleEndian<quint32>(large.size()-8,large.data()+4);
@@ -742,6 +756,95 @@ void EditorPersistenceTest::xcodeBuild()
     download.setImageLimit(1048576);large[8]='x';chooseMessage(QMessageBox::Ok);
     QVERIFY(!download.validateBinary("test.xcode.bin",large));
     write(output+"/artifacts.json",QJsonDocument(artifacts).toJson());
+}
+
+void EditorPersistenceTest::debugMultipleInstances()
+{
+    QTemporaryDir dir;QVERIFY(dir.isValid());
+    const QByteArray xml=R"(<project><types><pous><pou name="counter" pouType="program"><interface><localVars><variable name="Count"><type><UINT/></type></variable></localVars><externalVars><variable name="Total"><type><DINT/></type></variable></externalVars></interface><body><ST><p>Count := Count + 1; Total := Total + 1;</p></ST></body></pou></pous></types><instances><configurations><configuration name="plant"><globalVars><variable name="Total"><type><DINT/></type></variable></globalVars><resource name="fast"><task name="cycle" interval="T#10ms"><pouInstance name="one" typeName="counter"/><pouInstance name="two" typeName="counter"/></task></resource><resource name="slow"><task name="cycle" interval="T#20ms"><pouInstance name="three" typeName="counter"/></task></resource></configuration></configurations></instances></project>)";
+    for(const auto& mode:{QString("NCC"),QString("XCODE")}) {
+        if(mode=="XCODE" && !QFile::exists(QString(TIZI_TEST_SOURCE_DIR)+"/tools/wasm/wasi-sdk/bin/clang"))continue;
+        const auto path=dir.path()+"/"+mode+".xml";write(path,xml);ProjectModel project;QVERIFY(project.loadFromFile(path));project.projectName="multi";project.mode=mode;project.driver="linux";QVERIFY(project.saveToFile(path));
+        QString logs;QMap<QString,SimDebugValue> values;SmartSimWidget sim(&project);
+        connect(&sim,&SmartSimWidget::simulationEvent,&sim,[&](const auto& s){logs+=s+"\n";});
+        connect(&sim,&SmartSimWidget::debugValuesChanged,&sim,[&](const auto& vars){values.clear();for(const auto& v:vars)values[v.name]=v;});
+        QVERIFY2(sim.downloadProgram(),qPrintable(logs));QTRY_VERIFY2(values.contains("PLANT.TOTAL"),qPrintable(logs+values.keys().join(",")));
+        sim.forceVariable("PLANT.FAST.ONE.COUNT",9);QVERIFY(sim.stepProgram());
+        QTRY_COMPARE(values["PLANT.FAST.ONE.COUNT"].value.toInt(),9);
+        QTRY_COMPARE(values["PLANT.FAST.TWO.COUNT"].value.toInt(),1);
+        QTRY_COMPARE(values["PLANT.SLOW.THREE.COUNT"].value.toInt(),1);
+        QTRY_COMPARE(values["PLANT.TOTAL"].value.toInt(),3);
+        QVERIFY(sim.stepProgram());QTRY_COMPARE(values["PLANT.TOTAL"].value.toInt(),5);
+        QCOMPARE(values["PLANT.SLOW.THREE.COUNT"].value.toInt(),1);
+        sim.forceVariable("PLANT.TOTAL",10);QVERIFY(sim.stepProgram());QTRY_COMPARE(values["PLANT.TOTAL"].value.toInt(),10);
+        QVERIFY(values["PLANT.TOTAL"].forced);
+    }
+}
+
+void EditorPersistenceTest::debugReliability()
+{
+    SimDebugSession silent;QSignalSpy fault(&silent,&SimDebugSession::runtimeFault);
+    silent.requestCommand({{"cmd","status"}});QTRY_COMPARE_WITH_TIMEOUT(fault.size(),1,3000);
+    DeviceDebugSession device;QSignalSpy connection(&device,&DeviceDebugSession::connectionChanged);
+    QVERIFY(!device.connectTo("fake://anything"));QTest::qWait(850);QVERIFY(!device.isConnected());
+    QTemporaryDir dir;QVERIFY(dir.isValid());
+    for(const QString mode:{QString("NCC"),QString("XCODE")}) {
+        if(mode=="XCODE" && !QFile::exists(QString(TIZI_TEST_SOURCE_DIR)+"/tools/wasm/wasi-sdk/bin/clang"))continue;
+        ProjectModel p;p.projectName="Debug_"+mode;p.mode=mode;p.driver="linux";
+        auto* fb=p.addPou("worker",PouType::FunctionBlock,PouLanguage::ST);
+        fb->variables={{"Reset","Input","BOOL","FALSE",""},{"Result","Output","BOOL","FALSE",""}};
+        fb->code="Result := Reset;";
+        auto* main=p.addPou("main",PouType::Program,PouLanguage::ST);
+        main->variables={{"X","Local","INT","0",""},{"Y","Local","INT","0",""},
+            {"Count","Local","DINT","0",""},{"Big","Local","ULINT","0",""},
+            {"SignedBig","Local","LINT","0",""},{"Unsigned","Local","UINT","0",""},
+            {"Precise","Local","LREAL","0.0",""},{"Text","Local","STRING","",""},
+            {"Reset","Local","BOOL","FALSE",""},{"Worker1","Local","worker","",""},
+            {"Clock1","Local","TON","",""}};
+        main->code="X := X + 1; Y := X; Count := Count + 1; Worker1(Reset := Reset); Clock1(IN := TRUE, PT := T#1s);";
+        QVERIFY(p.saveToFile(dir.path()+"/"+mode+".tizi"));
+        QString logs;QMap<QString,SimDebugValue> values;SmartSimWidget sim(&p);
+        connect(&sim,&SmartSimWidget::simulationEvent,&sim,[&](const QString& s){logs+=s+"\n";});
+        connect(&sim,&SmartSimWidget::debugValuesChanged,&sim,[&](const auto& vars){values.clear();for(const auto& v:vars)values[v.name]=v;});
+        const bool built=sim.downloadProgram();if(!built)logs+=read(dir.path()+"/.tizi_sim/"+p.projectName+"/"+mode+"/project.st");QVERIFY2(built,qPrintable(logs));
+        auto* session=sim.findChild<SimDebugSession*>();auto* process=sim.findChild<QProcess*>();
+        QSignalSpy errors(session,&SimDebugSession::runtimeError),history(&sim,&SmartSimWidget::traceUpdated),validity(&sim,&SmartSimWidget::debugValidityChanged);
+        QTRY_VERIFY(values.contains("main.CLOCK1.ET"));
+        sim.forceVariable("main.WORKER1.RESET",true);QVERIFY(sim.stepProgram());
+        QTRY_VERIFY(values["main.WORKER1.RESULT"].value.toBool());QVERIFY(!values["main.RESET"].value.toBool());
+        sim.forceVariable("main.X",10);QVERIFY(sim.stepProgram());QTRY_COMPARE(values["main.Y"].value.toInt(),10);
+        QVERIFY(values["main.X"].forced);
+        sim.forceVariable("main.X",32768);QTRY_COMPARE(errors.size(),1);QCOMPARE(values["main.X"].value.toInt(),10);errors.clear();
+        sim.releaseVariable("main.X");QVERIFY(sim.stepProgram());QTRY_COMPARE(values["main.Y"].value.toInt(),11);
+        sim.writeVariable("main.BIG",QString("18446744073709551615"));
+        sim.writeVariable("main.SIGNEDBIG",QString("-9223372036854775808"));
+        sim.writeVariable("main.UNSIGNED",65535);sim.writeVariable("main.PRECISE",1.2345678901234567);
+        sim.writeVariable("main.TEXT",QString("中文\n\"quoted\"\\test"));
+        QTRY_COMPARE(values["main.BIG"].value.toString(),QString("18446744073709551615"));
+        QTRY_COMPARE(values["main.SIGNEDBIG"].value.toString(),QString("-9223372036854775808"));
+        QTRY_COMPARE(values["main.UNSIGNED"].value.toInt(),65535);
+        QTRY_COMPARE(values["main.TEXT"].value.toString(),QString("中文\n\"quoted\"\\test"));
+        QCOMPARE(values["main.PRECISE"].value.toDouble(),1.2345678901234567);
+        sim.writeVariable("main.UNSIGNED",65536);QTRY_COMPARE(errors.size(),1);errors.clear();
+        QVERIFY(sim.resetProgram());QTRY_COMPARE(values["main.COUNT"].value.toInt(),0);
+        QVERIFY(sim.stepProgram());QTRY_COMPARE(values["main.COUNT"].value.toInt(),1);
+        QTest::qWait(1200);QVERIFY(sim.stepProgram());QTRY_COMPARE(values["main.COUNT"].value.toInt(),2);
+        QVERIFY(!values["main.CLOCK1.Q"].value.toBool());
+        sim.setTraceVariables({"main.COUNT"});sim.setPauseCondition("main.COUNT",">=",5);QVERIFY(sim.runProgram());
+        QTRY_COMPARE(values["main.COUNT"].value.toInt(),5);QTest::qWait(100);QCOMPARE(values["main.COUNT"].value.toInt(),5);
+        QTRY_VERIFY(!history.isEmpty() && history.last()[0].toJsonArray().size()>=3);
+        const auto samples=history.last()[0].toJsonArray();
+        QCOMPARE(samples.last().toObject()["vars"].toArray()[0].toObject()["value"].toInt(),5);
+        sim.setPauseCondition({}, {}, {});QVERIFY(sim.runProgram());QTRY_VERIFY(values["main.COUNT"].value.toInt()>5);
+        sim.stopProgram();QTest::qWait(150);const int stopped=values["main.COUNT"].value.toInt();QTest::qWait(300);
+        QCOMPARE(values["main.COUNT"].value.toInt(),stopped);QCOMPARE(process->state(),QProcess::Running);
+        QVERIFY(sim.stepProgram());QTRY_COMPARE(values["main.COUNT"].value.toInt(),stopped+1);
+        QVERIFY2(errors.isEmpty(),qPrintable(logs));
+        main->code="Count := Count + 100;";QVERIFY(p.saveToFile(p.filePath));
+        QVERIFY(!sim.stepProgram());QTRY_VERIFY(!validity.isEmpty());QVERIFY(!validity.last()[0].toBool());
+        QVERIFY(sim.downloadProgram());QVERIFY(sim.stepProgram());QTRY_COMPARE(values["main.COUNT"].value.toInt(),100);
+        process->kill();QTRY_COMPARE(process->state(),QProcess::NotRunning);QTRY_VERIFY(values.isEmpty());
+    }
 }
 
 void EditorPersistenceTest::smartSimBackends()
@@ -759,12 +862,11 @@ void EditorPersistenceTest::smartSimBackends()
         main->code="Count := Count + 1; Small := Small + 1; Rate := Rate + 0.5; Precise := Precise + 0.125; Output := Input AND (Count MOD 2 = 0);";
         project.projectName="SmartSim_"+mode;project.mode=mode;project.driver="linux";project.targetType="Linux";
         QVERIFY(project.saveToFile(output+"/"+mode+".tizi"));
-        SmartSimWidget sim(&project);QString logs;
+        QString logs;QMap<QString,SimDebugValue> values;SmartSimWidget sim(&project);
         connect(&sim,&SmartSimWidget::simulationEvent,this,[&](const QString& message){logs+=message+"\n";});
         auto* session=sim.findChild<SimDebugSession*>();QVERIFY(session);
         QSignalSpy backend(session,&SimDebugSession::runtimeBackend);
         QSignalSpy errors(session,&SimDebugSession::runtimeError);
-        QMap<QString,SimDebugValue> values;
         connect(&sim,&SmartSimWidget::debugValuesChanged,this,[&](const QVector<SimDebugValue>& vars){values.clear();for(const auto& v:vars) values[v.name]=v;});
         const bool downloaded=sim.downloadProgram();write(output+"/"+mode+"-build.log",logs.toUtf8());
         QVERIFY2(downloaded,qPrintable(logs));
@@ -775,7 +877,7 @@ void EditorPersistenceTest::smartSimBackends()
             QCOMPARE(read(process->arguments().first()).mid(8,8),QByteArray::fromHex("0061736d01000000"));
             QVERIFY(process->program().endsWith("smart_sim_wasm_host"));
         } else {QVERIFY(process->arguments().isEmpty());}
-        auto command=[&](const QString& cmd){process->write(QJsonDocument(QJsonObject{{"cmd",cmd}}).toJson(QJsonDocument::Compact)+"\n");session->requestStatusAndValues();};
+        auto command=[&](const QString& cmd){session->requestCommand({{"cmd",cmd}});session->requestStatusAndValues();};
         QTRY_VERIFY(values.contains("main.COUNT"));QCOMPARE(values["main.COUNT"].value.toInt(),0);
         command("step");QTRY_COMPARE(values["main.COUNT"].value.toInt(),1);
         QCOMPARE(values["main.SMALL"].value.toInt(),-1);QCOMPARE(values["main.RATE"].value.toDouble(),2.0);
@@ -789,7 +891,7 @@ void EditorPersistenceTest::smartSimBackends()
         sim.releaseVariable("main.RATE");command("step");QTRY_COMPARE(values["main.RATE"].value.toDouble(),4.25);
         sim.releaseVariable("main.INPUT");command("reset");QTRY_COMPARE(values["main.COUNT"].value.toInt(),0);
         QCOMPARE(values["main.RATE"].value.toDouble(),1.5);
-        session->setTraceVariables({"main.COUNT"});QTRY_COMPARE(values.size(),1);
+        session->setTraceVariables({"main.COUNT"});QTRY_COMPARE(values.size(),6);
         QVERIFY(values.contains("main.COUNT"));session->clearTraceVariables();QTRY_COMPARE(values.size(),6);
         QVERIFY(sim.runProgram());QTRY_VERIFY(values["main.COUNT"].value.toInt()>2);
         const int beforePolling=values["main.COUNT"].value.toInt();
@@ -807,7 +909,8 @@ void EditorPersistenceTest::smartSimBackends()
         sim.stopProgram();
         if(mode=="XCODE") {
             const auto image=process->arguments().first();const auto bytes=read(image);write(image,"corrupt image");
-            QVERIFY(!sim.runProgram());QVERIFY(!errors.isEmpty());write(image,bytes);
+            QVERIFY(sim.runProgram()); /* Loaded module remains valid until the next download. */
+            write(image,bytes);
             QVERIFY(sim.downloadProgram());
             const auto previous=qgetenv("WASI_SDK_DIR");qputenv("WASI_SDK_DIR","/missing-smartsim-sdk");
             const bool invalid=sim.downloadProgram();
@@ -824,17 +927,17 @@ void EditorPersistenceTest::smartSimBackends()
             ProjectModel project;QVERIFY(project.loadFromFile(QString(TIZI_TEST_SOURCE_DIR)+"/tests/"+fixture));
             project.mode=mode;project.driver="linux";project.targetType="Linux";
             const QString name=QFileInfo(fixture).baseName()+"_"+mode;
-            QVERIFY(project.saveToFile(output+"/"+name+".tizi"));SmartSimWidget sim(&project);QString logs;
+            QVERIFY(project.saveToFile(output+"/"+name+".tizi"));QString logs;QMap<QString,SimDebugValue> state;SmartSimWidget sim(&project);
             connect(&sim,&SmartSimWidget::simulationEvent,this,[&](const QString& message){logs+=message+"\n";});
             auto* session=sim.findChild<SimDebugSession*>();QSignalSpy errors(session,&SimDebugSession::runtimeError);
             QSignalSpy values(session,&SimDebugSession::valuesUpdated);QSignalSpy status(session,&SimDebugSession::statusUpdated);
-            QMap<QString,SimDebugValue> state;
             connect(&sim,&SmartSimWidget::debugValuesChanged,this,[&](const QVector<SimDebugValue>& vars){for(const auto& v:vars) state[v.name]=v;});
             const bool downloaded=sim.downloadProgram();write(output+"/"+name+".log",logs.toUtf8());QVERIFY2(downloaded,qPrintable(logs));
             QTRY_VERIFY(!values.isEmpty());auto* process=sim.findChild<QProcess*>();
-            process->write("{\"cmd\":\"step\"}\n");session->requestStatusAndValues();
+            session->requestCommand({{"cmd","step"}});session->requestStatusAndValues();
             QTRY_VERIFY(!status.isEmpty() && status.last()[1].toULongLong()==1);
-            auto step=[&]{process->write("{\"cmd\":\"step\"}\n");session->requestStatusAndValues();};
+            auto step=[&]{session->requestCommand({{"cmd","step"}});session->requestStatusAndValues();};
+            bool probe=false;for(const auto& v:state)if(v.name.contains(".TIZI_DEBUG_"))probe=true;QVERIFY(probe);
             if(fixture.contains("native_ld")) {
                 sim.forceVariable("main.B",true);step();QTRY_VERIFY(state["main.YR"].value.toBool());
                 step();QTRY_VERIFY(!state["main.YR"].value.toBool());
@@ -1258,3 +1361,22 @@ int main(int argc, char** argv)
     return QTest::qExec(&test, argc, argv);
 }
 #include "editor_persistence_test.moc"
+
+void EditorPersistenceTest::runtimeBuild(){
+    const auto dir=qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+    if(dir.isEmpty())QSKIP("Set TIZI_RUNTIME_OUTPUT to generate production runtime integration images");
+    QDir().mkpath(dir);QJsonObject artifacts;
+    for(const QString mode:{QString("NCC"),QString("XCODE")}){
+        ProjectModel p;p.projectName="RuntimeRegression_"+mode;p.driver="linux";p.targetType="Linux";p.mode=mode;
+        auto* main=p.addPou("main",PouType::Program,PouLanguage::ST);
+        main->variables={{"Count","Local","DINT","0",""},{"Input","Local","BOOL","",""},{"Output","Local","BOOL","",""},{"Message","Local","STRING","'hello'",""}};
+        main->variables[1].address="%IX0.0";main->variables[2].address="%QX0.0";
+        main->code="Count := Count + 1;\nOutput := Input AND (Count MOD 2 = 0);";
+        const auto path=dir+"/"+mode+".tizi";QVERIFY(p.saveToFile(path));
+        MainWindow w;QVERIFY(w.m_projectManager->openProject(path));w.buildProject();
+        write(dir+"/"+mode+".log",w.m_consoleEdit->toPlainText().toUtf8());
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(),qPrintable(w.m_consoleEdit->toPlainText()));
+        artifacts[mode]=w.m_lastBuildOutput;
+    }
+    write(dir+"/artifacts.json",QJsonDocument(artifacts).toJson());
+}

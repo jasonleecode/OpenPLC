@@ -3,6 +3,7 @@
 
 #include "PlcOpenViewer.h"
 #include "WireGeometry.h"
+#include "../../sim/DebugValue.h"
 #include <QMenu>
 #include <QToolTip>
 
@@ -1094,6 +1095,7 @@ void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 
 void PlcOpenViewer::drawForeground(QPainter* painter, const QRectF& rect)
 {
+    paintOnline(painter);
     if (m_readOnly) return;
     painter->save();
     const qreal scale = qMax(qSqrt(qPow(painter->worldTransform().m11(),2)+qPow(painter->worldTransform().m12(),2)), .05);
@@ -1164,4 +1166,39 @@ void PlcOpenViewer::initEmpty(const QString& lang)
     m_items[lid] = rail;
     addItem(rail);
     trackEditorItem(rail);
+}
+
+void PlcOpenViewer::setOnlineValues(const QMap<QString,QVariant>& values) {m_onlineValues=values;update();}
+void PlcOpenViewer::paintOnline(QPainter* painter) const {
+    if(m_onlineValues.isEmpty())return;
+    painter->save();QPen pen(QColor("#16a34a"),3);pen.setCosmetic(true);
+    for(auto it=m_items.cbegin();it!=m_items.cend();++it) {
+        auto* item=it.value();if(!item || item->scene()!=this)continue;
+        QStringList labels;QVariant active;
+        if(auto* sfc=dynamic_cast<SfcItem*>(item);sfc && sfc->tag()=="step") {
+            const auto key=sfc->element().attribute("name").toUpper()+".X";
+            if(m_onlineValues.contains(key)){active=m_onlineValues[key];labels<<DebugValue::text(active);}
+        } else {
+            const QString key=QString("TIZI_DEBUG_%1").arg(it.key());
+            for(auto v=m_onlineValues.cbegin();v!=m_onlineValues.cend();++v)if(v.key()==key || v.key().startsWith(key+"_")) {
+                labels<<(v.key()==key?QString():v.key().mid(key.size()+1)+"=")+DebugValue::text(v.value());
+                if(v.value().metaType().id()==QMetaType::Bool)active=v.value();
+            }
+        }
+        if(labels.isEmpty())continue;
+        const auto bounds=item->sceneBoundingRect().adjusted(-3,-3,3,3);
+        pen.setColor(active.isValid()?(active.toBool()?QColor("#16a34a"):QColor("#6b7280")):QColor("#0284c7"));
+        painter->setPen(pen);painter->setBrush(Qt::NoBrush);painter->drawRoundedRect(bounds,3,3);
+        painter->setPen(QColor("#0369a1"));painter->drawText(bounds.bottomLeft()+QPointF(0,14),labels.join("  "));
+    }
+    for(const auto& c:m_connections) {
+        if(!c.wire || c.wire->scene()!=this)continue;
+        QString key=QString("TIZI_DEBUG_%1").arg(c.srcId);
+        if(!c.srcParam.isEmpty())key+="_"+c.srcParam.toUpper();
+        if(!m_onlineValues.contains(key))continue;
+        const auto value=m_onlineValues[key];if(value.metaType().id()!=QMetaType::Bool)continue;
+        pen.setColor(value.toBool()?QColor("#16a34a"):QColor("#6b7280"));painter->setPen(pen);
+        painter->drawPath(c.wire->sceneTransform().map(c.wire->path()));
+    }
+    painter->restore();
 }

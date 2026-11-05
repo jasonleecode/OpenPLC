@@ -1,9 +1,10 @@
 /* Minimal C library implementations for ARM Cortex-M0+ bare metal */
 
 #include <stdint.h>
+#include <stddef.h>
 
 /* memcpy implementation */
-void *memcpy(void *dest, const void *src, unsigned long n) {
+void *memcpy(void *dest, const void *src, size_t n) {
     unsigned char *d = (unsigned char *)dest;
     const unsigned char *s = (const unsigned char *)src;
     
@@ -15,7 +16,7 @@ void *memcpy(void *dest, const void *src, unsigned long n) {
 }
 
 /* memset implementation */
-void *memset(void *s, int c, unsigned long n) {
+void *memset(void *s, int c, size_t n) {
     unsigned char *p = (unsigned char *)s;
     
     while (n--) {
@@ -26,7 +27,7 @@ void *memset(void *s, int c, unsigned long n) {
 }
 
 /* memcmp implementation */
-int memcmp(const void *s1, const void *s2, unsigned long n) {
+int memcmp(const void *s1, const void *s2, size_t n) {
     const unsigned char *p1 = (const unsigned char *)s1;
     const unsigned char *p2 = (const unsigned char *)s2;
     
@@ -42,8 +43,8 @@ int memcmp(const void *s1, const void *s2, unsigned long n) {
 }
 
 /* strlen implementation */
-unsigned long strlen(const char *s) {
-    unsigned long len = 0;
+size_t strlen(const char *s) {
+    size_t len = 0;
     
     while (*s++) {
         len++;
@@ -64,17 +65,12 @@ char *strcpy(char *dest, const char *src) {
 }
 
 /* strncpy implementation */
-char *strncpy(char *dest, const char *src, unsigned long n) {
+char *strncpy(char *dest, const char *src, size_t n) {
     char *d = dest;
     
-    while (n-- && (*d++ = *src++)) {
-        ;
-    }
-    
-    while (n--) {
-        *d++ = '\0';
-    }
-    
+    while (n && *src) { *d++ = *src++; --n; }
+    while (n) { *d++ = '\0'; --n; }
+
     return dest;
 }
 
@@ -89,15 +85,7 @@ int strcmp(const char *s1, const char *s2) {
 }
 
 /* strncmp implementation */
-int strncmp(const char *s1, const char *s2, unsigned long n) {
-    while (n-- && *s1 && (*s1 == *s2)) {
-        s1++;
-        s2++;
-    }
-    
-    if (n == 0) {
-        return 0;
-    }
-    
-    return (unsigned char)*s1 - (unsigned char)*s2;
+int strncmp(const char *s1, const char *s2, size_t n) {
+    while (n && *s1 && (*s1 == *s2)) { ++s1; ++s2; --n; }
+    return n ? (unsigned char)*s1 - (unsigned char)*s2 : 0;
 }

@@ -6,6 +6,7 @@
 
 /* matiec runtime globals required by iec_std_lib */
 TIME __CURRENT_TIME;
+static uint32_t previous_ms;static uint64_t elapsed_ms;
 BOOL __DEBUG = 0;
 
 /* matiec config interface (defined in config.c / resource*.c) */
@@ -26,18 +27,26 @@ static void user_ram_init(void) {
 static const SystemAPI_t *g_api  = 0;
 static unsigned long      s_tick = 0u;
 
+extern int tizi_debug(uint8_t, uint16_t, uint8_t*, uint16_t*);
 static void setup(const SystemAPI_t *api) {
     user_ram_init();
     g_api = api;
+    previous_ms=0;elapsed_ms=0;
     config_init__();
-    g_api->uart_puts("UserLogic B: PLC ready\r\n");
+
 }
 
+int tizi_get_di(int i){return g_api->get_di((uint8_t)i);}
+void tizi_set_do(int i,int v){g_api->set_do((uint8_t)i,v!=0);}
+extern void plc_read_inputs(void),plc_write_outputs(void);
 static void loop(void) {
     unsigned int ms = g_api->get_tick_ms();
-    __CURRENT_TIME.tv_sec  = (long)(ms / 1000u);
-    __CURRENT_TIME.tv_nsec = (long)((ms % 1000u) * 1000000u);
+    elapsed_ms+=(uint32_t)(ms-previous_ms);previous_ms=ms;
+    __CURRENT_TIME.tv_sec  = (long)(elapsed_ms / 1000u);
+    __CURRENT_TIME.tv_nsec = (long)((elapsed_ms % 1000u) * 1000000u);
+    plc_read_inputs();
     config_run__(s_tick++);
+    plc_write_outputs();
 }
 
 /* Interface table: MUST be first in .user_header section at 0x00004000 */
@@ -48,5 +57,6 @@ const UserLogic_t user_api __attribute__((section(".user_header"))) = {
     .loop     = loop,
     .di_count = PLC_DI_COUNT,
     .do_count = PLC_DO_COUNT,
-    .scan_ms  = 0u,   /* 0 = use Runtime A default scan period */
+    .debug = tizi_debug,
+    .scan_ms  = TIZI_GENERATED_SCAN_MS,
 };

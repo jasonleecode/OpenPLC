@@ -48,3 +48,9 @@ editor/tools/wasm/.wasi-install-*/
 
 # Python regression tooling
 __pycache__/
+
+runtime/build-host*/
+runtime/tizi-state/
+runtime/user_logic/build/
+runtime/user_logic/user_logic.bin
+runtime/user_logic/user_logic.elf

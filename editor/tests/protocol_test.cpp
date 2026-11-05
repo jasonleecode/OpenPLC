@@ -1,6 +1,11 @@
 #include <QtTest>
 #include <QtEndian>
 #include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QFile>
+#include "../src/comm/DeviceDebugSession.h"
 #include "../src/comm/PlcProtocol.h"
 #include "../src/comm/IPlcTransport.h"
 #include "../src/comm/TcpTransport.h"
@@ -44,6 +49,84 @@ public:
 class ProtocolTest : public QObject {
     Q_OBJECT
 private slots:
+    void productionRuntime_data(){QTest::addColumn<QString>("mode");QTest::newRow("NCC")<<QString("NCC");QTest::newRow("XCODE")<<QString("XCODE");}
+    void productionRuntime(){
+        QFETCH(QString,mode);
+        const auto binary=qEnvironmentVariable("TIZI_RUNTIME_BIN"),image=qEnvironmentVariable(qPrintable("TIZI_RUNTIME_"+mode));
+        if(binary.isEmpty() || image.isEmpty())QSKIP("Set TIZI_RUNTIME_BIN and TIZI_RUNTIME_NCC/XCODE for real runtime integration");
+        QTemporaryDir dir;QProcess server;server.start(binary,{"--port","0","--store",dir.path(),"--inputs","1"});
+        QVERIFY(server.waitForStarted());QVERIFY(server.waitForReadyRead(5000));const auto line=QString::fromUtf8(server.readAllStandardOutput());
+        auto match=QRegularExpression("127.0.0.1:(\\d+)").match(line);QVERIFY2(match.hasMatch(),qPrintable(line));const int port=match.captured(1).toInt();
+        struct Stop {QProcess& p;~Stop(){p.terminate();if(!p.waitForFinished(3000)){p.kill();p.waitForFinished();}}} stop{server};
+        TcpTransport transport;transport.setHost("127.0.0.1");transport.setPort(port);QVERIFY(transport.open());
+        {
+            PlcProtocol protocol(&transport);protocol.enableV2();QSignalSpy completed(&protocol,&PlcProtocol::downloadComplete),failed(&protocol,&PlcProtocol::downloadFailed);
+            QFile f(image);QVERIFY(f.open(QFile::ReadOnly));protocol.downloadBinary(f.readAll());
+            QTRY_VERIFY_WITH_TIMEOUT(completed.count()+failed.count()>0,15000);
+            QVERIFY2(failed.isEmpty(),failed.isEmpty()?"":qPrintable(failed.first().first().toString()));QCOMPARE(completed.count(),1);
+            QByteArray wrong(32,0);qToLittleEndian<quint32>(0xdeadbeef,wrong.data());qToLittleEndian<quint32>(2,wrong.data()+4);
+            protocol.downloadBinary(wrong);QTRY_COMPARE(failed.count(),1);QVERIFY(failed.first().first().toString().contains("no erase performed"));
+
+        }
+        transport.close();QTest::qWait(30);
+        DeviceDebugSession session;QStringList errors;QVector<SimDebugValue> values;QString state;
+        connect(&session,&DeviceDebugSession::errorOccurred,this,[&](const QString&e){errors<<e;});
+        connect(&session,&DeviceDebugSession::valuesChanged,this,[&](const auto&v){values=v;});
+        connect(&session,&DeviceDebugSession::runStateChanged,this,[&](const auto&s){state=s;});
+        QVERIFY(session.connectTo(QString("tcp://127.0.0.1:%1").arg(port)));QTRY_VERIFY_WITH_TIMEOUT(session.isConnected(),5000);QTRY_VERIFY(values.size()>=4);QVERIFY(session.coherentSnapshots());
+        QString name;for(const auto&v:values)if(v.name.endsWith(".COUNT"))name=v.name;QVERIFY(!name.isEmpty());session.watchVariable(name);
+        auto value=[&](){for(const auto&v:values)if(v.name==name)return v.value.toInt();return -1;};
+        session.control("step");QTRY_COMPARE(value(),1);QTRY_COMPARE(state,QString("Paused"));QVERIFY(session.snapshotTick()>0);
+        session.writeVariable(name,42,true);QTRY_COMPARE(value(),42);session.control("start");QTRY_COMPARE(state,QString("Running"));QTest::qWait(300);QCOMPARE(value(),42);
+        session.control("pause");QTRY_COMPARE(state,QString("Paused"));session.releaseVariable(name);session.control("step");QTRY_COMPARE(value(),43);
+        session.control("reset");QTRY_COMPARE(value(),0);session.setPauseCondition(name,">=",3);session.control("start");QTRY_COMPARE(value(),3);QTRY_COMPARE(state,QString("Paused"));
+        QVERIFY2(errors.isEmpty(),qPrintable(errors.join("; ")));session.disconnectDevice();
+        QVERIFY(session.connectTo(QString("tcp://127.0.0.1:%1").arg(port)));QTRY_VERIFY(session.isConnected());session.disconnectDevice();
+    }
+    void deviceDebug() {
+        QTcpServer server;QVERIFY2(server.listen(QHostAddress::LocalHost),qPrintable(server.errorString()));
+        bool drop=false,legacy=false,running=false,forced=false;QByteArray value(4,0),buildId(32,'B');
+        connect(&server,&QTcpServer::newConnection,this,[&]{
+            auto* socket=server.nextPendingConnection();auto pending=QSharedPointer<QByteArray>::create();
+            connect(socket,&QTcpSocket::readyRead,socket,[&,socket,pending]{
+                *pending+=socket->readAll();
+                while(pending->size()>=5) {
+                    const int n=quint8((*pending)[2])+(quint8((*pending)[3])<<8);if(pending->size()<n+5)return;
+                    const int cmd=quint8((*pending)[1]);const auto data=pending->mid(4,n);pending->remove(0,n+5);if(drop)continue;
+                    QByteArray response(1,char(6));
+                    if(cmd==1)response=frame(1,"debug target");
+                    else if(cmd==0x20){QByteArray info(4,0);info[0]=1;info[1]=11;info[2]=1;info+=buildId;response=legacy?QByteArray(1,char(21)):frame(cmd,info);}
+                    else if(cmd==0x26){QByteArray symbol(3,0);symbol[0]=2;symbol[1]=4;symbol+="main.FB.RESET";response=frame(cmd,symbol);}
+                    else if(cmd==0x10){QByteArray status(5,0);status[0]=running;response=frame(cmd,status);}
+                    else if(cmd==0x12)response=frame(cmd,QByteArray(2,0));
+                    else if(cmd==0x21)response=frame(cmd,QByteArray(1,char(forced))+value);
+                    else if(cmd==0x22 || cmd==0x23){if(data.size()!=6)response=QByteArray(1,char(21));else{value=data.mid(2);forced=cmd==0x23;}}
+                    else if(cmd==0x24)forced=false;
+                    else if(cmd==0x11)running=data[0]!=0;
+                    else if(cmd==0x25){if(data[0]==0){value.fill(0);forced=false;}else if(!forced)qToLittleEndian<quint32>(qFromLittleEndian<quint32>(value.constData())+1,value.data());}
+                    socket->write(response.left(2));socket->write(response.mid(2));
+                }
+            });
+        });
+        DeviceDebugSession session;QVector<SimDebugValue> values;QString state;
+        connect(&session,&DeviceDebugSession::valuesChanged,this,[&](const auto& v){values=v;});
+        connect(&session,&DeviceDebugSession::runStateChanged,this,[&](const auto& s){state=s;});
+        QSignalSpy errors(&session,&DeviceDebugSession::errorOccurred);
+        const auto uri=QString("tcp://127.0.0.1:%1?protocol=legacy").arg(server.serverPort());
+        QVERIFY(session.connectTo(uri,buildId));QTRY_VERIFY(session.isConnected());QTRY_COMPARE(values.size(),1);
+        QCOMPARE(values[0].name,QString("main.FB.RESET"));
+        session.writeVariable("main.FB.RESET",17,true);QTRY_VERIFY(forced);QTRY_VERIFY(values[0].forced);QCOMPARE(values[0].value.toInt(),17);
+        session.control("step");QTest::qWait(100);QCOMPARE(qFromLittleEndian<quint32>(value.constData()),quint32(17));
+        session.releaseVariable("main.FB.RESET");session.control("step");QTRY_COMPARE(values[0].value.toInt(),18);
+        session.control("start");QTRY_COMPARE(state,QString("Running"));session.control("stop");QTRY_COMPARE(state,QString("Stopped"));
+        session.control("reset");QTRY_COMPARE(values[0].value.toInt(),0);
+        session.control("coldStart");QTRY_COMPARE(state,QString("Running"));session.control("stop");QTRY_COMPARE(state,QString("Stopped"));
+        QVERIFY(errors.isEmpty());drop=true;QTRY_VERIFY_WITH_TIMEOUT(!session.isConnected(),3500);QTRY_VERIFY(values.isEmpty());
+        drop=false;errors.clear();QVERIFY(session.connectTo(uri,QByteArray(32,'X')));QTRY_VERIFY(!errors.isEmpty());QVERIFY(!session.isConnected());
+        session.disconnectDevice();legacy=true;QVERIFY(session.connectTo(uri,buildId));QTRY_VERIFY(session.isConnected());QVERIFY(!session.symbolsAvailable());
+        session.control("step");QTRY_VERIFY(errors.last()[0].toString().contains("does not support"));
+        session.disconnectDevice();
+    }
     void download_data() {
         QTest::addColumn<int>("size");QTest::addColumn<int>("capacity");QTest::addColumn<int>("modes");QTest::addColumn<int>("legacy");QTest::addColumn<bool>("malformed");QTest::addColumn<bool>("success");
         QTest::newRow("large wasm")<<100001<<1048576<<7<<0<<false<<true;

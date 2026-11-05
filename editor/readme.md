@@ -10,7 +10,7 @@
 - **PLCopen XML 兼容**：可直接打开 Beremiz 导出的 `.xml` 项目文件
 - **完整编译流水线**：PLCopen → ST → matiec iec2c → C 代码 → NCC/XCODE 目标产物
 - **双模式编译**：NCC（原生机器码）/ XCODE（WebAssembly 字节码）
-- **SmartSim 双后端仿真**：NCC 原生执行，XCODE 通过 WAMR 执行字节码；支持基础类型监视、强制值、暂停/单步与 SFC step 值。XCODE 依赖本机 WASI-SDK 和 WAMR，见 [工具说明](tools/README.md)
+- **SmartSim 双后端仿真**：NCC 原生执行，XCODE 通过 WAMR 执行字节码；支持 20 种标量、多资源/实例监视、扫描内强制、暂停/单步、条件暂停、趋势和 LD/FBD/SFC 在线显示；真实 Serial/TCP 调试、程序身份校验及设备升级要求见 [Debug 说明](../docs/editor-debug.md)。XCODE 依赖本机 WASI-SDK 和 WAMR，见 [工具说明](tools/README.md)
 - **Driver 架构**：通过 `driver.json` 描述目标硬件，一个文件配置编译器、链接脚本、模板
 - **下载支持**：通过串口 / TCP 将编译产物下载到 PLC 设备的 B 区
 - **Undo/Redo**：图形编辑器支持完整的撤销/重做历史
@@ -151,3 +151,7 @@ editor/tools/wasm/wasi-sdk/
 | `.xml` | PLCopen XML（Beremiz 兼容） |
 
 两种格式均可通过 File → Open 直接打开。
+
+### Runtime v2 在线连接
+
+Linux NCC Build 现在生成 `.so` 模块，由通用 Runtime 加载；XCODE 生成 `.xcode.bin`。连接默认使用 v2 协议，旧固件需显式在 URI 添加 `protocol=legacy`。真实 Runtime 的 TCP/串口、下载、快照与故障恢复用法见 [Runtime README](../runtime/readme.md) 和 [协议文档](../docs/runtime-v2.md)。

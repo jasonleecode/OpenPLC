@@ -79,6 +79,8 @@ set(PROJECT_SOURCES
     src/core/compiler/StGenerator.h
     src/core/compiler/StGenerator.cpp
     src/core/compiler/GraphTypes.h
+    src/comm/DeviceDebugSession.h
+    src/comm/DeviceDebugSession.cpp
     src/sim/simdebugsession.h
     src/sim/simdebugsession.cpp
     src/sim/smartsim.h
@@ -190,9 +192,9 @@ if(TIZI_BUILD_TESTS)
     target_compile_definitions(TiZiPersistenceTests PRIVATE ${EDITOR_DEFINITIONS}
         TIZI_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(TiZiPersistenceTests PRIVATE ${EDITOR_LIBRARIES} Qt6::Test)
-    add_executable(TiZiProtocolTests tests/protocol_test.cpp src/comm/PlcProtocol.cpp src/comm/TcpTransport.cpp src/comm/IPlcTransport.h)
+    add_executable(TiZiProtocolTests tests/protocol_test.cpp src/comm/DeviceDebugSession.cpp src/comm/SerialTransport.cpp src/sim/simdebugsession.cpp src/comm/PlcProtocol.cpp src/comm/TcpTransport.cpp src/comm/IPlcTransport.h)
     target_compile_definitions(TiZiProtocolTests PRIVATE TIZI_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(TiZiProtocolTests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+    target_link_libraries(TiZiProtocolTests PRIVATE Qt6::Core Qt6::Network Qt6::SerialPort Qt6::Test)
     add_test(NAME editor_protocol COMMAND TiZiProtocolTests)
     set_tests_properties(editor_protocol PROPERTIES TIMEOUT 60)
     add_test(NAME editor_persistence COMMAND TiZiPersistenceTests)

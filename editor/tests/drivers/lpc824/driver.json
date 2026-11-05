@@ -47,7 +47,7 @@
         "objcopy": "arm-none-eabi-objcopy",
         "format": "binary",
         "output_suffix": ".bin",
-        "max_size_bytes": 16384
+        "max_size_bytes": 16128
       }
     }
   }

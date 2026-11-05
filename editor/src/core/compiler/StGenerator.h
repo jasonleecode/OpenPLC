@@ -20,7 +20,7 @@ public:
     static QString fromFile(const QString& xmlFilePath);
 
     /// 将 PLCopen XML 字符串转换为 ST 文本
-    static QString fromXml(const QString& xmlContent);
+    static QString fromXml(const QString& xmlContent,bool debug=false);
 
     /// 最后一次调用的错误信息（为空表示成功）
     static QString lastError();

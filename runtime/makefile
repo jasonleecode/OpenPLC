@@ -2,19 +2,7 @@
 #
 # 构建目标：firmware.bin → 烧录到 Flash A (0x00000000, 16KB)
 #
-# 构建模式（MODE 变量）：
-#   MODE=NCC    (默认) Native Code Compiler — B 区为 arm-none-eabi-gcc 编译的原生 ARM 固件
-#   LPC824 does not support XCODE; capable targets integrate app/xcode_runner.c.
-#
-# 示例：
-#   make                    → NCC 模式
-#   make user               → 构建 UserLogic B（NCC）
-#   make user MODE=NCC      → 构建 LPC824 UserLogic B
-
-# -----------------------------------------------------------------------
-# 构建模式选择
-# -----------------------------------------------------------------------
-MODE ?= NCC
+# LPC824 NCC board build. Portable NCC/XCODE runtime: cmake -S . -B build-host
 
 # 输出目录
 OUTPUT_DIR := build
@@ -29,16 +17,14 @@ CXX  = $(TRGT)g++
 CP   = $(TRGT)objcopy
 DUMP = $(TRGT)objdump
 
-# WAMR 仓库路径（XCODE 模式使用；可通过命令行覆盖）
-WAMR_ROOT ?= ../library/wasm
 
 # -----------------------------------------------------------------------
 # 编译选项（公共）
 # -----------------------------------------------------------------------
 CFLAGS   = -mcpu=cortex-m0plus -mthumb -mfloat-abi=soft
 CFLAGS  += -I./ -I./bsp -I./bsp/include -I./bsp/lpc_chip
-CFLAGS  += -Os -ggdb
-CFLAGS  += -ffunction-sections -fdata-sections
+CFLAGS  += -Os -ggdb -Iinclude -DTZ_SNAPSHOT_BYTES=256 -fstack-usage
+CFLAGS  += -ffunction-sections -fdata-sections -MMD -MP
 CFLAGS  += -Wall -Wextra
 CXXFLAGS = $(CFLAGS) -fno-rtti -fno-exceptions
 
@@ -54,18 +40,13 @@ vpath %.h bsp/lpc_chip bsp/include app
 # -----------------------------------------------------------------------
 # NCC 模式（默认）：原生 ARM 代码，UserLogic_t 接口表
 # -----------------------------------------------------------------------
-ifeq ($(MODE), NCC)
-    CFLAGS += -DNCC_MODE=1
-    $(info [Mode] NCC — UserLogic B is native ARM code.)
-endif
-
 # -----------------------------------------------------------------------
 # Runtime A 源文件列表（两种模式共用）
 # -----------------------------------------------------------------------
 SOURCE_FILES := \
-    app/main.c        \
+    platforms/lpc824/main.c        \
     app/libutil.c     \
-    app/runtime.c     \
+    core/runtime.c     \
     gcc_startup_lpc82x.c  \
     board_sysinit.c   \
     board.c           \
@@ -104,11 +85,6 @@ SOURCE_FILES := \
     wkt_8xx.c         \
     wwdt_8xx.c
 
-# XCODE 模式追加 WAMR 源文件和 xcode_runner
-ifeq ($(MODE), XCODE)
-    SOURCE_FILES += $(WAMR_SOURCES) $(XCODE_SOURCES)
-endif
-
 # 目标文件列表（保留子目录路径）
 OBJECT_FILES := $(addprefix $(OUTPUT_DIR)/, $(patsubst %.c, %.o, $(SOURCE_FILES)))
 
@@ -119,7 +95,7 @@ OBJECT_FILES := $(addprefix $(OUTPUT_DIR)/, $(patsubst %.c, %.o, $(SOURCE_FILES)
 
 all: $(OUTPUT_DIR) firmware.elf firmware.bin
 	@echo ""
-	@echo "=== Runtime A build complete [MODE=$(MODE)] ==="
+	@echo "=== Runtime A build complete [LPC824 / NCC / protocol v2] ==="
 	@$(TRGT)size firmware.elf
 	@echo "Binary: firmware.bin  (flash to 0x00000000)"
 
@@ -165,3 +141,5 @@ dump: firmware.elf
 clean:
 	@rm -f *.o *.elf *.bin *.s
 	@rm -rf $(OUTPUT_DIR)
+
+-include $(OBJECT_FILES:.o=.d)

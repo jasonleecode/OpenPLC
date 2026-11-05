@@ -7,6 +7,7 @@
 #include <QString>
 #include <QTimer>
 #include <QtGlobal>
+#include <QVariant>
 
 // LadderScene 是基类，同时提供 EditorMode、编辑状态、undo stack
 #include "LadderScene.h"
@@ -43,6 +44,7 @@ public:
     // 序列化场景 → "FBD\n<FBD>...</FBD>"（同步 item 位置后返回）
     QString toXmlString();
 
+    void setOnlineValues(const QMap<QString,QVariant>& values);
     void setMode(EditorMode mode) override;
     bool isSfc() const { return m_bodyLanguage == "SFC"; }
     void addSfcItem(const QString& tag, const QPointF& pos);
@@ -61,6 +63,8 @@ protected:
     void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
 
 private:
+    QMap<QString,QVariant> m_onlineValues;
+    void paintOnline(QPainter* painter) const;
     // ── PLCopen XML 渲染 ──────────────────────────────────────
     void buildFbd(const QDomElement& body);
     void buildSfc(const QDomElement& body);

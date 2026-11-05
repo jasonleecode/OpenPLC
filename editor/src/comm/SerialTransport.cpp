@@ -17,7 +17,7 @@ SerialTransport::SerialTransport(QObject* parent)
 
 SerialTransport::~SerialTransport()
 {
-    if (m_serial->isOpen()) m_serial->close();
+    if (m_serial->isOpen()) { if(m_serial->bytesToWrite())m_serial->waitForBytesWritten(250);m_serial->close(); }
 }
 
 void SerialTransport::setPort(const QString& portName) { m_portName = portName; }
@@ -44,7 +44,7 @@ bool SerialTransport::open()
 
 void SerialTransport::close()
 {
-    if (m_serial->isOpen()) m_serial->close();
+    if (m_serial->isOpen()) { if(m_serial->bytesToWrite())m_serial->waitForBytesWritten(250);m_serial->close(); }
 }
 
 bool SerialTransport::isOpen() const { return m_serial->isOpen(); }

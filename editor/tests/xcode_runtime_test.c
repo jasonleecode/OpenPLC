@@ -28,6 +28,21 @@ int main(int argc,char**argv) {
                 if(!strcmp(argv[2],"io")) CHECK(output==(input && ((i+1)%2==0)));
             }
             if(!strcmp(argv[2],"io")) CHECK(reads==100 && writes==100);
+            uint8_t buffer[264];uint16_t n=0;
+            CHECK(xcode_debug_request(0x20,0,buffer,&n));CHECK(n==36 && buffer[0]==1);
+            unsigned count=buffer[2]|((unsigned)buffer[3]<<8);CHECK(count>0);
+            for(unsigned j=0;j<count;j++) {
+                n=0;CHECK(xcode_debug_request(0x26,j,buffer,&n));CHECK(n>3);
+                if(n==13 && !memcmp(buffer+3,"main.COUNT",10) && buffer[0]==2) {
+                    n=4;buffer[0]=10;buffer[1]=buffer[2]=buffer[3]=0;CHECK(xcode_debug_request(0x23,j,buffer,&n));
+                    CHECK(xcode_runner_loop(1100));n=0;CHECK(xcode_debug_request(0x21,j,buffer,&n));CHECK(n==5 && buffer[0]==1 && buffer[1]==10);
+                    n=0;CHECK(xcode_debug_request(0x24,j,buffer,&n));CHECK(xcode_runner_loop(1110));
+                    n=0;CHECK(xcode_debug_request(0x21,j,buffer,&n));CHECK(buffer[0]==0 && buffer[1]==11);
+                    n=5;buffer[0]=3;buffer[1]=12;buffer[2]=buffer[3]=buffer[4]=0;CHECK(xcode_debug_request(0x27,j,buffer,&n));
+                    CHECK(xcode_runner_loop(1120));n=0;CHECK(xcode_debug_request(0x28,0,buffer,&n));
+                    n=0;CHECK(xcode_debug_request(0x27,65535,buffer,&n));
+                }
+            }
             CHECK(!memcmp(original,image,size));
             xcode_runner_shutdown(); CHECK(!xcode_runner_loop(1000));
         }

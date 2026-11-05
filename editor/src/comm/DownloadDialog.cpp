@@ -1,3 +1,5 @@
+#include <QUrl>
+#include <QUrlQuery>
 #include "DownloadDialog.h"
 #include "IPlcTransport.h"
 #include "SerialTransport.h"
@@ -164,7 +166,7 @@ void DownloadDialog::onBrowse()
 {
     QString path = QFileDialog::getOpenFileName(
         this, "Select Binary File", QString(),
-        "PLC Download Images (*.bin *.xcode.bin);;All Files (*)");
+        "PLC Download Images (*.bin *.xcode.bin *.so);;All Files (*)");
     if (!path.isEmpty())
         m_binPathEdit->setText(path);
 }
@@ -244,6 +246,7 @@ void DownloadDialog::onDownload()
 
     // 创建协议
     m_protocol = new PlcProtocol(m_transport, this);
+    if(!m_legacy)m_protocol->enableV2(m_token);
     connect(m_protocol, &PlcProtocol::logMessage,
             this, &DownloadDialog::appendLog);
     connect(m_protocol, &PlcProtocol::downloadProgress,
@@ -297,7 +300,7 @@ DownloadDialog::inferBinaryKind(const QString& path, const QByteArray& data) con
 
     if (suffix.endsWith(".xcode.bin") || magic == PlcProtocol::XCODE_WASM_MAGIC)
         return BinaryKind::XcodeImage;
-    if (suffix.endsWith(".bin") || magic == PlcProtocol::USER_LOGIC_MAGIC)
+    if (suffix.endsWith(".bin") || data.startsWith("\177ELF") || magic == PlcProtocol::USER_LOGIC_MAGIC)
         return BinaryKind::NccImage;
     return BinaryKind::Unknown;
 }
@@ -307,7 +310,7 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
     const BinaryKind kind = inferBinaryKind(path, data);
     if (kind == BinaryKind::Unknown) {
         QMessageBox::critical(this, "Download",
-            "Unsupported download file. Select a .bin NCC image or a .xcode.bin XCODE image.");
+            "Unsupported download file. Select an NCC .so host module, ARM .bin image, or .xcode.bin bytecode image.");
         return false;
     }
 
@@ -325,6 +328,7 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
 
     if (kind == BinaryKind::NccImage) {
         const quint32 magic = readLe32(data, 0);
+        if(!m_legacy && data.startsWith("\177ELF") && data.size()>=64)return true;
         if (magic != PlcProtocol::USER_LOGIC_MAGIC) {
             QMessageBox::critical(this, "Download",
                 QString("Invalid NCC image.\n\n"
@@ -390,6 +394,7 @@ void DownloadDialog::onDownloadComplete()
     m_progress->setValue(100);
     m_progress->setFormat("Done");
 
+    if(m_protocol)m_protocol->closeSession();
     if (m_transport) m_transport->close();
 
     disconnect(m_btnDownload, nullptr, nullptr, nullptr);
@@ -399,11 +404,12 @@ void DownloadDialog::onDownloadComplete()
 
     appendLog(QString("[%1] Transfer successful.")
               .arg(QDateTime::currentDateTime().toString("hh:mm:ss")));
-    QMessageBox::information(this, "Download", "Program downloaded successfully!\nPLC has been restarted.");
+    QMessageBox::information(this, "Download", m_legacy?"Program downloaded successfully!\nPLC has been restarted.":"Program installed successfully.\nRuntime is stopped; use Run to start.");
 }
 
 void DownloadDialog::onDownloadFailed(const QString& reason)
 {
+    if(m_protocol)m_protocol->closeSession();
     if (m_transport) m_transport->close();
 
     disconnect(m_btnDownload, nullptr, nullptr, nullptr);
@@ -416,3 +422,12 @@ void DownloadDialog::onDownloadFailed(const QString& reason)
               .arg(reason));
     QMessageBox::critical(this, "Download Failed", reason);
 }
+
+void DownloadDialog::setTargetUri(const QString& uri) {
+    QUrl url(uri);
+    m_legacy=QUrlQuery(url).queryItemValue("protocol")=="legacy";m_token=QUrlQuery(url).queryItemValue("token").toUtf8();
+    if(url.scheme().compare("tcp",Qt::CaseInsensitive)==0){m_transportTabs->setCurrentIndex(1);m_hostEdit->setText(url.host());m_tcpPortSpin->setValue(url.port(6699));}
+    else if(url.scheme().compare("serial",Qt::CaseInsensitive)==0){m_transportTabs->setCurrentIndex(0);const auto port=url.path().isEmpty()?url.host():url.path();if(m_portCombo->findText(port)<0)m_portCombo->addItem(port);m_portCombo->setCurrentText(port);const auto baud=QUrlQuery(url).queryItemValue("baud");if(!baud.isEmpty())m_baudCombo->setCurrentText(baud);}
+}
+
+DownloadDialog::~DownloadDialog(){delete m_protocol;m_protocol=nullptr;if(m_transport)m_transport->close();}

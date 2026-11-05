@@ -1,0 +1,318 @@
+#include "tizi_runtime.h"
+static uint64_t now(TzRuntime*r)
+{
+    return r->platform.now_us(r->platform.context);
+}
+static uint8_t mode(TzRuntime*r)
+{
+    return r->engine.mode(r->engine.context);
+}
+static bool debug(TzRuntime*r, uint8_t op, uint16_t i, uint8_t*b, uint16_t*n)
+{
+    bool ok = mode(r) && r->engine.debug(r->engine.context, op, i, b, n);
+    if (!ok && r->engine.healthy && !r->engine.healthy(r->engine.context)) {
+        r->fault = TZ_FAULT;
+        r->state = TZ_ERROR;
+        r->platform.outputs_off(r->platform.context);
+    }
+    return ok;
+}
+static void release(TzRuntime*r)
+{
+    uint8_t b[264];
+    uint16_t n = 0;
+    debug(r, 0x29, 0, b, &n);
+    n = 0;
+    debug(r, 0x27, 65535, b, &n);
+}
+static void stop(TzRuntime*r, uint8_t state)
+{
+    r->state = state;
+    r->platform.outputs_off(r->platform.context);
+}
+static void expire(TzRuntime*r)
+{
+    release(r);
+    if (r->state == TZ_DOWNLOADING) r->platform.download_abort(r->platform.context);
+    if (r->platform.stop_on_disconnect || r->state == TZ_DOWNLOADING) stop(r, r->fault ? TZ_ERROR : mode(r) ? TZ_STOPPED : TZ_EMPTY);
+    r->session = 0;
+    r->owner = 0;
+    r->snapshot_length = 0;
+}
+void tz_runtime_disconnect(TzRuntime*r, uint32_t channel)
+{
+    if (r->session && r->owner == channel) expire(r);
+}
+void tz_runtime_init(TzRuntime*r, TzEngine e, TzPlatform p, uint32_t seed)
+{
+    memset(r, 0, sizeof *r);
+    r->engine = e;
+    r->platform = p;
+    r->session_counter = seed ? seed : 1;
+    r->state = r->fault ? TZ_ERROR : mode(r) ? TZ_STOPPED : TZ_EMPTY;
+    r->period_ms = mode(r) ? e.period_ms(e.context) : 10;
+    if (!r->period_ms) r->period_ms = 10;
+    r->platform.outputs_off(p.context);
+}
+static bool scan(TzRuntime*r, uint64_t periods)
+{
+    uint64_t start = now(r);
+    r->logical_ms += periods * r->period_ms;
+    if (!r->engine.scan(r->engine.context, r->logical_ms)) {
+        r->fault = TZ_FAULT;
+        stop(r, TZ_ERROR);
+        return false;
+    }
+    r->tick++;
+    uint64_t duration = now(r) - start;
+    r->scan_us = duration > UINT32_MAX ? UINT32_MAX : (uint32_t)duration;
+    if (duration > (uint64_t)r->period_ms * 1000) r->overruns++;
+    uint8_t ignored = 0;
+    uint16_t n = 0;
+    if (debug(r, 0x28, 0, &ignored, &n)) stop(r, TZ_PAUSED);
+    return true;
+}
+void tz_runtime_poll(TzRuntime*r)
+{
+    uint64_t t = now(r);
+    uint32_t ms = (uint32_t)(t / 1000);
+    if (r->session && (uint32_t)(ms - r->last_seen_ms) > TZ_LEASE_MS) expire(r);
+    if (r->state != TZ_RUNNING || t < r->next_us) return;
+    uint64_t period = (uint64_t)r->period_ms * 1000, late = (t - r->next_us) / period;
+    r->overruns += (uint32_t)(late > UINT32_MAX ? UINT32_MAX : late);
+    r->next_us += (late + 1) * period;
+    scan(r, late + 1);
+}
+static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
+{
+    uint8_t *b = a->data;
+    uint16_t n = 0;
+    const uint8_t *p = q->data;
+    unsigned len = q->length;
+    if (r->state == TZ_DOWNLOADING && q->command != TZ_DOWNLOAD_WRITE && q->command != TZ_DOWNLOAD_COMMIT &&
+        q->command != TZ_DOWNLOAD_ABORT && q->command != TZ_CLOSE && q->command != 0x10 &&
+        q->command != 1) return TZ_BUSY;
+    switch (q->command) {
+    case 1: if (len) return TZ_INVALID;
+    memcpy(b, "TiZi Runtime 2", 14);
+        a->length = 14;
+        return TZ_OK;
+    case TZ_CLOSE: if (len) return TZ_INVALID;
+    expire(r);
+        return TZ_OK;
+    case 0x13: if (len) return TZ_INVALID;
+    memcpy(b, "TZCP", 4);
+        b[4] = 1;
+        b[5] = r->platform.modes | 4;
+        tz_p16(b + 6, 256);
+        tz_p32(b + 8, 0);
+        tz_p32(b + 12, r->platform.image_limit);
+        a->length = 16;
+        return TZ_OK;
+    case 0x10:
+        if (len) return TZ_INVALID;
+        b[0] = r->state;
+        tz_p32(b + 1, r->scan_us);
+        tz_p64(b + 5, r->tick);
+        tz_p64(b + 13, r->logical_ms * 1000000);
+        tz_p32(b + 21, r->overruns);
+        tz_p32(b + 25, r->period_ms);
+        tz_p16(b + 29, r->fault);
+        a->length = 31;
+        return TZ_OK;
+    case 0x12: if (len) return TZ_INVALID;
+    r->platform.read_io(r->platform.context, b, b + 1);
+        a->length = 2;
+        return TZ_OK;
+    case 0x11:
+        if (len != 1 || p[0] > 2) return TZ_INVALID;
+        if (!mode(r)) return TZ_NO_PROGRAM;
+        if (p[0] == 1) {
+            if (r->fault) return TZ_FAULT;
+            r->state = TZ_RUNNING;
+            r->next_us = now(r) + (uint64_t)r->period_ms * 1000;
+        }
+        else stop(r, r->fault ? TZ_ERROR : p[0] == 2 ? TZ_PAUSED : TZ_STOPPED);
+        return TZ_OK;
+    case 0x25:
+        if (len != 1 || p[0] > 1) return TZ_INVALID;
+        if (!mode(r)) return TZ_NO_PROGRAM;
+        if (p[0]) {
+            if (r->fault) return TZ_FAULT;
+            stop(r, TZ_PAUSED);
+            return scan(r, 1) ? TZ_OK : TZ_FAULT;
+        }
+        release(r);
+        stop(r, TZ_STOPPED);
+        if (!r->engine.reset(r->engine.context)) {
+            r->fault = TZ_FAULT;
+            stop(r, TZ_ERROR);
+            return TZ_FAULT;
+        }
+        r->tick = r->logical_ms = 0;
+        r->fault = 0;
+        r->overruns = 0;
+        r->scan_us = 0;
+        return TZ_OK;
+    case 0x20: if (len) return TZ_INVALID;
+    if (!mode(r)) return TZ_NO_PROGRAM;
+    if (!debug(r, 0x20, 0, b, &n)) return r->fault ? TZ_FAULT : TZ_UNSUPPORTED;
+    a->length = n;
+        return TZ_OK;
+    case 0x21: case 0x22: case 0x23: case 0x24: case 0x26: case 0x27: case 0x29: {
+        if (!mode(r)) return TZ_NO_PROGRAM;
+        if (len < 2 || len > 266) return TZ_INVALID;
+        if ((q->command == 0x21 || q->command == 0x24 || q->command == 0x26 || q->command == 0x29) &&
+            len != 2) return TZ_INVALID;
+        n = (uint16_t)(len - 2);
+        memcpy(b, p + 2, n);
+        if (!debug(r, q->command, tz_u16(p), b, &n)) return r->fault ? TZ_FAULT : TZ_INVALID;
+        if (n > 264) return TZ_FAULT;
+        a->length = n;
+        return TZ_OK;
+    }
+    case TZ_SNAPSHOT: {
+        r->snapshot_length = 0;
+        if (!mode(r)) return TZ_NO_PROGRAM;
+        if (len % 2 || len > TZ_PAYLOAD) return TZ_INVALID;
+        uint32_t used = 2;
+        tz_p16(r->snapshot, (uint16_t)(len / 2));
+        for (unsigned j = 0; j < len; j += 2) {
+            uint16_t index = tz_u16(p + j);
+            n = 0;
+            if (!debug(r, 0x21, index, b, &n)) return r->fault ? TZ_FAULT : TZ_INVALID;
+            if (n > 264 || used + 4 + n > TZ_SNAPSHOT_BYTES) return TZ_LIMIT;
+            tz_p16(r->snapshot + used, index);
+            tz_p16(r->snapshot + used + 2, n);
+            memcpy(r->snapshot + used + 4, b, n);
+            used += 4 + n;
+        }
+        r->snapshot_length = used;
+        tz_p32(b, used);
+        tz_p64(b + 4, r->tick);
+        tz_p64(b + 12, r->logical_ms * 1000000);
+        a->length = 20;
+        return TZ_OK;
+    }
+    case TZ_SNAPSHOT_READ: {
+        if (len != 4) return TZ_INVALID;
+        uint32_t off = tz_u32(p);
+        if (!r->snapshot_length || off >= r->snapshot_length) return TZ_INVALID;
+        uint32_t size = r->snapshot_length - off;
+        if (size > TZ_PAYLOAD) size = TZ_PAYLOAD;
+        memcpy(b, r->snapshot + off, size);
+        a->length = (uint16_t)size;
+        return TZ_OK;
+    }
+    case TZ_DOWNLOAD_BEGIN:
+        if (len != 9 || !(p[0] & r->platform.modes) || (p[0] != 1 && p[0] != 2)) return TZ_UNSUPPORTED;
+        if (!tz_u32(p + 1) || tz_u32(p + 1) > r->platform.image_limit) return TZ_LIMIT;
+        release(r);
+        stop(r, TZ_DOWNLOADING);
+        r->image_size = tz_u32(p + 1);
+        r->image_expected_crc = tz_u32(p + 5);
+        r->image_offset = 0;
+        r->image_crc = ~0u;
+        if (!r->platform.download_begin(r->platform.context, p[0], r->image_size)) {
+            stop(r, r->fault ? TZ_ERROR : mode(r) ? TZ_STOPPED : TZ_EMPTY);
+            return TZ_IO;
+        }
+        return TZ_OK;
+    case TZ_DOWNLOAD_WRITE:
+        if (r->state != TZ_DOWNLOADING) return TZ_BUSY;
+        if (len < 5 || len > 260 || tz_u32(p) != r->image_offset ||
+            len - 4 > r->image_size - r->image_offset) return TZ_INVALID;
+        if (!r->platform.download_write(r->platform.context, r->image_offset, p + 4, (uint16_t)(len - 4))) return TZ_IO;
+        r->image_crc = tz_crc_update(r->image_crc, p + 4, len - 4);
+        r->image_offset += len - 4;
+        return TZ_OK;
+    case TZ_DOWNLOAD_COMMIT:
+        if (len || r->state != TZ_DOWNLOADING) return TZ_INVALID;
+        if (r->image_offset != r->image_size || ~r->image_crc != r->image_expected_crc) return TZ_IMAGE;
+        if (!r->platform.download_commit(r->platform.context, r->image_expected_crc)) {
+            r->platform.download_abort(r->platform.context);
+            stop(r, r->fault ? TZ_ERROR : mode(r) ? TZ_STOPPED : TZ_EMPTY);
+            return TZ_IMAGE;
+        }
+        r->tick = r->logical_ms = 0;
+        r->overruns = r->scan_us = r->fault = 0;
+        r->period_ms = r->engine.period_ms(r->engine.context);
+        if (!r->period_ms) r->period_ms = 10;
+        r->snapshot_length = 0;
+        stop(r, r->fault ? TZ_ERROR : mode(r) ? TZ_STOPPED : TZ_EMPTY);
+        return mode(r) ? TZ_OK : TZ_IMAGE;
+    case TZ_DOWNLOAD_ABORT: if (len) return TZ_INVALID;
+    r->platform.download_abort(r->platform.context);
+        stop(r, r->fault ? TZ_ERROR : mode(r) ? TZ_STOPPED : TZ_EMPTY);
+        return TZ_OK;
+    default: return TZ_UNSUPPORTED;
+    }
+}
+void tz_runtime_request(TzRuntime*r, uint32_t channel, const TzMessage*q, TzMessage*a)
+{
+    memset(a, 0, sizeof *a);
+    a->flags = TZ_REPLY;
+    a->command = q->command;
+    a->sequence = q->sequence;
+    a->session = q->session;
+    if (q->flags || q->status || !q->sequence || q->length > TZ_PAYLOAD) {
+        a->status = TZ_INVALID;
+        return;
+    }
+    tz_runtime_poll(r);
+    if (q->command == TZ_HELLO) {
+        size_t token = r->platform.access_token ? strlen(r->platform.access_token) : 0;
+        if (q->session || q->length != token || (token && memcmp(q->data, r->platform.access_token, token))) {
+            a->status = TZ_DENIED;
+            return;
+        }
+        if (r->session) {
+            if (r->owner == channel && q->sequence == r->last_sequence && r->cached.command == TZ_HELLO) {
+                *a = r->cached;
+                return;
+            }
+            a->status = TZ_BUSY;
+            return;
+        }
+        if (!++r->session_counter) ++r->session_counter;
+        r->session = r->session_counter;
+        r->owner = channel;
+        a->session = r->session;
+        a->data[0] = r->platform.modes;
+        tz_p16(a->data + 1, TZ_PAYLOAD);
+        tz_p32(a->data + 3, r->platform.image_limit);
+        tz_p32(a->data + 7, TZ_SNAPSHOT_BYTES);
+        a->data[11] = r->platform.di_count;
+        a->data[12] = r->platform.do_count;
+        tz_p16(a->data + 13, TZ_LEASE_MS);
+        a->data[15]=r->platform.native_format;
+        a->length = 16;
+        r->last_sequence = q->sequence;
+        r->last_request_crc = 0;
+        r->last_seen_ms = (uint32_t)(now(r) / 1000);
+        r->cached = *a;
+        return;
+    }
+    if (!r->session || q->session != r->session || channel != r->owner) {
+        a->status = TZ_SESSION;
+        return;
+    }
+    uint32_t hash = tz_crc_update(tz_crc(q->data, q->length), &q->command, 1);
+    if (q->sequence == r->last_sequence) {
+        if (hash == r->last_request_crc) {
+            *a = r->cached;
+            r->last_seen_ms = (uint32_t)(now(r) / 1000);
+        }
+        else a->status = TZ_SEQUENCE;
+        return;
+    }
+    if (q->sequence != r->last_sequence + 1) {
+        a->status = TZ_SEQUENCE;
+        return;
+    }
+    r->last_seen_ms = (uint32_t)(now(r) / 1000);
+    a->status = execute(r, q, a);
+    r->last_sequence = q->sequence;
+    r->last_request_crc = hash;
+    r->cached = *a;
+}

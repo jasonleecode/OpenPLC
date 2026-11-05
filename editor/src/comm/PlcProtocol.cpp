@@ -2,16 +2,106 @@
 #include "IPlcTransport.h"
 #include <QTimer>
 #include <QtEndian>
+#include <QRandomGenerator>
 
 PlcProtocol::PlcProtocol(IPlcTransport* transport, QObject* parent)
     : QObject(parent)
     , m_transport(transport)
     , m_timeoutTimer(new QTimer(this))
 {
+    m_clock.start();
+    m_sequence = QRandomGenerator::global()->bounded(1u, 0x7fffffffu);
     m_timeoutTimer->setSingleShot(true);
     connect(m_timeoutTimer, &QTimer::timeout, this, &PlcProtocol::onTimeout);
     connect(m_transport,    &IPlcTransport::dataReceived,
             this, &PlcProtocol::onDataReceived);
+}
+
+PlcProtocol::~PlcProtocol()
+{
+    closeSession();
+}
+void PlcProtocol::closeSession()
+{
+    if (m_v2 && m_session && m_transport->isOpen()) {
+        TzMessage q{};
+        q.command = TZ_CLOSE;
+        q.sequence = ++m_sequence;
+        q.session = m_session;
+        uint8_t bytes[TZ_ENCODED_MAX];
+        const auto n = tz_encode(&q, bytes);
+        m_transport->write(QByteArray(reinterpret_cast<char*>(bytes), int(n)));
+    }
+    m_session = 0;
+}
+void PlcProtocol::sendV2(uint8_t cmd, const QByteArray& data)
+{
+    if (data.size() > TZ_PAYLOAD) {
+        fail("Protocol payload exceeds limit");
+        return;
+    }
+    TzMessage q{};
+    q.command = cmd;
+    q.session = m_session;
+    q.sequence = ++m_sequence;
+    q.length = uint16_t(data.size());
+    memcpy(q.data, data.constData(), size_t(data.size()));
+    uint8_t b[TZ_ENCODED_MAX];
+    const auto n = tz_encode(&q, b);
+    m_wireCommand = cmd;
+    m_wireRequest = QByteArray(reinterpret_cast<char*>(b), int(n));
+    m_retries = 0;
+    // A retry uses the same transaction and the runtime replays its cached response.
+    armTimeout(cmd == TZ_DOWNLOAD_COMMIT ? 3500 : 1800);
+    if (!m_transport->write(m_wireRequest)) fail("Transport write failed");
+}
+void PlcProtocol::receiveV2(const TzMessage& a)
+{
+    if (a.flags != TZ_REPLY || a.sequence != m_sequence || a.command != m_wireCommand ||
+        m_wireRequest.isEmpty()) return;
+    if (a.command != TZ_HELLO && a.session != m_session) return;
+    m_timeoutTimer->stop();
+    m_wireRequest.clear();
+    if (a.status) {
+        static const char* errors[] =
+        {"OK", "Invalid request/value", "Unsupported command", "No program loaded", "Runtime is busy",
+         "Session expired or owned by another connection", "Access denied", "Storage/I/O failure",
+         "Invalid program image or CRC", "PLC execution fault", "Target capacity exceeded",
+         "Transaction sequence mismatch", "Timeout"};
+        m_rejection = QString("Runtime error %1: %2").arg(a.status).arg(
+            a.status < 13 ? errors[a.status] : "Unknown error");
+        if (a.command == TZ_HELLO || a.status == TZ_SESSION || a.status == TZ_SEQUENCE || a.status == TZ_DENIED) {
+            m_session = 0;
+            fail(m_rejection);
+            return;
+        }
+        if (m_dlStep != DlStep::Idle) {
+            const auto reason = m_rejection;
+            closeSession();
+            fail(reason);
+            return;
+        }
+        onResponse(false, a.command, {});
+        return;
+    }
+    if (a.command == TZ_HELLO) {
+        if (a.length != 16 || !a.session || tz_u16(a.data + 1) != TZ_PAYLOAD || tz_u16(a.data + 13) < 4000) {
+            fail("Incompatible Runtime v2 capabilities");
+            return;
+        }
+        m_session = a.session;
+        m_nativeFormat=a.data[15];
+        m_snapshotCapacity = tz_u32(a.data + 7);
+        if (m_snapshotCapacity < 2 || m_snapshotCapacity > 1024 * 1024) {
+            fail("Invalid snapshot capacity");
+            return;
+        }
+        sendV2(m_deferredCommand, m_deferredPayload);
+        return;
+    }
+    const QByteArray data(reinterpret_cast<const char*>(a.data), a.length);
+    // Legacy download state names are reused, but v2 always verifies framed command + transaction.
+    onResponse(true, (m_dlStep != DlStep::Idle && a.command >= TZ_DOWNLOAD_BEGIN) ? 0 : a.command, data);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -24,7 +114,7 @@ uint8_t PlcProtocol::crc8(const QByteArray& data)
         crc ^= b;
         for (int i = 0; i < 8; i++)
             crc = (crc & 0x80u) ? static_cast<uint8_t>((crc << 1u) ^ 0x31u)
-                                : static_cast<uint8_t>(crc << 1u);
+                  : static_cast<uint8_t>(crc << 1u);
     }
     return crc;
 }
@@ -48,22 +138,42 @@ QByteArray PlcProtocol::buildFrame(uint8_t cmd, const QByteArray& payload)
 
 void PlcProtocol::sendFrame(uint8_t cmd, const QByteArray& payload)
 {
+    if (m_v2) {
+        if (!m_session) {
+            m_deferredCommand = cmd;
+            m_deferredPayload = payload;
+            sendV2(TZ_HELLO, m_token);
+        }
+        else sendV2(cmd, payload);
+        return;
+    }
     if (!m_transport->write(buildFrame(cmd, payload))) fail("Transport write failed");
 }
 
-void PlcProtocol::armTimeout(int ms) { m_timeoutTimer->start(ms); }
+void PlcProtocol::armTimeout(int ms)
+{
+    m_timeoutTimer->start(ms);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 公开接口
 // ─────────────────────────────────────────────────────────────────────────────
 void PlcProtocol::downloadBinary(const QByteArray& bin)
 {
-    if (m_dlStep != DlStep::Idle) return;
+    if (m_dlStep != DlStep::Idle || m_pendingCommand >= 0) {
+        emit downloadFailed("Protocol is busy");
+        return;
+    }
 
-    if (bin.isEmpty() || bin.size() > 64*1024*1024) { fail("Invalid image size (maximum 64 MiB)"); return; }
+    if (bin.isEmpty() || bin.size() > 64 * 1024 * 1024) {
+        fail("Invalid image size (maximum 64 MiB)");
+        return;
+    }
     m_binData = bin;
-    m_flashBase = USER_FLASH_BASE; m_flashSize = USER_FLASH_SIZE;
-    m_pageSize = FLASH_PAGE_SIZE; m_capFlags = 1;
+    m_flashBase = USER_FLASH_BASE;
+    m_flashSize = USER_FLASH_SIZE;
+    m_pageSize = FLASH_PAGE_SIZE;
+    m_capFlags = 1;
 
     m_dlPage   = 0;
     m_dlTotal  = m_binData.size() / static_cast<int>(m_pageSize);
@@ -80,51 +190,99 @@ void PlcProtocol::downloadBinary(const QByteArray& bin)
 void PlcProtocol::beginErase()
 {
     const bool xcode = m_binData.size() >= 4 && qFromLittleEndian<quint32>(m_binData.constData()) == XCODE_WASM_MAGIC;
-    if (!(m_capFlags & (xcode ? 2 : 1))) { fail("Target does not support this image mode"); return; }
-    const quint64 padded = (quint64(m_binData.size())+m_pageSize-1)/m_pageSize*m_pageSize;
+    if (!(m_capFlags & (xcode ? 2 : 1))) {
+        fail("Target does not support this image mode");
+        return;
+    }
+    if (m_v2) {
+        if(!xcode && ((m_nativeFormat==1 && !m_binData.startsWith("\177ELF")) ||
+                      (m_nativeFormat==2 && (m_binData.size()<24 || qFromLittleEndian<quint32>(m_binData.constData())!=USER_LOGIC_MAGIC || qFromLittleEndian<quint32>(m_binData.constData()+4)!=2)) ||
+                      (m_nativeFormat!=1 && m_nativeFormat!=2))){fail("NCC image format does not match this runtime platform; no erase performed");return;}
+        if (quint64(m_binData.size()) > m_flashSize) {
+            fail("Image exceeds target capacity");
+            return;
+        }
+        QByteArray begin(9, 0);
+        begin[0] = xcode ? 2 : 1;
+        qToLittleEndian<quint32>(m_binData.size(), begin.data() + 1);
+        qToLittleEndian<quint32>(tz_crc(reinterpret_cast<const uint8_t*>(m_binData.constData()),
+                                        m_binData.size()), begin.data() + 5);
+        m_dlTotal = (m_binData.size() + 255) / 256;
+        m_dlStep = DlStep::Erase;
+        sendFrame(TZ_DOWNLOAD_BEGIN, begin);
+        return;
+    }
+    if (m_binData.startsWith("\177ELF")) {
+        fail("Native host modules require Runtime v2");
+        return;
+    }
+    const quint64 padded = (quint64(m_binData.size()) + m_pageSize - 1) / m_pageSize * m_pageSize;
     if (padded > m_flashSize || (!(m_capFlags & 4) && padded > 65535)) {
         fail(QString("Image exceeds target download capacity: %1 padded bytes / %2 bytes")
-             .arg(padded).arg(m_flashSize)); return;
+             .arg(padded).arg(m_flashSize));
+        return;
     }
-    m_binData.append(QByteArray(int(padded)-m_binData.size(), '\xff'));
-    m_dlTotal = m_binData.size()/m_pageSize;
+    m_binData.append(QByteArray(int(padded) - m_binData.size(), '\xff'));
+    m_dlTotal = m_binData.size() / m_pageSize;
     m_dlStep = DlStep::Erase;
-    emit logMessage(QString("Target partition: 0x%1, %2 bytes; erasing...").arg(m_flashBase,8,16,QChar('0')).arg(m_flashSize));
+    emit logMessage(QString("Target partition: 0x%1, %2 bytes; erasing...").arg(m_flashBase, 8, 16, QChar('0')).arg(
+                        m_flashSize));
     armTimeout(8000);
     sendFrame(CMD_ERASE);
 }
 
 void PlcProtocol::abort()
 {
+    closeSession();
+    m_wireRequest.clear();
     m_aborting = true;
+    m_pendingCommand = -1;
+    m_commands.clear();
     m_timeoutTimer->stop();
     m_dlStep = DlStep::Idle;
     emit logMessage("Download aborted by user.");
 }
 
+void PlcProtocol::requestCommand(uint8_t cmd, const QByteArray& payload)
+{
+    if (m_dlStep != DlStep::Idle) {
+        emit commandFailed(cmd, "Download in progress");
+        return;
+    }
+    if (cmd == CMD_GET_STATUS || cmd == CMD_READ_IO) {
+        if (m_pendingCommand == cmd) return;
+        for (const auto& item:m_commands) if (item.first == cmd) return;
+    }
+    if (m_commands.size() >= 256) {
+        emit commandFailed(cmd, "Command queue is full");
+        return;
+    }
+    m_commands.enqueue({cmd, payload});
+    sendNextCommand();
+}
+void PlcProtocol::sendNextCommand()
+{
+    if (m_pendingCommand >= 0 || m_commands.isEmpty()) return;
+    const auto command = m_commands.dequeue();
+    m_pendingCommand = command.first;
+    armTimeout(2000);
+    sendFrame(command.first, command.second);
+}
 void PlcProtocol::sendPing()
 {
-    armTimeout(3000);
-    sendFrame(CMD_PING);
+    requestCommand(CMD_PING);
 }
-
 void PlcProtocol::sendGetStatus()
 {
-    sendFrame(CMD_GET_STATUS);
-    armTimeout(2000);
+    requestCommand(CMD_GET_STATUS);
 }
-
 void PlcProtocol::sendSetRun(bool run)
 {
-    QByteArray p(1, run ? '\x01' : '\x00');
-    sendFrame(CMD_SET_RUN, p);
-    armTimeout(2000);
+    requestCommand(CMD_SET_RUN, QByteArray(1, run ? 1 : 0));
 }
-
 void PlcProtocol::sendReadIo()
 {
-    sendFrame(CMD_READ_IO);
-    armTimeout(2000);
+    requestCommand(CMD_READ_IO);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -133,6 +291,13 @@ void PlcProtocol::sendReadIo()
 // ─────────────────────────────────────────────────────────────────────────────
 void PlcProtocol::onDataReceived(const QByteArray& data)
 {
+    if (m_v2) {
+        for (unsigned char byte:data) {
+            TzMessage a{};
+            if (tz_feed(&m_v2Parser, byte, uint32_t(m_clock.elapsed()), &a) == 1) receiveV2(a);
+        }
+        return;
+    }
     for (char ch : data) {
         auto byte = static_cast<uint8_t>(ch);
 
@@ -141,9 +306,11 @@ void PlcProtocol::onDataReceived(const QByteArray& data)
         case ParseState::WaitFirst:
             if (byte == ACK) {
                 onResponse(true, 0, {});
-            } else if (byte == NAK) {
+            }
+            else if (byte == NAK) {
                 onResponse(false, 0, {});
-            } else if (byte == SOF) {
+            }
+            else if (byte == SOF) {
                 m_frameData.clear();
                 m_parseState = ParseState::FrameCmd;
             }
@@ -165,7 +332,7 @@ void PlcProtocol::onDataReceived(const QByteArray& data)
             m_frameIdx  = 0;
             m_frameData.clear();
             m_parseState = (m_frameLen > 0) ? ParseState::FrameData
-                                            : ParseState::FrameCrc;
+                           : ParseState::FrameCrc;
             break;
 
         case ParseState::FrameData:
@@ -176,8 +343,11 @@ void PlcProtocol::onDataReceived(const QByteArray& data)
 
         case ParseState::FrameCrc: {
             m_parseState = ParseState::WaitFirst;
-            if (byte == crc8(m_frameData))
-                onResponse(true, m_frameCmd, m_frameData);
+            if (byte == crc8(m_frameData)) {
+                const auto payload = m_frameData;
+                const auto command = m_frameCmd;
+                onResponse(true, command, payload);
+            }
             else
                 emit logMessage("[WARN] CRC mismatch in response frame");
             break;
@@ -195,45 +365,74 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
     if (m_dlStep != DlStep::Idle && cmd != 0 &&
         !((m_dlStep == DlStep::Ping && cmd == CMD_PING) ||
           (m_dlStep == DlStep::Capabilities && cmd == CMD_CAPABILITIES))) return;
-    m_timeoutTimer->stop();
+    if (m_dlStep == DlStep::Idle) {
+        if (m_pendingCommand < 0) return;
+        const int pending = m_pendingCommand;
+        const bool ackOnly = pending == CMD_SET_RUN || (pending >= 0x22 && pending <= 0x27 && pending != 0x26);
+        if (isAck && cmd != pending && !(cmd == 0 && ackOnly)) return;
+        m_timeoutTimer->stop();
+        m_pendingCommand = -1;
+        if (!isAck) {
+            emit commandFailed(uint8_t(pending), m_v2 ? m_rejection : QString("Command rejected by target"));
+            sendNextCommand();
+            return;
+        }
+        emit commandResponse(uint8_t(pending), data);
+    }
+    if (m_dlStep != DlStep::Idle) m_timeoutTimer->stop();
     if (m_dlStep == DlStep::Capabilities) {
-        if (!isAck) { beginErase(); return; } // old firmware: unknown command -> NAK
+        if (!isAck) {
+            beginErase();
+            return;
+        }                                     // old firmware: unknown command -> NAK
         if (cmd != CMD_CAPABILITIES || data.size() != 16 || data.left(4) != "TZCP" || quint8(data[4]) != 1) {
-            fail("Invalid target capabilities response"); return;
+            fail("Invalid target capabilities response");
+            return;
         }
         m_capFlags = quint8(data[5]);
-        m_pageSize = qFromLittleEndian<quint16>(data.constData()+6);
-        m_flashBase = qFromLittleEndian<quint32>(data.constData()+8);
-        m_flashSize = qFromLittleEndian<quint32>(data.constData()+12);
-        if (!m_pageSize || m_pageSize > 4096 || (m_pageSize & (m_pageSize-1)) ||
-            !m_flashSize || m_flashSize > 64*1024*1024 || m_flashSize % m_pageSize ||
-            m_flashBase % m_pageSize || quint64(m_flashBase)+m_flashSize > 0x100000000ULL) {
-            fail("Invalid target partition/page geometry"); return;
+        m_pageSize = qFromLittleEndian<quint16>(data.constData() + 6);
+        m_flashBase = qFromLittleEndian<quint32>(data.constData() + 8);
+        m_flashSize = qFromLittleEndian<quint32>(data.constData() + 12);
+        if (!m_pageSize || m_pageSize > 4096 || (m_pageSize & (m_pageSize - 1)) ||
+            !m_flashSize || m_flashSize > 64 * 1024 * 1024 || m_flashSize % m_pageSize ||
+            m_flashBase % m_pageSize || quint64(m_flashBase) + m_flashSize > 0x100000000ULL) {
+            fail("Invalid target partition/page geometry");
+            return;
         }
-        beginErase(); return;
+        beginErase();
+        return;
     }
 
     // ── 非下载状态：处理运行时控制命令的响应 ──────────────────
     if (m_dlStep == DlStep::Idle) {
         if (cmd == CMD_GET_STATUS && isAck && data.size() >= 5) {
-            bool running = static_cast<uint8_t>(data[0]) != 0;
+            bool running = static_cast<uint8_t>(data[0]) == 1;
             uint32_t t = static_cast<uint8_t>(data[1])
-                       | (static_cast<uint32_t>(static_cast<uint8_t>(data[2])) << 8u)
-                       | (static_cast<uint32_t>(static_cast<uint8_t>(data[3])) << 16u)
-                       | (static_cast<uint32_t>(static_cast<uint8_t>(data[4])) << 24u);
+                         | (static_cast<uint32_t>(static_cast<uint8_t>(data[2])) << 8u)
+                         | (static_cast<uint32_t>(static_cast<uint8_t>(data[3])) << 16u)
+                         | (static_cast<uint32_t>(static_cast<uint8_t>(data[4])) << 24u);
             emit statusResponse(running, t);
-        } else if (cmd == CMD_PING && isAck) {
+        }
+        else if (cmd == CMD_PING && isAck) {
             emit pingResponse(QString::fromLatin1(data));
-        } else if (cmd == CMD_READ_IO && isAck && data.size() >= 2) {
+        }
+        else if (cmd == CMD_READ_IO && isAck && data.size() >= 2) {
             emit ioResponse(static_cast<uint8_t>(data[0]),
                             static_cast<uint8_t>(data[1]));
         }
+        sendNextCommand();
         return;
     }
 
     // ── 下载状态机 ───────────────────────────────────────────
-    if (!isAck) { fail("NAK received from device"); return; }
-    if (m_aborting) { fail("Aborted"); return; }
+    if (!isAck) {
+        fail("NAK received from device");
+        return;
+    }
+    if (m_aborting) {
+        fail("Aborted");
+        return;
+    }
 
     switch (m_dlStep) {
 
@@ -265,6 +464,10 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
             // 全部页写完，发校验命令
             m_dlStep = DlStep::Verify;
 
+            if (m_v2) {
+                sendFrame(TZ_DOWNLOAD_COMMIT);
+                break;
+            }
             const bool wide = m_capFlags & 4;
             QByteArray vp(wide ? 9 : 7, '\0');
             uint32_t addr = m_flashBase;
@@ -275,19 +478,29 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
             vp[3] = static_cast<char>((addr >> 24u) & 0xFFu);
             vp[4] = static_cast<char>(len & 0xFFu);
             vp[5] = static_cast<char>((len >> 8u) & 0xFFu);
-            if (wide) { vp[6] = char(len >> 16); vp[7] = char(len >> 24); }
+            if (wide) {
+                vp[6] = char(len >> 16);
+                vp[7] = char(len >> 24);
+            }
             vp[wide ? 8 : 6] = static_cast<char>(crc8(m_binData));
 
             emit logMessage("Verifying...");
             armTimeout(4000);
             sendFrame(wide ? CMD_VERIFY32 : CMD_VERIFY, vp);
-        } else {
+        }
+        else{
             startNextPage();
         }
         break;
     }
 
     case DlStep::Verify:
+        if (m_v2) {
+            m_dlStep = DlStep::Idle;
+            emit logMessage("Program verified and installed; runtime is stopped.");
+            emit downloadComplete();
+            return;
+        }
         emit logMessage("Verify OK. Resetting PLC...");
         m_dlStep = DlStep::Reset;
         armTimeout(2000);
@@ -310,8 +523,18 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
 // ─────────────────────────────────────────────────────────────────────────────
 void PlcProtocol::startNextPage()
 {
-    if (m_aborting) { fail("Aborted"); return; }
+    if (m_aborting) {
+        fail("Aborted");
+        return;
+    }
 
+    if (m_v2) {
+        QByteArray p(4, 0);
+        qToLittleEndian<quint32>(m_dlPage * 256, p.data());
+        p += m_binData.mid(m_dlPage * 256, 256);
+        sendFrame(TZ_DOWNLOAD_WRITE, p);
+        return;
+    }
     uint32_t addr = m_flashBase + static_cast<uint32_t>(m_dlPage) * m_pageSize;
     QByteArray page = m_binData.mid(m_dlPage * static_cast<int>(m_pageSize),
                                     static_cast<int>(m_pageSize));
@@ -334,13 +557,42 @@ void PlcProtocol::startNextPage()
 
 void PlcProtocol::onTimeout()
 {
-    if (m_dlStep == DlStep::Capabilities) { beginErase(); return; }
+    if (m_v2) {
+        if (!m_wireRequest.isEmpty() && m_retries++ == 0) {
+            armTimeout(1800);
+            if (!m_transport->write(m_wireRequest)) fail("Transport retry failed");
+            return;
+        }
+        m_wireRequest.clear();
+        m_session = 0;
+        fail("Runtime v2 response timed out; reconnect required");
+        return;
+    }
+    if (m_pendingCommand >= 0) {
+        const auto cmd = m_pendingCommand;
+        m_pendingCommand = -1;
+        m_commands.clear();
+        emit commandFailed(uint8_t(cmd), "Target response timed out");
+        return;
+    }
+    if (m_dlStep == DlStep::Capabilities) {
+        beginErase();
+        return;
+    }
     fail(QString("Timeout waiting for response (step %1)")
          .arg(static_cast<int>(m_dlStep)));
 }
 
 void PlcProtocol::fail(const QString& reason)
 {
+    if (m_pendingCommand >= 0) {
+        const auto cmd = m_pendingCommand;
+        m_pendingCommand = -1;
+        m_commands.clear();
+        m_timeoutTimer->stop();
+        emit commandFailed(uint8_t(cmd), reason);
+        return;
+    }
     m_dlStep = DlStep::Idle;
     m_timeoutTimer->stop();
     emit logMessage(QString("[ERROR] %1").arg(reason));

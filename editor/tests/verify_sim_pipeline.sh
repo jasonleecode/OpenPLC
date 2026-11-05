@@ -151,7 +151,7 @@ lines = [
     "SimVar sim_vars[] = {",
 ]
 for name, sim_type, ptr in entries:
-    lines.append(f'    {{"{name}", {sim_type}, {ptr}, 0, 0.0}},')
+    lines.append(f'    {{"{name}", {sim_type}, {ptr}, 0, 0.0, 0, 0, {ptr[:-6]}.flags, {ptr}}},')
 lines.extend([
     "};",
     "const size_t sim_var_count = sizeof(sim_vars) / sizeof(sim_vars[0]);",
@@ -280,7 +280,7 @@ else:
     assert state["main.COUNT"]["value"] == 0
     assert state["main.DONE"]["value"] is False
 
-request({"cmd": "stop"})
+request({"cmd": "quit"})
 proc.wait(timeout=2)
 assert proc.returncode == 0
 PY

@@ -17,7 +17,7 @@ MEMORY
 }
 
 /* 栈大小 */
-__stack_size__ = 512;
+__stack_size__ = 1024;
 
 ENTRY(ResetISR)
 
@@ -63,3 +63,5 @@ SECTIONS
     PROVIDE(_pvHeapLimit = ORIGIN(ram_a) + LENGTH(ram_a) - __stack_size__);
     PROVIDE(_vStackTop   = ORIGIN(ram_a) + LENGTH(ram_a));
 }
+
+ASSERT(_ebss <= ORIGIN(ram_a) + LENGTH(ram_a) - __stack_size__, "Runtime RAM leaves less than 1 KiB stack")

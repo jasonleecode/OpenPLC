@@ -11,8 +11,8 @@
 
 MEMORY
 {
-    flash_b : org = 0x00004000, len = 16K
-    ram_b   : org = 0x10001000, len = 4K
+    flash_b : org = 0x00004000, len = 16128
+    ram_b   : org = 0x10001000, len = 4064
 }
 
 __stack_size__ = 256;

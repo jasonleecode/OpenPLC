@@ -39,7 +39,7 @@ void config_init__(void) {
     for(uint32_t i=0;i<count;i++) {
         char name[512];uint32_t type,io;
         if(!xcode_debug_info(i,name,sizeof name,&type,&io)) {remember_error();return;}
-        if(type>SIM_VAR_LREAL || (io && !((io>=1 && io<=PLC_DI_COUNT) || (io>=101 && io<101+PLC_DO_COUNT)))) {
+        if(type>SIM_VAR_STRING || (io && !((io>=1 && io<=PLC_DI_COUNT) || (io>=101 && io<101+PLC_DO_COUNT)))) {
             snprintf(failure,sizeof failure,"Invalid variable type or I/O index");return;
         }
         char *copy=malloc(strlen(name)+1);if(!copy) {snprintf(failure,sizeof failure,"Cannot allocate variable name");return;}
@@ -59,10 +59,17 @@ void config_run__(unsigned long tick) {
     uint32_t ms=(uint32_t)((uint64_t)__CURRENT_TIME.tv_sec*1000u+__CURRENT_TIME.tv_nsec/1000000u);
     if(!xcode_runner_loop(ms)) remember_error();
 }
-double sim_wasm_read(size_t index) {
-    double value=0;if(!xcode_debug_read(index,&value)) remember_error();return value;
+int sim_wasm_read_text(size_t index,char *text,size_t capacity) {
+    if(!xcode_debug_read_text(index,text,capacity)) {remember_error();return 0;}return 1;
 }
-void sim_wasm_write(size_t index,double value) {
-    if(sim_vars[index].io>=1 && sim_vars[index].io<=PLC_DI_COUNT) inputs[sim_vars[index].io-1]=fabs(value)>0.000001;
-    if(!xcode_debug_write(index,value)) remember_error();
+int sim_wasm_write_text(size_t index,const char *text,int force) {
+    bool accepted=false;
+    if(!xcode_debug_write_text(index,text,force!=0,&accepted)) {remember_error();return 0;}
+    if(accepted && sim_vars[index].io>=1 && sim_vars[index].io<=PLC_DI_COUNT)
+        inputs[sim_vars[index].io-1]=!strcmp(text,"true") || !strcmp(text,"1");
+    if(accepted && force)sim_vars[index].forced=1;
+    return accepted;
+}
+void sim_wasm_release(size_t index) {
+    if(!xcode_debug_release(index))remember_error();else sim_vars[index].forced=0;
 }

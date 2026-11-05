@@ -81,12 +81,17 @@ def main():
         unsigned tizi_debug_io(unsigned i) {return 0;}
         double tizi_debug_read(unsigned i) {return 0;}
         void tizi_debug_write(unsigned i,double value) {}
+        static char buffer[1024];
+        char *tizi_debug_buffer(void){return buffer;}
+        const char *tizi_debug_read_text(unsigned i){return "0";}
+        int tizi_debug_write_text(unsigned i,unsigned force){return 1;}
+        void tizi_debug_release(unsigned i){}
     """)
-    exports=['plc_init','plc_run']+['tizi_debug_'+n for n in ['count','interval','name','type','io','read','write']]
+    exports=['plc_init','plc_run']+['tizi_debug_'+n for n in ['count','interval','name','type','io','read','write','buffer','read_text','write_text','release']]
     wasm=output/'debug-trap.wasm'
     run([SDK/'bin/clang',source,'-O2','-nostdlib','-Wl,--no-entry',*['-Wl,--export='+n for n in exports],'-o',wasm],'debug-trap-build.log')
     payload=wasm.read_bytes();image=output/'debug-trap.bin';image.write_bytes(struct.pack('<II',0x57415300,len(payload))+payload)
-    commands=''.join(json.dumps({'cmd':c})+'\n' for c in ['hello','step','status','reset','hello','stop'])
+    commands=''.join(json.dumps({'cmd':c})+'\n' for c in ['hello','step','status','reset','hello','quit'])
     p=subprocess.run([str(host),str(image)],input=commands,capture_output=True,text=True,timeout=10)
     (output/'smartsim-trap.log').write_text(p.stdout+p.stderr)
     replies=[json.loads(line) for line in p.stdout.splitlines() if line.startswith('{')]
@@ -94,7 +99,7 @@ def main():
     assert replies[0]['backend']=='XCODE/WASM' and replies[0]['ok']
     assert not replies[1]['ok'] and replies[1]['fatal']
     assert not replies[2]['ok'] and replies[2]['fatal']
-    assert replies[3]['ok'] and replies[4]['backend']=='XCODE/WASM' and replies[5]['stopped']
+    assert replies[3]['ok'] and replies[4]['backend']=='XCODE/WASM' and replies[5]['closed']
     results['SmartSim']={'backends':['NCC','XCODE/WASM'],'languages':['ST','LD','FBD','SFC'],'debug_and_failure_recovery':'PASS'}
     small=output/'small_heap_test'
     run(common+['-DXCODE_HEAP_SIZE=8192','-o',small],'small-heap-build.log')

@@ -15,7 +15,7 @@ DUMP = $(TRGT)objdump
 CFLAGS  = -mcpu=cortex-m0plus -mthumb -mfloat-abi=soft
 CFLAGS += -I../ -I../bsp/include
 CFLAGS += -Os -ggdb
-CFLAGS += -ffunction-sections -fdata-sections
+CFLAGS += -ffunction-sections -fdata-sections -MMD -MP
 CFLAGS += -Wall -Wextra
 
 # 链接选项：
@@ -56,3 +56,5 @@ dump: user_logic.elf
 clean:
 	@rm -f *.o *.elf *.bin *.s
 	@rm -rf $(OUTPUT_DIR)
+
+-include $(OBJECT_FILES:.o=.d)

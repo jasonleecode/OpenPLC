@@ -1,0 +1,420 @@
+#define _GNU_SOURCE
+#include "host.h"
+#include "tizi_abi.h"
+#ifdef TIZI_WITH_XCODE
+#include "app/xcode_runner.h"
+#endif
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <signal.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <dlfcn.h>
+#include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
+
+typedef struct {
+    uint8_t op, ok, inputs, outputs;
+    uint16_t index, length;
+    uint64_t ms;
+    uint8_t data[264];
+} Rpc;
+static uint32_t clock_ms;
+static uint8_t inputs, outputs;
+static uint32_t get_tick(void)
+{
+    return clock_ms;
+}
+static bool get_di(uint8_t n)
+{
+    return n < 4 && (inputs & (1u << n));
+}
+static void set_do(uint8_t n, bool on)
+{
+    if (n < 4) {
+        if (on) outputs |= (uint8_t)(1u << n);
+        else outputs &= (uint8_t) ~(1u << n);
+    }
+}
+static void puts_log(const char*s)
+{
+    (void)s;                                /* PLC logs must never enter the framed transport. */
+}
+uint64_t tz_host_now(void*unused)
+{
+    (void)unused;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+static bool module_debug(uint8_t mode, const UserLogic_t*u, uint8_t op, uint16_t index, uint8_t*b, uint16_t*n)
+{
+    if (mode == 1) return u->debug && u->debug(op, index, b, n);
+#ifdef TIZI_WITH_XCODE
+    return xcode_debug_request(op, index, b, n);
+#else
+    (void)op;
+    (void)index;
+    (void)b;
+    (void)n;
+    return false;
+#endif
+}
+static void worker(int fd, const char*path, uint8_t mode)
+{
+    /* Isolate faults/hangs in user code. The parent remains the transport/scheduling supervisor. */
+    for (int i = 3; i < 4096; i++) if (i != fd) close(i);
+    signal(SIGPIPE, SIG_DFL);
+    void*module = NULL;
+    const UserLogic_t*u = NULL;
+#ifdef TIZI_WITH_XCODE
+    uint8_t *image = NULL;
+    size_t size = 0;
+#endif
+    SystemAPI_t api = {
+        get_tick, puts_log, set_do, get_di
+    };
+    Rpc reply;
+    memset(&reply, 0, sizeof reply);
+    if (mode == 1) {
+        module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (!module) goto done;
+        u = dlsym(module, "tizi_user_api");
+        uint32_t (*period)(void) = dlsym(module, "tizi_period_ms");
+        if (!u || u->magic != USER_LOGIC_MAGIC || u->version != 2 || !u->setup || !u->loop || !u->debug || !period ||
+            u->di_count > 4 || u->do_count > 4) goto done;
+        u->setup(&api);
+        reply.ms = period();
+    }
+    else{
+#ifdef TIZI_WITH_XCODE
+        FILE*f = fopen(path, "rb");
+        if (!f) goto done;
+        fseek(f, 0, SEEK_END);
+        long length = ftell(f);
+        rewind(f);
+        if (length < 16 || length > 1048576) {
+            fclose(f);
+            goto done;
+        }
+        size = (size_t)length;
+        image = malloc(size);
+        if (!image || fread(image, 1, size, f) != size) {
+            fclose(f);
+            goto done;
+        }
+        fclose(f);
+        uint32_t period;
+        if (!xcode_runner_load(image, size, &api) || !xcode_runner_period(&period)) goto done;
+        reply.ms = period;
+#else
+        goto done;
+#endif
+    }
+    if (!reply.ms || reply.ms > 65535) goto done;
+    uint16_t n = 0;
+    if (!module_debug(mode, u, 0x20, 0, reply.data, &n) || n != 36) goto done;
+    reply.ok = 1;
+    reply.length = n;
+    if (send(fd, &reply, sizeof reply, MSG_NOSIGNAL) != (ssize_t)sizeof reply) goto done;
+    for (;;) {
+        Rpc q;
+        if (recv(fd, &q, sizeof q, 0) != (ssize_t)sizeof q) break;
+        reply = q;
+        reply.ok = 0;
+        if (q.length > 264) break;
+        if (q.op == 1) {
+            clock_ms = (uint32_t)q.ms;
+            inputs = q.inputs;
+            if (mode == 1) {
+                u->loop();
+                reply.ok = 1;
+            }
+#ifdef TIZI_WITH_XCODE
+            else reply.ok = xcode_runner_loop(clock_ms);
+#endif
+            reply.outputs = outputs;
+        }
+        else if (q.op == 2) {
+            clock_ms = 0;
+            outputs = 0;
+            if (mode == 1) {
+                u->setup(&api);
+                reply.ok = 1;
+            }
+#ifdef TIZI_WITH_XCODE
+            else reply.ok = xcode_runner_load(image, size, &api);
+#endif
+        }
+        else if (q.op == 3) {
+            reply.ok = module_debug(mode, u, q.inputs, q.index, reply.data, &reply.length);
+        }
+        if (send(fd, &reply, sizeof reply, MSG_NOSIGNAL) != (ssize_t)sizeof reply) break;
+    }
+    _exit(0);
+done: reply.ok = 0;
+    send(fd, &reply, sizeof reply, MSG_NOSIGNAL);
+    _exit(1);
+}
+static void kill_worker(TzHost*h)
+{
+    if (h->rpc >= 0) close(h->rpc);
+    h->rpc = -1;
+    if (h->worker > 0) {
+        kill(h->worker, SIGKILL);
+        while (waitpid(h->worker, NULL, 0) < 0 && errno == EINTR) {
+        }
+    }
+    h->worker = 0;
+    h->outputs = 0;
+}
+static bool receive(TzHost*h, Rpc*r, unsigned timeout)
+{
+    struct pollfd p = {
+        h->rpc, POLLIN, 0
+    };
+    int result;
+    do {
+        result = poll(&p, 1, (int)timeout);
+    } while (result < 0 && errno == EINTR);
+    if (result <= 0 || recv(h->rpc, r, sizeof *r, 0) != (ssize_t)sizeof *r || !r->ok) {
+        kill_worker(h);
+        return false;
+    }
+    return true;
+}
+static bool rpc(TzHost*h, Rpc*r)
+{
+    if (h->rpc < 0 || send(h->rpc, r, sizeof *r, MSG_NOSIGNAL) != (ssize_t)sizeof *r) {
+        kill_worker(h);
+        return false;
+    }
+    return receive(h, r, h->watchdog_ms);
+}
+bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
+{
+    if (mode != 1 && mode != 2) return false;
+    char resolved[PATH_MAX];
+    if(!realpath(path,resolved))return false;
+    path=resolved;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return false;
+    pid_t child = fork();
+    if (child < 0) {
+        close(pair[0]);
+        close(pair[1]);
+        return false;
+    }
+    if (!child) {
+        close(pair[0]);
+        worker(pair[1], path, mode);
+    }
+    close(pair[1]);
+    TzHost candidate = *h;
+    candidate.rpc = pair[0];
+    candidate.worker = child;
+    Rpc reply;
+    if (!receive(&candidate, &reply, 3000)) return false;
+    kill_worker(h);
+    h->worker = candidate.worker;
+    h->rpc = candidate.rpc;
+    h->mode = mode;
+    h->period = (uint32_t)reply.ms;
+    snprintf(h->loaded, sizeof h->loaded, "%s", path);
+    return true;
+}
+static uint8_t engine_mode(void*ctx)
+{
+    return ((TzHost*)ctx)->mode;
+}
+static uint32_t engine_period(void*ctx)
+{
+    return ((TzHost*)ctx)->period;
+}
+static bool engine_reset(void*ctx)
+{
+    TzHost*h = ctx;
+    if (h->rpc < 0) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof path, "%s", h->loaded);
+        return tz_host_load(h, path, h->mode);
+    }
+    Rpc r = {
+        0
+    };
+    r.op = 2;
+    return rpc(h, &r);
+}
+static bool engine_scan(void*ctx, uint64_t ms)
+{
+    TzHost*h = ctx;
+    Rpc r = {
+        0
+    };
+    r.op = 1;
+    r.ms = ms;
+    r.inputs = h->inputs;
+    if (!rpc(h, &r)) return false;
+    h->outputs = r.outputs;
+    return true;
+}
+static bool engine_debug(void*ctx, uint8_t op, uint16_t index, uint8_t*b, uint16_t*n)
+{
+    TzHost*h = ctx;
+    Rpc r = {
+        0
+    };
+    if (*n > 264 || h->rpc < 0) return false;
+    r.op = 3;
+    r.inputs = op;
+    r.index = index;
+    r.length = *n;
+    memcpy(r.data, b, *n);
+    /* A rejected debug operation is not an execution fault and must not kill the engine. */
+    if (send(h->rpc, &r, sizeof r, MSG_NOSIGNAL) != (ssize_t)sizeof r) {
+        kill_worker(h);
+        return false;
+    }
+    struct pollfd p = {
+        h->rpc, POLLIN, 0
+    };
+    int ready;
+    do {
+        ready = poll(&p, 1, (int)h->watchdog_ms);
+    } while (ready < 0 && errno == EINTR);
+    if (ready <= 0 || recv(h->rpc, &r, sizeof r, 0) != (ssize_t)sizeof r || r.length > 264) {
+        kill_worker(h);
+        return false;
+    }
+    if (!r.ok) return false;
+    *n = r.length;
+    memcpy(b, r.data, *n);
+    return true;
+}
+static bool engine_healthy(void*ctx)
+{
+    TzHost*h = ctx;
+    return !h->mode || h->rpc >= 0;
+}
+TzEngine tz_host_engine(TzHost*h)
+{
+    TzEngine e = {
+        h, engine_mode, engine_period, engine_reset, engine_scan, engine_debug, engine_healthy
+    };
+    return e;
+}
+static void off(void*ctx)
+{
+    ((TzHost*)ctx)->outputs = 0;
+}
+static void read_io(void*ctx, uint8_t*di, uint8_t*dout)
+{
+    TzHost*h = ctx;
+    *di = h->inputs;
+    *dout = h->outputs;
+}
+static void abort_upload(void*ctx)
+{
+    TzHost*h = ctx;
+    if (h->upload >= 0) close(h->upload);
+    h->upload = -1;
+    if (h->staging[0]) unlink(h->staging);
+    h->staging[0] = 0;
+}
+static bool begin_upload(void*ctx, uint8_t mode, uint32_t size)
+{
+    TzHost*h = ctx;
+    abort_upload(h);
+    snprintf(h->staging, sizeof h->staging, "%s/upload-XXXXXX", h->store);
+    h->upload = mkstemp(h->staging);
+    h->upload_mode = mode;
+    h->upload_size = size;
+    return h->upload >= 0;
+}
+static bool write_upload(void*ctx, uint32_t offset, const uint8_t*b, uint16_t n)
+{
+    TzHost*h = ctx;
+    return h->upload >= 0 && pwrite(h->upload, b, n, offset) == n;
+}
+static bool commit_upload(void*ctx, uint32_t expected)
+{
+    TzHost*h = ctx;
+    if (h->upload < 0 || fsync(h->upload)) return false;
+    uint8_t b[4096];
+    uint32_t crc = ~0u, total = 0;
+    ssize_t n;
+    lseek(h->upload, 0, SEEK_SET);
+    while ((n = read(h->upload, b, sizeof b)) > 0) {
+        crc = tz_crc_update(crc, b, (size_t)n);
+        total += (uint32_t)n;
+    }
+    if (n < 0 || total != h->upload_size || ~crc != expected) return false;
+    /* Validate in a separate worker before publishing. Preserve the running image on rejection. */
+    TzHost candidate = *h;
+    candidate.worker = 0;
+    candidate.rpc = -1;
+    candidate.mode = 0;
+    if (!tz_host_load(&candidate, h->staging, h->upload_mode)) return false;
+    char target[PATH_MAX];
+    snprintf(target, sizeof target, "%s/program.bin", h->store);
+    if (rename(h->staging, target)) {
+        kill_worker(&candidate);
+        return false;
+    }
+    int dir = open(h->store, O_RDONLY | O_DIRECTORY);
+    if (dir >= 0) {
+        fsync(dir);
+        close(dir);
+    }
+    close(h->upload);
+    h->upload = -1;
+    h->staging[0] = 0;
+    kill_worker(h);
+    h->worker = candidate.worker;
+    h->rpc = candidate.rpc;
+    h->mode = candidate.mode;
+    h->period = candidate.period;
+    snprintf(h->loaded, sizeof h->loaded, "%s", target);
+    return true;
+}
+void tz_host_init(TzHost*h, const char*store, unsigned watchdog_ms)
+{
+    memset(h, 0, sizeof *h);
+    h->rpc = h->upload = -1;
+    h->period = 10;
+    h->watchdog_ms = watchdog_ms;
+    snprintf(h->store, sizeof h->store, "%s", store);
+}
+void tz_host_close(TzHost*h)
+{
+    abort_upload(h);
+    kill_worker(h);
+}
+TzPlatform tz_host_platform(TzHost*h, const char*token, bool stop_on_disconnect)
+{
+    TzPlatform p = {
+        0
+    };
+    p.context = h;
+    p.now_us = tz_host_now;
+    p.outputs_off = off;
+    p.read_io = read_io;
+    p.download_begin = begin_upload;
+    p.download_write = write_upload;
+    p.download_commit = commit_upload;
+    p.download_abort = abort_upload;
+    p.modes = 1;
+#ifdef TIZI_WITH_XCODE
+    p.modes |= 2;
+#endif
+    p.native_format=1;
+    p.di_count = p.do_count = 4;
+    p.image_limit = 1048576;
+    p.stop_on_disconnect = stop_on_disconnect;
+    p.access_token = token;
+    return p;
+}

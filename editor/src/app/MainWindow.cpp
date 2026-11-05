@@ -1,6 +1,11 @@
+#include <QDateTime>
+#include "../sim/DebugValue.h"
+#include "../sim/DebugTraceView.h"
+#include "../comm/DeviceDebugSession.h"
 #include <QToolButton>
 #include <QCloseEvent>
 #include "MainWindow.h"
+#include "../core/compiler/DebugSymbols.h"
 #include "ProjectManager.h"
 #include "../core/compiler/XcodeIo.h"
 
@@ -182,6 +187,34 @@ MainWindow::MainWindow(QWidget *parent)
         statusBar()->showMessage(msg, ms);
     });
 
+    m_deviceDebug=new DeviceDebugSession(this);
+    auto* deviceValidity=new QTimer(this);deviceValidity->setInterval(250);
+    connect(deviceValidity,&QTimer::timeout,this,[this]{
+        if(m_plcUri=="SIM://SmartSim" || !m_deviceDebug->isConnected())return;
+        if(!m_project || m_project->isDirty() || DebugSymbols::fingerprint(m_project)!=m_deviceFingerprint){
+            m_deviceDebug->disconnectDevice();appendPlcLog("Program changed. Save, build and download before debugging.");
+        }
+    });deviceValidity->start();
+    connect(m_deviceDebug,&DeviceDebugSession::connectionChanged,this,[this](bool online){
+        if(m_plcUri=="SIM://SmartSim")return;
+        setPlcConnState(online?PlcConnState::Connected:PlcConnState::Disconnected);
+        if(online && m_project) {
+            QString safe;for(QChar c:m_project->projectName)safe+=c.isLetterOrNumber()?c:QChar('_');
+            QFile metadata(QCoreApplication::applicationDirPath()+"/output/"+safe+"/plc_debug.c.json");
+            QJsonObject manifest;if(metadata.open(QIODevice::ReadOnly))manifest=QJsonDocument::fromJson(metadata.readAll()).object();
+            if(QByteArray::fromHex(manifest["buildId"].toString().toLatin1())!=m_deviceFingerprint)manifest={};
+            refreshDebugInstances(manifest);
+        }
+        if(!online){setPlcRunState(PlcRunState::Unknown);updateDebuggerValues({});}
+    });
+    connect(m_deviceDebug,&DeviceDebugSession::runStateChanged,this,[this](const QString& state){
+        if(m_plcUri!="SIM://SmartSim")setPlcRunState(state=="Running"?PlcRunState::Running:state=="Paused"?PlcRunState::Paused:state=="Fault"?PlcRunState::Error:PlcRunState::Stopped);
+    });
+    connect(m_deviceDebug,&DeviceDebugSession::capabilitiesChanged,this,[this](bool symbols,bool step,bool reset){if(m_plcUri!="SIM://SmartSim")setDebugCapabilities(symbols,step,reset,m_deviceDebug->supportsCondition());});
+    connect(m_deviceDebug,&DeviceDebugSession::valuesChanged,this,[this](const QVector<SimDebugValue>& values){if(m_plcUri!="SIM://SmartSim")updateDebuggerValues(values);});
+    connect(m_deviceDebug,&DeviceDebugSession::logMessage,this,&MainWindow::appendPlcLog);
+    connect(m_deviceDebug,&DeviceDebugSession::errorOccurred,this,[this](const QString& error){appendPlcLog(error);statusBar()->showMessage(error,5000);});
+
     // 创建启动示例项目（触发上面的信号链）
     m_projectManager->buildDefaultProject();
 
@@ -268,8 +301,8 @@ void MainWindow::setupMenuBar()
 
     auto* aOnline = plcMenu->addAction(
         QIcon(":/images/Connect.png"), "Online");
-    aOnline->setCheckable(true);
-    connect(aOnline, &QAction::triggered, this, &MainWindow::connectToPlc);
+    aOnline->setCheckable(true);aOnline->setObjectName("plcOnlineAction");
+    connect(aOnline,&QAction::triggered,this,[this,aOnline]{connectToPlc();aOnline->setChecked(m_connState==PlcConnState::Connected);});
 
     plcMenu->addSeparator();
 
@@ -284,8 +317,8 @@ void MainWindow::setupMenuBar()
             QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
             return;
         }
-        setPlcRunState(PlcRunState::Stopped);
-        statusBar()->showMessage("Cold start requested.", 3000);
+        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim"){if(m_smartSimWindow->resetProgram())m_smartSimWindow->runProgram();}
+        else requestDeviceControl("coldStart");
     });
 
     auto* aHotStart = plcMenu->addAction("Hot Start");
@@ -294,8 +327,8 @@ void MainWindow::setupMenuBar()
             QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
             return;
         }
-        setPlcRunState(PlcRunState::Running);
-        statusBar()->showMessage("Hot start requested.", 3000);
+        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->runProgram();
+        else requestDeviceControl("start");
     });
 
     auto* aPlcStop = plcMenu->addAction(
@@ -305,8 +338,8 @@ void MainWindow::setupMenuBar()
             QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
             return;
         }
-        setPlcRunState(PlcRunState::Stopped);
-        statusBar()->showMessage("PLC stopped.", 3000);
+        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->stopProgram();
+        else requestDeviceControl("stop");
     });
 
     plcMenu->addSeparator();
@@ -326,8 +359,8 @@ void MainWindow::setupMenuBar()
             QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
             return;
         }
-        statusBar()->showMessage(
-            checked ? "Monitor mode enabled." : "Monitor mode disabled.", 3000);
+        m_monitorEnabled=checked;refreshGraphDebug();
+        statusBar()->showMessage(checked?"Graph monitoring enabled.":"Graph monitoring disabled.",3000);
     });
 
     auto* aBrowser = plcMenu->addAction(
@@ -779,11 +812,10 @@ void MainWindow::setupToolBar()
                 statusBar()->showMessage("SmartSim run failed. Download a program first.", 5000);
                 return;
             }
-            statusBar()->showMessage("SmartSim running.", 2000);
+            statusBar()->showMessage("SmartSim start requested.", 2000);
             return;
         }
-        setPlcRunState(PlcRunState::Running);
-        statusBar()->showMessage("PLC running.", 2000);
+        requestDeviceControl("start");
     });
     connect(m_aStop, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
@@ -795,11 +827,10 @@ void MainWindow::setupToolBar()
                 return;
             }
             m_smartSimWindow->stopProgram();
-            statusBar()->showMessage("SmartSim stopped.", 2000);
+            statusBar()->showMessage("SmartSim stop requested.", 2000);
             return;
         }
-        setPlcRunState(PlcRunState::Stopped);
-        statusBar()->showMessage("PLC stopped.", 2000);
+        requestDeviceControl("stop");
     });
 
     m_aConnect->setShortcut(QKeySequence("Ctrl+D"));
@@ -1123,6 +1154,9 @@ void MainWindow::setupLibraryPanel()
     debuggerLayout->setContentsMargins(6, 6, 6, 6);
     debuggerLayout->setSpacing(6);
 
+    m_debugInstance=new QComboBox(debuggerWidget);m_debugInstance->setToolTip("Program / function block instance displayed on graphical editors");
+    connect(m_debugInstance,&QComboBox::currentIndexChanged,this,[this]{refreshGraphDebug();});
+    debuggerLayout->addWidget(m_debugInstance);
     m_debuggerTable = new QTableWidget(0, 5, debuggerWidget);
     m_debuggerTable->setHorizontalHeaderLabels(QStringList() << "Name" << "Type" << "Value" << "Forced" << "Sim I/O");
     m_debuggerTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1142,8 +1176,20 @@ void MainWindow::setupLibraryPanel()
             this, &MainWindow::showDebuggerContextMenu);
 
     auto* debuggerActions = new QHBoxLayout;
+    auto* writeButton=new QPushButton("Write once");
+    connect(writeButton,&QPushButton::clicked,this,[this]{
+        const auto name=selectedDebuggerVariable();if(name.isEmpty())return;
+        for(const auto& v:m_lastDebugValues)if(v.name==name){
+            bool ok;const auto text=QInputDialog::getText(this,"Write variable",name+" ("+v.type+")",QLineEdit::Normal,DebugValue::text(v.value),&ok);if(!ok)return;
+            const auto value=DebugValue::parse(v.type,text,&ok);if(!ok){statusBar()->showMessage("Invalid or out-of-range value",5000);return;}
+            if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->writeVariable(name,value);
+            else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->writeVariable(name,value,false);
+            return;
+        }
+    });debuggerActions->addWidget(writeButton);
     auto* forceButton = new QPushButton("Force");
     auto* releaseButton = new QPushButton("Release");
+    for(auto* button:{writeButton,forceButton,releaseButton}){button->setProperty("debugCapability","symbolic");button->setEnabled(false);}
     connect(forceButton, &QPushButton::clicked, this, &MainWindow::forceDebuggerVariable);
     connect(releaseButton, &QPushButton::clicked, this, &MainWindow::releaseDebuggerVariable);
     debuggerActions->addWidget(forceButton);
@@ -1152,6 +1198,23 @@ void MainWindow::setupLibraryPanel()
 
     debuggerLayout->addWidget(m_debuggerTable, 1);
     debuggerLayout->addLayout(debuggerActions);
+    auto* controls=new QHBoxLayout;
+    for(const auto& name:QStringList{"Pause","Step","Reset"}) {
+        auto* button=new QPushButton(name);button->setProperty("debugCapability",name.toLower());button->setEnabled(false);controls->addWidget(button);
+        connect(button,&QPushButton::clicked,this,[this,name]{
+            if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow){if(name=="Pause")m_smartSimWindow->pauseProgram();else if(name=="Step")m_smartSimWindow->stepProgram();else m_smartSimWindow->resetProgram();}
+            else requestDeviceControl(name.toLower());
+        });
+    }
+    debuggerLayout->addLayout(controls);
+    auto* condition=new QPushButton("Pause when…");condition->setProperty("debugCapability","condition");condition->setEnabled(false);connect(condition,&QPushButton::clicked,this,&MainWindow::configurePauseCondition);debuggerLayout->addWidget(condition);
+    m_traceView=new DebugTraceView(debuggerWidget);debuggerLayout->addWidget(m_traceView);
+    connect(m_debuggerTable,&QTableWidget::itemSelectionChanged,this,[this]{
+        const auto name=selectedDebuggerVariable();m_traceView->setVariable(name);m_deviceHistory={};
+        if(m_deviceDebug && m_plcUri!="SIM://SmartSim")m_deviceDebug->watchVariable(name);
+        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables(name.isEmpty()?QStringList():QStringList{name});
+    });
+
     m_libraryTabs->addTab(debuggerWidget, "Debugger");
     m_libraryTabs->tabBar()->setExpanding(false);  // 让标签页左对齐
     m_libraryTabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
@@ -1433,6 +1496,8 @@ void MainWindow::openPouTab(PouModel* pou)
 // ============================================================
 void MainWindow::closeAllPouTabs()
 {
+    if(m_deviceDebug)m_deviceDebug->disconnectDevice();
+    m_debugManifest={};m_deviceHistory={};m_lastBuildOutput.clear();m_lastBuildIdentity.clear();
     // 先断开 destroyed 信号，避免在 closeAllSubWindows 过程中迭代器失效
     for (QMdiSubWindow* sw : m_mdiArea->subWindowList())
         sw->disconnect(this);
@@ -1440,7 +1505,7 @@ void MainWindow::closeAllPouTabs()
     m_subWinPouMap.clear();
     m_projPropSubWin = nullptr;
     if (m_smartSimWindow) {
-        m_smartSimWindow->close();
+        delete m_smartSimWindow;
         m_smartSimWindow = nullptr;
     }
     m_scene = nullptr;
@@ -1484,22 +1549,29 @@ void MainWindow::openSmartSim()
     m_smartSimWindow->setWindowTitle("SmartSim - PC PLC Simulation");
     m_smartSimWindow->setFixedSize(820, 560);
 
+    connect(m_smartSimWindow,&SmartSimWidget::debugValidityChanged,this,[this](bool valid,const QString& reason){
+        setDebugCapabilities(valid,valid,valid,valid);
+        if(!valid){updateDebuggerValues({});appendPlcLog(reason);}
+    });
     connect(m_smartSimWindow, &SmartSimWidget::debugValuesChanged,
             this, &MainWindow::updateDebuggerValues);
+    connect(m_smartSimWindow,&SmartSimWidget::traceUpdated,m_traceView,&DebugTraceView::setSamples);
     connect(m_smartSimWindow, &SmartSimWidget::simulationEvent,
             this, &MainWindow::appendPlcLog);
     connect(m_smartSimWindow, &SmartSimWidget::simulationConnectionChanged,
             this, [this](bool connected) {
         if (connected) {
+            refreshDebugInstances(m_smartSimWindow->debugSymbols());
             m_plcUri = "SIM://SmartSim";
             setPlcConnState(PlcConnState::Connected);
             setPlcRunState(PlcRunState::Stopped);
             statusBar()->showMessage("Connected to SmartSim.", 3000);
         } else if (m_plcUri == "SIM://SmartSim") {
-            m_plcUri.clear();
+            updateDebuggerValues({});
             setPlcConnState(PlcConnState::Disconnected);
             setPlcRunState(PlcRunState::Unknown);
-            statusBar()->showMessage("SmartSim disconnected.", 3000);
+            m_aTransfer->setEnabled(true);
+            statusBar()->showMessage("SmartSim disconnected. Download to reconnect.", 3000);
         }
     });
     connect(m_smartSimWindow, &SmartSimWidget::simulationRunStateChanged,
@@ -1520,7 +1592,7 @@ void MainWindow::openSmartSim()
             setPlcConnState(PlcConnState::Disconnected);
             setPlcRunState(PlcRunState::Unknown);
         }
-        m_smartSimWindow = nullptr;
+        m_smartSimWindow = nullptr;updateDebuggerValues({});
     });
 
     if (m_libraryTabs && m_debuggerTable)
@@ -1539,6 +1611,7 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
     if (!m_debuggerTable)
         return;
 
+    const QSignalBlocker blocker(m_debuggerTable);
     m_lastDebugValues = vars;
     const QString selected = selectedDebuggerVariable();
     m_debuggerTable->setRowCount(vars.size());
@@ -1548,8 +1621,8 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
         const SimDebugValue& var = vars[row];
         auto* nameItem = new QTableWidgetItem(var.name);
         auto* typeItem = new QTableWidgetItem(var.type);
-        auto* valueItem = new QTableWidgetItem(debugValueText(var.value));
-        auto* forcedItem = new QTableWidgetItem(var.forced ? "Yes" : "No");
+        auto* valueItem = new QTableWidgetItem(var.value.isValid()?debugValueText(var.value):QString("Not sampled — select to watch"));
+        auto* forcedItem = new QTableWidgetItem(var.value.isValid()?(var.forced ? "Yes" : "No"):"—");
         auto* ioItem = new QTableWidgetItem(simIoRoleForVariable(var.name));
 
         const QList<QTableWidgetItem*> items{nameItem, typeItem, valueItem, forcedItem, ioItem};
@@ -1576,8 +1649,18 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
 
     if (selectedRow >= 0)
         m_debuggerTable->selectRow(selectedRow);
-    else if (m_debuggerTable->rowCount() > 0 && m_debuggerTable->currentRow() < 0)
-        m_debuggerTable->selectRow(0);
+    else if (m_debuggerTable->rowCount() > 0 && m_debuggerTable->currentRow() < 0) {
+        m_debuggerTable->selectRow(0);const auto name=selectedDebuggerVariable();if(m_traceView)m_traceView->setVariable(name);
+        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables({name});
+    }
+    if(vars.isEmpty()){if(m_traceView)m_traceView->setSamples({});m_deviceHistory={};}
+    else if(m_plcUri!="SIM://SmartSim" && m_traceView) {
+        QJsonArray values;for(const auto& v:vars)if(v.value.isValid())values.append(QJsonObject{{"name",v.name},{"value",QJsonValue::fromVariant(v.value)}});
+        if(m_deviceDebug && m_deviceDebug->coherentSnapshots() && !m_deviceHistory.isEmpty() && m_deviceHistory.last().toObject()["timeNs"].toString().toULongLong()>m_deviceDebug->snapshotTimeNs())m_deviceHistory={};
+        m_deviceHistory.append(QJsonObject{{"timeNs",QString::number(m_deviceDebug && m_deviceDebug->coherentSnapshots()?m_deviceDebug->snapshotTimeNs():QDateTime::currentMSecsSinceEpoch()*1000000LL)},{"vars",values}});
+        if(m_deviceHistory.size()>256)m_deviceHistory.removeFirst();m_traceView->setSamples(m_deviceHistory);
+    }
+    refreshGraphDebug();
 }
 
 void MainWindow::appendPlcLog(const QString& message)
@@ -1604,7 +1687,7 @@ QString MainWindow::selectedDebuggerVariable() const
 
 void MainWindow::forceDebuggerVariable()
 {
-    if (!m_smartSimWindow || !m_debuggerTable)
+    if ((!m_smartSimWindow && !m_deviceDebug) || !m_debuggerTable)
         return;
 
     const int row = m_debuggerTable->currentRow();
@@ -1645,13 +1728,12 @@ void MainWindow::forceDebuggerVariable()
         appendPlcLog(QString("Redirect force %1 -> %2.").arg(requestedName, targetName));
     }
 
-    m_smartSimWindow->forceVariable(targetName, value);
+    if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->forceVariable(targetName,value);
+    else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->writeVariable(targetName,value,true);
 }
 
 void MainWindow::releaseDebuggerVariable()
 {
-    if (!m_smartSimWindow)
-        return;
 
     const QString name = selectedDebuggerVariable();
     if (name.isEmpty())
@@ -1661,32 +1743,11 @@ void MainWindow::releaseDebuggerVariable()
     if (targetName != name)
         appendPlcLog(QString("Redirect release %1 -> %2.").arg(name, targetName));
 
-    m_smartSimWindow->releaseVariable(targetName);
+    if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->releaseVariable(targetName);
+    else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->releaseVariable(targetName);
 }
 
-QString MainWindow::debuggerForceTarget(const QString& name) const
-{
-    if (!m_debuggerTable || !name.startsWith("main.") || name.count('.') < 2)
-        return name;
-
-    const QString leaf = name.section('.', -1);
-    const QString normalizedLeaf = QString(leaf).remove('_').toUpper();
-    for (int row = 0; row < m_debuggerTable->rowCount(); ++row) {
-        QTableWidgetItem* item = m_debuggerTable->item(row, 0);
-        if (!item)
-            continue;
-
-        const QString candidate = item->text();
-        if (!candidate.startsWith("main.") || candidate.count('.') != 1)
-            continue;
-
-        const QString candidateLeaf = candidate.section('.', -1);
-        if (QString(candidateLeaf).remove('_').toUpper() == normalizedLeaf)
-            return candidate;
-    }
-
-    return name;
-}
+QString MainWindow::debuggerForceTarget(const QString& name) const {return name;}
 
 void MainWindow::showDebuggerContextMenu(const QPoint& pos)
 {
@@ -2412,7 +2473,7 @@ void MainWindow::buildProject()
         return;
     }
 
-    m_lastBuildOutput.clear();
+    m_lastBuildOutput.clear();m_lastBuildIdentity.clear();
     m_consoleEdit->clear();
     m_consoleTabs->setCurrentWidget(m_consoleEdit);
 
@@ -2448,7 +2509,7 @@ void MainWindow::buildProject()
         return;
     }
 
-    QString stCode = StGenerator::fromXml(xmlContent);
+    QString stCode = StGenerator::fromXml(xmlContent,true);
     if (stCode.isEmpty()) {
         m_consoleEdit->appendPlainText("       Error: " + StGenerator::lastError());
         statusBar()->showMessage("Build failed.", 4000);
@@ -2506,6 +2567,7 @@ void MainWindow::buildProject()
     const QString buildDir = QCoreApplication::applicationDirPath() + "/output/" + safeProj;
     const QString outDir   = buildDir + "/out_c";
     QDir().mkpath(outDir);
+    try {DebugSymbols::cleanGenerated(outDir);}catch(const QString& error){m_consoleEdit->appendPlainText(error);return;}
 
     // 写入临时 ST 文件
     const QString stFile = buildDir + "/project.st";
@@ -2565,12 +2627,23 @@ void MainWindow::buildProject()
 
     m_consoleEdit->appendPlainText("       OK");
 
+    quint64 scanNs=0;
+    for(const auto& name:QDir(outDir).entryList({"*.c"},QDir::Files)){
+        QFile source(outDir+"/"+name);if(!source.open(QFile::ReadOnly))continue;
+        const auto match=QRegularExpression("common_ticktime__\\s*=\\s*(\\d+)").match(QString::fromUtf8(source.readAll()));
+        if(match.hasMatch()){scanNs=match.captured(1).toULongLong();break;}
+    }
+    if(!scanNs || scanNs%1000000 || scanNs/1000000>65535){m_consoleEdit->appendPlainText("Runtime requires an integral scan period from 1 to 65535 ms");return;}
     const QString target = m_project->targetType;  // "Linux" / "Mac" / "Embedded"
 
-    // ── 收集 matiec 生成的 C 源文件（resource*.c 已 #include POUS.c，勿重复编译）
-    QStringList iecSources = {outDir + "/config.c"};
-    for (const QFileInfo& fi : QDir(outDir).entryInfoList({"resource*.c"}, QDir::Files))
-        iecSources << fi.absoluteFilePath();
+    QStringList iecSources;
+    try {
+        iecSources=DebugSymbols::prepareSources(outDir);
+        const QString symbols=buildDir+"/plc_debug.c";
+        m_debugManifest=DebugSymbols::generate(outDir,symbols,m_project,DebugSymbols::fingerprint(m_project));
+        iecSources<<symbols;
+        refreshDebugInstances(m_debugManifest);
+    }catch(const QString& error){m_consoleEdit->appendPlainText(error);return;}
 
     // ─────────────────────────────────────────────────────────────────
     // Step 4/5 + 5/5: 通过 driver 配置生成 wrapper 并编译
@@ -2685,9 +2758,10 @@ void MainWindow::buildProject()
                 return;
             }
             wrapperContent = QString::fromUtf8(tmpl.readAll());
+        wrapperContent.replace("TIZI_GENERATED_SCAN_MS",QString::number(scanNs/1000000));
         }
 
-        const QString outputName   = compObj["output_name"].toString("plc_program");
+    const QString outputName   = compObj["output_name"].toString("plc_program");
         const QString outputSuffix = compObj["output_suffix"].toString(".wasm");
         const QString wrapperFile  = buildDir + "/" + outputName + "_main.c";
         const QString wasmFile     = buildDir + "/" + outputName + outputSuffix;
@@ -2734,7 +2808,7 @@ void MainWindow::buildProject()
                 args << "-I" << (driverDir + "/" + v.toString());
 
             // matiec 头文件 + iec2c 生成的头文件
-            args << "-I" << matiecDir + "/lib/C"
+            args << "-I" << QString(SIM_RUNTIME_DIR) + "/../../../runtime/include" << "-I" << QString(SIM_RUNTIME_DIR) << "-I" << matiecDir + "/lib/C"
                  << "-I" << outDir;
             // 注意：WASI sysroot 自带 time.h，不需要 -include time.h
 
@@ -2744,6 +2818,7 @@ void MainWindow::buildProject()
             // 输出
             args << "-o" << wasmFile;
 
+            args<<"-Wl,--export=plc_period_ms"<<"-Wl,--export=plc_debug_buffer"<<"-Wl,--export=plc_debug_request";
             // driver ldflags（--no-entry / --export=...）
             for (const QJsonValue& v : compObj["ldflags"].toArray())
                 args << v.toString();
@@ -2809,7 +2884,7 @@ void MainWindow::buildProject()
             return;
         }
 
-        m_lastBuildOutput = imageFile;
+        m_lastBuildOutput = imageFile;m_lastBuildIdentity=DebugSymbols::fingerprint(m_project);
         m_consoleEdit->appendPlainText("─────────────────────────────────────────");
         m_consoleEdit->appendPlainText(
             QString("[ Build ] SUCCESS  -->  %1  (%2 bytes, wasm %3 bytes)")
@@ -2838,8 +2913,20 @@ void MainWindow::buildProject()
             return;
         }
         wrapperContent = QString::fromUtf8(tmpl.readAll());
+        wrapperContent.replace("TIZI_GENERATED_SCAN_MS",QString::number(scanNs/1000000));
     }
 
+    if (compObj["runtime_module"].toBool() || m_project->driver == "lpc824") {
+        QFile locations(outDir + "/LOCATED_VARIABLES.h");
+        if (!locations.open(QFile::ReadOnly)) { m_consoleEdit->appendPlainText("Cannot read located variables"); return; }
+        try {
+            const auto io = xcodeIoSource(QString::fromUtf8(locations.readAll()), compObj["di_count"].toInt(4), compObj["do_count"].toInt(4), false);
+            const auto ioPath = buildDir + "/plc_io.c";
+            QFile file(ioPath);
+            if (!file.open(QFile::WriteOnly|QFile::Truncate) || file.write(io.toUtf8())<0) throw QString("Cannot write runtime I/O bindings");
+            iecSources << ioPath;
+        } catch (const QString& e) { m_consoleEdit->appendPlainText(e); return; }
+    }
     const QString outputName   = compObj["output_name"].toString("plc_program");
     const QString outputSuffix = compObj["output_suffix"].toString();
     const QString wrapperFile  = buildDir + "/" + outputName + "_main.c";
@@ -2872,7 +2959,7 @@ void MainWindow::buildProject()
             args << "-I" << (driverDir + "/" + v.toString());
 
         // matiec lib/C 头文件 + iec2c 生成的头文件
-        args << "-I" << matiecDir + "/lib/C"
+        args << "-I" << QString(SIM_RUNTIME_DIR) + "/../../../runtime/include" << "-I" << QString(SIM_RUNTIME_DIR) << "-I" << matiecDir + "/lib/C"
              << "-I" << outDir
              << "-include" << "time.h";
 
@@ -2966,7 +3053,7 @@ void MainWindow::buildProject()
     m_consoleEdit->appendPlainText("─────────────────────────────────────────");
     m_consoleEdit->appendPlainText(
         QString("[ Build ] SUCCESS  -->  %1").arg(finalOutput));
-    m_lastBuildOutput = finalOutput;
+    m_lastBuildOutput = finalOutput;m_lastBuildIdentity=DebugSymbols::fingerprint(m_project);
     statusBar()->showMessage(
         QString("Build complete -- %1").arg(QFileInfo(finalOutput).fileName()), 5000);
 }
@@ -2976,7 +3063,7 @@ void MainWindow::buildProject()
 // ============================================================
 void MainWindow::downloadProject()
 {
-    if (m_connState != PlcConnState::Connected) {
+    if (m_plcUri.isEmpty()) {
         QMessageBox::information(this, "Download", "Please connect to a PLC before downloading.");
         statusBar()->showMessage("Not connected to PLC.", 3000);
         return;
@@ -3014,7 +3101,9 @@ void MainWindow::downloadProject()
         return;
     }
 
-    DownloadDialog dlg(this);
+    const QString targetUri=m_plcUri;
+    if(m_deviceDebug)m_deviceDebug->disconnectDevice();
+    { DownloadDialog dlg(this);dlg.setTargetUri(targetUri);
     if(m_project) {
         const QString driverName = m_project->driver.isEmpty() ? (m_project->targetType=="Embedded" ? "lpc824" : m_project->targetType=="Mac" ? "macos" : "linux") : m_project->driver;
         for(const auto& root : {QCoreApplication::applicationDirPath()+"/drivers",QString(DRIVERS_DIR)}) {
@@ -3030,12 +3119,14 @@ void MainWindow::downloadProject()
             break;
         }
     }
-    if (!m_lastBuildOutput.isEmpty() && QFileInfo::exists(m_lastBuildOutput)) {
+    if (m_project && !m_project->isDirty() && m_lastBuildIdentity==DebugSymbols::fingerprint(m_project) && !m_lastBuildOutput.isEmpty() && QFileInfo::exists(m_lastBuildOutput)) {
         dlg.setBinaryPath(m_lastBuildOutput);
     } else {
-        statusBar()->showMessage("No recent build output. Select a binary manually or build first.", 5000);
+        statusBar()->showMessage("No matching build output. Build the current project or select a matching binary.", 5000);
     }
-    dlg.exec();
+    dlg.exec(); }
+    m_deviceFingerprint=DebugSymbols::fingerprint(m_project);
+    if(m_deviceDebug)m_deviceDebug->connectTo(targetUri,DebugSymbols::fingerprint(m_project));
 }
 
 // ============================================================
@@ -3213,49 +3304,9 @@ QString MainWindow::ledStyle(const QString& color)
     ).arg(color);
 }
 
-QString MainWindow::debugValueText(const QVariant& value)
-{
-    if (value.metaType().id() == QMetaType::Bool)
-        return value.toBool() ? "true" : "false";
-    if (value.canConvert<double>())
-        return QString::number(value.toDouble(), 'g', 9);
-    return value.toString();
-}
-
-QVariant MainWindow::parseDebugForceValue(const QString& type, const QString& text, bool* ok)
-{
-    if (ok)
-        *ok = false;
-
-    const QString normalizedType = type.trimmed().toUpper();
-    const QString normalizedText = text.trimmed().toLower();
-    if (normalizedType == "BOOL") {
-        if (normalizedText == "true" || normalizedText == "1" || normalizedText == "on") {
-            if (ok)
-                *ok = true;
-            return true;
-        }
-        if (normalizedText == "false" || normalizedText == "0" || normalizedText == "off") {
-            if (ok)
-                *ok = true;
-            return false;
-        }
-        return {};
-    }
-
-    if (normalizedType == "INT" || normalizedType == "DINT") {
-        bool converted = false;
-        const qlonglong value = text.trimmed().toLongLong(&converted);
-        if (ok)
-            *ok = converted;
-        return converted ? QVariant(value) : QVariant();
-    }
-
-    bool converted = false;
-    const double value = text.trimmed().toDouble(&converted);
-    if (ok)
-        *ok = converted;
-    return converted ? QVariant(value) : QVariant();
+QString MainWindow::debugValueText(const QVariant& value) {return DebugValue::text(value);}
+QVariant MainWindow::parseDebugForceValue(const QString& type,const QString& text,bool* ok) {
+    bool valid=false;auto value=DebugValue::parse(type,text,&valid);if(ok)*ok=valid;return value;
 }
 
 void MainWindow::setupStatusBar()
@@ -3355,6 +3406,7 @@ void MainWindow::setPlcConnState(PlcConnState state)
 
     // 工具栏按钮：已连接时切换图标 + 启用 Run/Stop/Transfer
     const bool connected = (state == PlcConnState::Connected);
+    if(auto* online=findChild<QAction*>("plcOnlineAction")){const QSignalBlocker blocker(online);online->setChecked(connected);}
     if (m_aConnect) {
         m_aConnect->setIcon(makeLdIcon(connected ? "disconnect" : "connect"));
         m_aConnect->setToolTip(connected
@@ -3363,7 +3415,7 @@ void MainWindow::setPlcConnState(PlcConnState state)
     }
     if (m_aRun)  m_aRun->setEnabled(connected);
     if (m_aStop) m_aStop->setEnabled(connected);
-    if (m_aTransfer) m_aTransfer->setEnabled(connected);
+    if (m_aTransfer) m_aTransfer->setEnabled(connected || !m_plcUri.isEmpty());
 
     // 未连接时重置运行状态
     if (state == PlcConnState::Disconnected)
@@ -3398,7 +3450,11 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* ev)
     return QMainWindow::eventFilter(obj, ev);
 }
 
-// ── 连接 / 断开 PLC 对话框（存根，待实现真正协议）─────────────
+// ── 连接 / 断开 PLC 对话框─────────────
+void MainWindow::requestDeviceControl(const QString& command) {
+    if(m_deviceDebug && (command=="stop" || command=="pause" || (m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)))m_deviceDebug->control(command);
+}
+
 void MainWindow::connectToPlc()
 {
     if (m_connState == PlcConnState::Connected) {
@@ -3412,10 +3468,11 @@ void MainWindow::connectToPlc()
             const bool disconnectingSim = (m_plcUri == "SIM://SmartSim");
             if (disconnectingSim && m_smartSimWindow)
                 m_smartSimWindow->close();
-            m_plcUri.clear();
+            if(m_deviceDebug)m_deviceDebug->disconnectDevice();
+            m_plcUri.clear();updateDebuggerValues({});
             setPlcConnState(PlcConnState::Disconnected);
             setPlcRunState(PlcRunState::Unknown);
-            statusBar()->showMessage("Disconnected from PLC.", 3000);
+            statusBar()->showMessage("Disconnected from PLC.",3000);
         }
         return;
     }
@@ -3435,7 +3492,7 @@ void MainWindow::connectToPlc()
     const QString defaultUri =
         (!m_plcUri.isEmpty() && m_plcUri != "SIM://SmartSim")
             ? m_plcUri
-            : QStringLiteral("PYRO://localhost:61131");
+            : QStringLiteral("tcp://localhost:6699");
     auto* uriEdit = new QLineEdit(defaultUri, &dlg);
     form.addRow("PLC URI:", uriEdit);
 
@@ -3470,31 +3527,22 @@ void MainWindow::connectToPlc()
             return;
         }
 
-        openSmartSim();
-        m_plcUri = "SIM://SmartSim";
-        setPlcConnState(PlcConnState::Connected);
-        setPlcRunState(PlcRunState::Stopped);
-        statusBar()->showMessage("Connected to SmartSim.", 3000);
+        openSmartSim();if(!m_smartSimWindow)return;
+        m_plcUri="SIM://SmartSim";m_aTransfer->setEnabled(true);
+        statusBar()->showMessage("SmartSim selected. Download a program to connect.",3000);
         return;
     }
 
     const QString uri = uriEdit->text().trimmed();
     if (uri.isEmpty()) return;
 
+    if(!m_project || m_project->isDirty() || DebugSymbols::fingerprint(m_project).isEmpty()){statusBar()->showMessage("Save the current project before connecting",5000);return;}
     m_plcUri = uri;
 
-    // 模拟连接过程（真实协议在此接入）
+    if(m_smartSimWindow)m_smartSimWindow->close();
     setPlcConnState(PlcConnState::Connecting);
-    statusBar()->showMessage(QString("Connecting to %1…").arg(uri), 2000);
-
-    // 延迟 800ms 模拟握手，然后显示已连接
-    // （真实实现中：在此发起网络连接，回调时更新状态）
-    QTimer::singleShot(800, this, [this]() {
-        setPlcConnState(PlcConnState::Connected);
-        setPlcRunState(PlcRunState::Stopped);
-        statusBar()->showMessage(
-            QString("Connected to %1").arg(m_plcUri), 3000);
-    });
+    m_deviceFingerprint=DebugSymbols::fingerprint(m_project);
+    setPlcConnState(m_deviceDebug->connectTo(uri,m_deviceFingerprint)?PlcConnState::Connecting:PlcConnState::Disconnected);
 }
 
 // ============================================================
@@ -3602,4 +3650,37 @@ void MainWindow::applyTheme(const QString& qrcPath)
     // 通知所有已打开的图形场景重绘背景
     for (PlcOpenViewer* scene : m_sceneMap)
         scene->update();
+}
+
+void MainWindow::setDebugCapabilities(bool symbolic,bool step,bool reset,bool condition) {
+    for(auto* button:findChildren<QPushButton*>()) {
+        const auto capability=button->property("debugCapability").toString();if(capability.isEmpty())continue;
+        const bool enabled=capability=="symbolic"?symbolic:capability=="step"?step:capability=="reset"?reset:capability=="condition"?condition:m_connState==PlcConnState::Connected;
+        button->setEnabled(enabled);button->setToolTip(enabled?QString():"Unavailable for the current connection or program");
+    }
+}
+
+void MainWindow::refreshDebugInstances(const QJsonObject& manifest) {
+    m_debugManifest=manifest;const auto selected=m_debugInstance->currentData().toString();const QSignalBlocker blocker(m_debugInstance);m_debugInstance->clear();
+    for(const auto& value:manifest["instances"].toArray()){const auto instance=value.toObject();const QString path=instance["path"].toString();m_debugInstance->addItem(path+" ("+instance["pou"].toString()+")",path);}
+    const int previous=m_debugInstance->findData(selected);if(previous>=0)m_debugInstance->setCurrentIndex(previous);refreshGraphDebug();
+}
+void MainWindow::refreshGraphDebug() {
+    for(auto it=m_sceneMap.cbegin();it!=m_sceneMap.cend();++it) {
+        QMap<QString,QVariant> local;QStringList candidates;
+        for(const auto& value:m_debugManifest["instances"].toArray()) {const auto instance=value.toObject();if(instance["pou"].toString().compare(it.key()->name,Qt::CaseInsensitive)==0)candidates<<instance["path"].toString();}
+        QString prefix=m_debugInstance?m_debugInstance->currentData().toString():QString();
+        if(!candidates.contains(prefix))prefix=candidates.size()==1?candidates.first():QString();
+        if(m_monitorEnabled && !prefix.isEmpty())for(const auto& v:m_lastDebugValues)if(v.value.isValid() && v.name.startsWith(prefix+"."))local[v.name.mid(prefix.size()+1).toUpper()]=v.value;
+        it.value()->setOnlineValues(local);
+    }
+}
+void MainWindow::configurePauseCondition() {
+    const auto name=selectedDebuggerVariable();if(name.isEmpty())return;
+    bool accepted;const auto op=QInputDialog::getItem(this,"Pause condition","Operator",{"==","!=",">",">=","<","<=","Clear condition"},0,false,&accepted);if(!accepted)return;
+    if(op=="Clear condition"){if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setPauseCondition({}, {}, {});else if(m_deviceDebug)m_deviceDebug->setPauseCondition({}, {}, {});return;}
+    const auto text=QInputDialog::getText(this,"Pause condition",name+" (TIME/DATE/TOD/DT: nanoseconds or T#... for TIME)",QLineEdit::Normal,{},&accepted);if(!accepted)return;
+    QString type;for(const auto& v:m_lastDebugValues)if(v.name==name)type=v.type;
+    bool valid;const auto value=parseDebugForceValue(type,text,&valid);if(!valid){appendPlcLog("Invalid condition value");return;}
+    if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setPauseCondition(name,op,value);else if(m_deviceDebug)m_deviceDebug->setPauseCondition(name,op,value);
 }

@@ -87,11 +87,18 @@ static void loop(void)
 /* -----------------------------------------------------------------------
  * 接口表 — 必须使用 .user_header 段，确保位于 Flash B 起始地址
  * -----------------------------------------------------------------------*/
+static int debug(uint8_t op,uint16_t index,uint8_t*b,uint16_t*n){
+    (void)index;
+    if(op==0x20){for(unsigned i=0;i<36;i++)b[i]=0;b[0]=1;b[1]=3;*n=36;return 1;}
+    if(op==0x29 || (op==0x27 && index==65535)){*n=0;return 1;}
+    return 0;
+}
 const UserLogic_t user_api __attribute__((section(".user_header"))) = {
     .magic    = USER_LOGIC_MAGIC,
     .version  = USER_LOGIC_VERSION,
     .setup    = setup,
     .loop     = loop,
+    .debug = debug,
     .di_count = PLC_DI_COUNT,
     .do_count = PLC_DO_COUNT,
     .scan_ms  = 0u,   /* 0 = 使用 Runtime A 的默认扫描周期 */

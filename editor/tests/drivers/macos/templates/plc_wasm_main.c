@@ -11,6 +11,7 @@
 #include "config.h"
 
 TIME __CURRENT_TIME;
+static uint32_t previous_ms;static uint64_t elapsed_ms;
 BOOL __DEBUG = 0;
 
 extern void config_init__(void);
@@ -24,14 +25,19 @@ __attribute__((visibility("default")))
 void plc_init(void) {
     s_tick = 0;
     __CURRENT_TIME.tv_sec = 0; __CURRENT_TIME.tv_nsec = 0;
+    previous_ms=0;elapsed_ms=0;
     config_init__();
 }
 
 __attribute__((visibility("default")))
 void plc_run(uint32_t ms) {
-    __CURRENT_TIME.tv_sec  = (long)(ms / 1000u);
-    __CURRENT_TIME.tv_nsec = (long)((ms % 1000u) * 1000000u);
+    elapsed_ms+=(uint32_t)(ms-previous_ms);previous_ms=ms;
+    __CURRENT_TIME.tv_sec  = (long)(elapsed_ms / 1000u);
+    __CURRENT_TIME.tv_nsec = (long)((elapsed_ms % 1000u) * 1000000u);
     plc_read_inputs();
     config_run__(s_tick++);
     plc_write_outputs();
 }
+
+extern unsigned long long common_ticktime__;
+unsigned int plc_period_ms(void){return (unsigned int)(common_ticktime__/1000000ULL);}

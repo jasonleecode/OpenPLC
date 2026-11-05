@@ -29,7 +29,7 @@ PLC 程序 (LD/ST/...) → matiec → C 代码 → arm-none-eabi-gcc / gcc → �
 
 - 适用于所有目标平台，包括资源受限的 MCU（如 LPC824，8KB RAM）
 - 直接运行 ARM/x86 机器码，性能最优
-- Runtime B 区存储 `UserLogic_t` 接口表 + ARM 机器码
+- LPC824 B 区存储 `UserLogic_t` 接口表 + ARM 机器码；Linux 生成由 Runtime 加载的 `.so` 模块
 
 ### XCODE — WebAssembly 字节码
 
@@ -38,11 +38,13 @@ PLC 程序 (LD/ST/...) → matiec → C 代码 → wasi-clang → .wasm 字节�
 ```
 
 - 需要目标平台有足够 RAM 运行 WAMR（WebAssembly Micro Runtime）
-- 字节码与平台无关，Runtime A 内嵌 WAMR 解释执行
+- 字节码由支持 XCODE 的 Runtime 内嵌 WAMR 解释执行；当前真实参考适配为 Linux
 - 下载镜像 `.xcode.bin` 包含魔数、字节码大小和 `.wasm` 载荷；下载前查询目标容量与支持的模式
 - 适用于资源较丰富的平台（Linux、macOS、资源充裕的 MCU）
 
 ---
+
+Runtime 现有 Linux NCC/XCODE 双模式参考实现和 LPC824 NCC 适配，共享调度与 TCP/串口在线调试协议。构建、协议和实机待验收项见 [Runtime README](runtime/readme.md)。
 
 ## 快速开始
 
@@ -81,14 +83,14 @@ REQUIRE_XCODE_TOOLS=1 bash editor/tests/verify_xcode_pipeline.sh
 
 ## 工作流程
 
-下图的 LPC824 和 16 KB 分区仅对应 NCC。XCODE 使用支持 WAMR 的目标，其容量由设备报告；不能套用 LPC824 的内存配置。
+下图的 LPC824 和 16 KB 分区仅对应 NCC，B 区末尾 256 字节保留为提交记录。XCODE 使用支持 WAMR 的目标，其容量由设备报告；不能套用 LPC824 的内存配置。
 
 ```
 ┌─────────────────────────────────────────────┐
 │              TiZi Editor (PC)               │
 │      编写 LD/ST → NCC 编译 → .bin          │
 └──────────────────┬──────────────────────────┘
-                   │ 通过串口 / TCP 下载到 B 区
+                   │ 通过串口下载到 B 区
 ┌──────────────────▼──────────────────────────┐
 │           PLC Hardware (LPC824)             │
 │  Flash A (0x0000, 16KB): Runtime 固件       │

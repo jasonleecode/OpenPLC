@@ -27,6 +27,13 @@ public slots:
     bool downloadProgram();
     bool runProgram();
     void stopProgram();
+    bool resetProgram();
+    bool stepProgram();
+    void pauseProgram();
+    void writeVariable(const QString& name,const QVariant& value);
+    void setTraceVariables(const QStringList& names);
+    void setPauseCondition(const QString& name,const QString& op,const QVariant& value);
+    QJsonObject debugSymbols() const {return m_symbols;}
     void forceVariable(const QString& name, const QVariant& value);
     void releaseVariable(const QString& name);
     void setIoMappings(const QStringList& diVars,
@@ -36,6 +43,8 @@ public slots:
 
 signals:
     void debugValuesChanged(const QVector<SimDebugValue>& vars);
+    void debugValidityChanged(bool valid,const QString& reason);
+    void traceUpdated(const QJsonArray& samples);
     void simulationEvent(const QString& message);
     void simulationConnectionChanged(bool connected);
     void simulationRunStateChanged(const QString& state);
@@ -53,6 +62,8 @@ private:
     QWidget* createAnalogPanel(const QString& title, bool output);
 
     bool ensureSimulator();
+    QByteArray fingerprint() const;
+    bool checkProgram();
     bool startRuntimeProcess();
     bool buildSimulator();
     bool buildWasmSimulator(const QString& buildDir,const QString& outDir,const QString& simVarsFile,const QStringList& iecSources);
@@ -65,8 +76,6 @@ private:
     void stopRuntime();
     void setRunState(RunState state);
     void updateStatusLabels();
-    void updateDigitalLeds();
-    void updateAnalogMeters();
     void appendLog(const QString& message);
     bool eventFilter(QObject* watched, QEvent* event) override;
     void toggleDigitalInput(int index);
@@ -106,6 +115,9 @@ private:
     QString m_runtimeBackend;
     bool m_runtimeReady = false;
     bool m_programLoaded = false;
+    QByteArray m_loadedFingerprint;
+    QJsonObject m_symbols;
+    bool m_debugValid=false;
     RunState m_state = RunState::Stopped;
     quint64 m_tick = 0;
     int m_scanTimeUs = 0;

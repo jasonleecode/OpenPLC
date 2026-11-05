@@ -2,24 +2,17 @@
 #include <QObject>
 #include <QByteArray>
 #include <QString>
+#include <QQueue>
 #include <cstdint>
+#include <QElapsedTimer>
+#include "../../../runtime/include/tizi_wire.h"
 
 class IPlcTransport;
 class QTimer;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// PlcProtocol — TiZi Runtime 下载协议
-//
-// 协议帧格式（与 runtime/app/runtime.c 完全对应）：
-//   [SOF:0xAA][CMD:1][LEN_LO:1][LEN_HI:1][DATA:LEN][CRC8:1]
-//
-// 响应：
-//   ACK  (0x06) — 单字节，命令成功
-//   NAK  (0x15) — 单字节，命令失败
-//   完整帧 — PING / GET_STATUS / READ_IO 的响应
-//
-// 下载流程：PING → ERASE → WRITE_PAGE×N → VERIFY → RESET
-// ─────────────────────────────────────────────────────────────────────────────
+// Runtime v2 uses the shared escaped/CRC32 codec, sessions and transaction IDs.
+// Production connections call enableV2(); legacy frames remain only for explicit
+// ?protocol=legacy connections and regression coverage of older firmware.
 class PlcProtocol : public QObject {
     Q_OBJECT
 public:
@@ -44,18 +37,37 @@ public:
 
     explicit PlcProtocol(IPlcTransport* transport, QObject* parent = nullptr);
 
+    ~PlcProtocol() override;
+    void enableV2(const QByteArray& token = {})
+    {
+        m_v2 = true;
+        m_token = token;
+    }
+    bool isV2() const
+    {
+        return m_v2;
+    }
+    uint32_t snapshotCapacity() const
+    {
+        return m_snapshotCapacity;
+    }
+    void closeSession();
+
     // ── 高层操作 ──────────────────────────────────────────────
     // 下载二进制到 Flash B 区，自动完成 PING/ERASE/WRITE/VERIFY/RESET
     void downloadBinary(const QByteArray& bin);
     void abort();
 
     // ── 单独命令（下载之外的运行时控制）──────────────────────
+    void requestCommand(uint8_t cmd, const QByteArray& payload = {});
     void sendPing();
     void sendGetStatus();
     void sendSetRun(bool run);
     void sendReadIo();
 
 signals:
+    void commandResponse(uint8_t cmd, const QByteArray& data);
+    void commandFailed(uint8_t cmd, const QString& error);
     void pingResponse(const QString& version);
     void statusResponse(bool running, uint32_t scanTimeUs);
     void ioResponse(uint8_t diBits, uint8_t doBits);
@@ -69,6 +81,17 @@ signals:
     void logMessage(const QString& msg);
 
 private:
+    bool m_v2 = false;
+    uint8_t m_nativeFormat=0;
+    QByteArray m_token, m_wireRequest, m_deferredPayload;
+    uint8_t m_wireCommand = 0, m_deferredCommand = 0;
+    uint32_t m_session = 0, m_sequence = 0, m_snapshotCapacity = 0;
+    int m_retries = 0;
+    TzParser m_v2Parser{};
+    QElapsedTimer m_clock;
+    void receiveV2(const TzMessage& message);
+    void sendV2(uint8_t cmd, const QByteArray& data);
+    QString m_rejection;
     // ── 响应帧解析状态机 ──────────────────────────────────────
     enum class ParseState {
         WaitFirst,   // 等待 ACK / NAK / SOF
@@ -84,22 +107,25 @@ private:
         Idle, Ping, Capabilities, Erase, Write, Verify, Reset
     };
 
+    QQueue<QPair<uint8_t, QByteArray> > m_commands;
+    int m_pendingCommand = -1;
+    void sendNextCommand();
     IPlcTransport* m_transport;
     QTimer*        m_timeoutTimer;
 
     // 解析状态
     ParseState m_parseState = ParseState::WaitFirst;
-    uint8_t    m_frameCmd   = 0;
-    uint16_t   m_frameLen   = 0;
-    uint16_t   m_frameIdx   = 0;
+    uint8_t m_frameCmd   = 0;
+    uint16_t m_frameLen   = 0;
+    uint16_t m_frameIdx   = 0;
     QByteArray m_frameData;
 
     // 下载状态
-    DlStep     m_dlStep   = DlStep::Idle;
+    DlStep m_dlStep   = DlStep::Idle;
     QByteArray m_binData;
-    int        m_dlPage   = 0;
-    int        m_dlTotal  = 0;
-    bool       m_aborting = false;
+    int m_dlPage   = 0;
+    int m_dlTotal  = 0;
+    bool m_aborting = false;
     uint32_t m_flashBase = USER_FLASH_BASE;
     uint32_t m_flashSize = USER_FLASH_SIZE;
     uint32_t m_pageSize = FLASH_PAGE_SIZE;

@@ -4,10 +4,12 @@
 
 #include "../core/compiler/StGenerator.h"
 #include "../core/compiler/XcodeIo.h"
+#include "../core/compiler/DebugSymbols.h"
 #include "../core/models/ProjectModel.h"
 
 #include <QDateTime>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QEvent>
 #include <QElapsedTimer>
@@ -26,7 +28,6 @@
 #include <QProgressBar>
 #include <QProcess>
 #include <QPushButton>
-#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSizePolicy>
@@ -122,7 +123,10 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
         emit simulationConnectionChanged(true);
     });
     connect(m_debugSession, &SimDebugSession::runtimeFault, this, [this] {
-        m_runtimeReady=false;
+        m_runtimeReady=false;m_debugValid=false;m_debugSession->resetSession();
+        handleRuntimeVariables({});emit traceUpdated({});
+        emit debugValidityChanged(false,"Runtime unavailable");
+        if(m_process && m_process->state()!=QProcess::NotRunning)m_process->kill();
         m_pollTimer->stop(); m_scanTimer->stop(); setRunState(RunState::Stopped);
         emit simulationConnectionChanged(false);
     });
@@ -135,9 +139,16 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
         m_tick = tick;
         m_scanTimeUs = scanTimeUs;
         m_cycleMs = intervalMs;
-        m_state = running ? RunState::Running : m_state;
+        Q_UNUSED(running);
         updateStatusLabels();
     });
+    connect(m_debugSession,&SimDebugSession::runStateUpdated,this,[this](const QString& state){
+        setRunState(state=="Running"?RunState::Running:state=="Paused"?RunState::Paused:RunState::Stopped);
+    });
+    connect(m_debugSession,&SimDebugSession::commandFinished,this,[this](const QString& cmd,bool ok,const QString& error){
+        if(cmd!="readVars" && cmd!="status" && cmd!="traceData")appendLog(cmd+(ok ? " confirmed." : " failed: "+error));
+    });
+    connect(m_debugSession,&SimDebugSession::traceUpdated,this,&SmartSimWidget::traceUpdated);
     connect(m_debugSession, &SimDebugSession::valuesUpdated,
             this, &SmartSimWidget::handleRuntimeVariables);
     connect(m_debugSession, &SimDebugSession::stopped, this,
@@ -155,8 +166,7 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
     root->addLayout(body, 1);
 
     setRunState(RunState::Stopped);
-    updateDigitalLeds();
-    updateAnalogMeters();
+    handleRuntimeVariables({});
     appendLog("SmartSim panel ready.");
 }
 
@@ -189,7 +199,8 @@ bool SmartSimWidget::downloadProgram()
 
     m_loadedMode=m_project->mode;
     m_runtimeText->setText(m_loadedMode=="XCODE" ? "XCODE / WASM" : "NCC / Native");
-    m_programLoaded = true;
+    m_programLoaded = true;m_loadedFingerprint=fingerprint();
+    m_debugValid=true;emit debugValidityChanged(true,{});
     if (m_programText) {
         QString programName = m_project->projectName.trimmed();
         if (programName.isEmpty())
@@ -209,40 +220,56 @@ bool SmartSimWidget::runProgram()
     if (!ensureSimulator())
         return false;
 
-    sendCommand(QJsonObject{{"cmd", "start"}, {"intervalMs", m_cycleMs}});
-    setRunState(RunState::Running);
+    m_debugSession->requestCommand(QJsonObject{{"cmd", "start"}, {"intervalMs", m_cycleMs}});
     m_pollTimer->start();
-    appendLog("PLC runtime started.");
+    appendLog("Start requested.");
     return true;
 }
 
-void SmartSimWidget::stopProgram()
-{
-    stopRuntime();
-    setRunState(RunState::Stopped);
-    m_tick = 0;
-    m_scanTimeUs = 0;
-    updateStatusLabels();
-    appendLog("PLC runtime stopped.");
+void SmartSimWidget::stopProgram() {
+    if(!m_runtimeReady)return;
+    m_debugSession->requestCommand({{"cmd","stop"}});requestVariables();
+}
+void SmartSimWidget::pauseProgram() {
+    if(!m_runtimeReady)return;
+    m_debugSession->requestCommand({{"cmd","pause"}});requestVariables();
+}
+bool SmartSimWidget::resetProgram() {
+    if(!ensureSimulator())return false;
+    m_debugSession->requestCommand({{"cmd","reset"}});requestVariables();return true;
+}
+bool SmartSimWidget::stepProgram() {
+    if(!ensureSimulator())return false;
+    m_debugSession->requestCommand({{"cmd","step"}});requestVariables();return true;
+}
+void SmartSimWidget::writeVariable(const QString& name,const QVariant& value) {
+    if(!ensureSimulator())return;
+    m_debugSession->writeVariable(name,value);requestVariables();
+}
+void SmartSimWidget::setTraceVariables(const QStringList& names) {
+    if(ensureSimulator())m_debugSession->setTraceVariables(names);
+}
+void SmartSimWidget::setPauseCondition(const QString& name,const QString& op,const QVariant& value) {
+    if(ensureSimulator())m_debugSession->requestCommand({{"cmd","setCondition"},{"name",name},{"op",op},{"value",QJsonValue::fromVariant(value)}});
 }
 
 void SmartSimWidget::forceVariable(const QString& name, const QVariant& value)
 {
-    if (!m_debugSession || name.isEmpty())
+    if (!m_debugSession || name.isEmpty() || !ensureSimulator())
         return;
 
     m_debugSession->forceVariable(name, value);
-    appendLog(QString("forced %1.").arg(name));
+
     requestVariables();
 }
 
 void SmartSimWidget::releaseVariable(const QString& name)
 {
-    if (!m_debugSession || name.isEmpty())
+    if (!m_debugSession || name.isEmpty() || !ensureSimulator())
         return;
 
     m_debugSession->releaseVariable(name);
-    appendLog(QString("released force on %1.").arg(name));
+
     requestVariables();
 }
 
@@ -311,20 +338,9 @@ QWidget* SmartSimWidget::createStatusPanel()
     layout->addWidget(m_stepButton);
 
     connect(m_startButton, &QPushButton::clicked, this, &SmartSimWidget::runProgram);
-    connect(m_pauseButton, &QPushButton::clicked, this, [this] {
-        sendCommand(QJsonObject{{"cmd", "pause"}});
-        setRunState(RunState::Paused);
-        appendLog("PLC runtime paused.");
-    });
-    connect(m_stopButton, &QPushButton::clicked, this, &SmartSimWidget::stopProgram);
-    connect(m_stepButton, &QPushButton::clicked, this, [this] {
-        if (!ensureSimulator())
-            return;
-        sendCommand(QJsonObject{{"cmd", "step"}});
-        sendCommand(QJsonObject{{"cmd", "readVars"}});
-        setRunState(RunState::Paused);
-        appendLog("Single scan executed.");
-    });
+    connect(m_pauseButton,&QPushButton::clicked,this,&SmartSimWidget::pauseProgram);
+    connect(m_stopButton,&QPushButton::clicked,this,&SmartSimWidget::stopProgram);
+    connect(m_stepButton,&QPushButton::clicked,this,&SmartSimWidget::stepProgram);
 
     return frame;
 }
@@ -443,6 +459,19 @@ QWidget* SmartSimWidget::createAnalogPanel(const QString& title, bool output)
     return group;
 }
 
+QByteArray SmartSimWidget::fingerprint() const {
+    return DebugSymbols::fingerprint(m_project);
+}
+bool SmartSimWidget::checkProgram() {
+    const bool valid=m_programLoaded && m_project && !m_project->isDirty() && !m_loadedFingerprint.isEmpty() && fingerprint()==m_loadedFingerprint;
+    if(!valid && m_debugValid) {
+        m_debugValid=false;handleRuntimeVariables({});emit traceUpdated({});m_debugSession->requestCommand({{"cmd","stop"}});
+        emit debugValidityChanged(false,"Program changed. Save and download before debugging.");
+        appendLog("Program changed. Save and download before debugging.");
+    }
+    return valid;
+}
+
 bool SmartSimWidget::ensureSimulator()
 {
     if(m_project && !m_loadedMode.isEmpty() && m_loadedMode!=m_project->mode) {
@@ -458,6 +487,7 @@ bool SmartSimWidget::ensureSimulator()
         return false;
     }
 
+    if(!checkProgram())return false;
     return startRuntimeProcess();
 }
 
@@ -478,7 +508,9 @@ bool SmartSimWidget::startRuntimeProcess()
             appendLog("runtime process error: " + m_process->errorString());
         });
         connect(m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus) {
-            m_runtimeReady=false;
+            m_runtimeReady=false;m_debugValid=false;m_debugSession->resetSession();
+            handleRuntimeVariables({});emit traceUpdated({});
+            emit debugValidityChanged(false,"Disconnected");
             appendLog(QString("runtime exited with code %1.").arg(exitCode));
             m_pollTimer->stop();
             m_scanTimer->stop();
@@ -488,7 +520,7 @@ bool SmartSimWidget::startRuntimeProcess()
     }
 
     if (m_process->state() == QProcess::Running) return m_runtimeReady;
-    m_runtimeReady=false;m_runtimeBackend.clear();
+    m_debugSession->resetSession();m_runtimeReady=false;m_runtimeBackend.clear();
     m_process->start(m_simBinary,m_simArguments);
     if (!m_process->waitForStarted(5000)) {
         appendLog("cannot start simulator: " + m_process->errorString());
@@ -496,11 +528,12 @@ bool SmartSimWidget::startRuntimeProcess()
     }
 
     appendLog("runtime process launched: "+m_loadedMode);
-    sendCommand(QJsonObject{{"cmd", "hello"}});
+    m_debugSession->requestCommand(QJsonObject{{"cmd", "hello"}});
     QElapsedTimer timer;timer.start();
     while(!m_runtimeReady && m_process->state()!=QProcess::NotRunning && timer.elapsed()<5000)
         m_process->waitForReadyRead(100);
     if(!m_runtimeReady) {appendLog("Runtime initialization failed; no valid handshake.");stopRuntime();return false;}
+    m_debugValid=true;emit debugValidityChanged(true,{});m_pollTimer->start();
     requestVariables();
     return true;
 }
@@ -520,7 +553,7 @@ bool SmartSimWidget::buildSimulator()
         return false;
     }
 
-    const QString stCode = StGenerator::fromXml(QString::fromUtf8(xmlFile.readAll()));
+    const QString stCode = StGenerator::fromXml(QString::fromUtf8(xmlFile.readAll()),true);
     if (stCode.isEmpty()) {
         appendLog("ST generation failed: " + StGenerator::lastError());
         return false;
@@ -535,6 +568,7 @@ bool SmartSimWidget::buildSimulator()
     const QString buildDir = QFileInfo(m_project->filePath).absolutePath() + "/.tizi_sim/" + safeName + "/" + m_project->mode;
     const QString outDir = buildDir + "/iec2c";
     QDir().mkpath(outDir);
+    try {DebugSymbols::cleanGenerated(outDir);}catch(const QString& error){appendLog(error);return false;}
 
     const QString stFile = buildDir + "/project.st";
     QFile stOut(stFile);
@@ -573,9 +607,9 @@ bool SmartSimWidget::buildSimulator()
         return false;
     }
 
-    QStringList iecSources = {outDir + "/config.c"};
-    for (const QFileInfo& fi : QDir(outDir).entryInfoList({"resource*.c"}, QDir::Files))
-        iecSources << fi.absoluteFilePath();
+    m_symbols=QJsonDocument::fromJson(DebugSymbols::read(simVarsFile+".json")).object();
+    QStringList iecSources;
+    try {iecSources=DebugSymbols::prepareSources(outDir);}catch(const QString& error){appendLog(error);return false;}
 
     if(m_project->mode=="XCODE") return buildWasmSimulator(buildDir,outDir,simVarsFile,iecSources);
 
@@ -650,7 +684,7 @@ bool SmartSimWidget::buildWasmSimulator(const QString& buildDir,const QString& o
     args<<"-I"<<QString(MATIEC_DIR)+"/lib/C"<<"-I"<<outDir<<"-I"<<runtimeDir;
     args<<wrapper<<ioFile<<simVarsFile<<runtimeDir+"/sim_wasm_debug.c"<<iecSources<<"-o"<<wasm;
     for(const auto& flag:compiler["ldflags"].toArray()) args<<flag.toString();
-    for(const auto& name : {"count","interval","name","type","io","read","write"}) args<<QString("-Wl,--export=tizi_debug_%1").arg(name);
+    for(const auto& name : {"count","interval","name","type","io","read","write","buffer","read_text","write_text","release"}) args<<QString("-Wl,--export=tizi_debug_%1").arg(name);
     args<<m_project->cflags.split(' ',Qt::SkipEmptyParts)<<m_project->ldflags.split(' ',Qt::SkipEmptyParts);
     QString error;appendLog("Building XCODE bytecode with WASI-SDK...");
     if(!runProcessSync(sdk+"/bin/clang",args,60000,&error)) {appendLog("WASM compile failed: "+error);return false;}
@@ -681,180 +715,10 @@ bool SmartSimWidget::buildWasmSimulator(const QString& buildDir,const QString& o
     m_simArguments={image};appendLog("XCODE/WASM simulator ready: "+wasm);return true;
 }
 
-bool SmartSimWidget::generateSimVars(const QString& outDir, const QString& simVarsFile, QString* error) const
+bool SmartSimWidget::generateSimVars(const QString& outDir,const QString& simVarsFile,QString* error) const
 {
-    QFile pousFile(outDir + "/POUS.h");
-    QFile pousCodeFile(outDir + "/POUS.c");
-    QFile resourceFile(outDir + "/resource1.c");
-    if (!pousFile.open(QFile::ReadOnly | QFile::Text)
-        || !pousCodeFile.open(QFile::ReadOnly | QFile::Text)
-        || !resourceFile.open(QFile::ReadOnly | QFile::Text)) {
-        if (error) *error = "cannot read POUS.h, POUS.c or resource1.c";
-        return false;
-    }
-
-    const QString pous = QString::fromUtf8(pousFile.readAll());
-    const QString pousCode = QString::fromUtf8(pousCodeFile.readAll());
-    const QString resource = QString::fromUtf8(resourceFile.readAll());
-
-    QRegularExpression instanceRe("\\b([A-Z][A-Z0-9_]*)\\s+(RESOURCE1__[A-Z0-9_]+);");
-    QRegularExpressionMatch instanceMatch = instanceRe.match(resource);
-    if (!instanceMatch.hasMatch()) {
-        if (error) *error = "cannot find RESOURCE1 program instance";
-        return false;
-    }
-
-    const QString programType = instanceMatch.captured(1);
-    const QString instanceName = instanceMatch.captured(2);
-    QMap<QString, QString> structBodies;
-    QRegularExpression structRe("typedef\\s+struct\\s*\\{([\\s\\S]*?)\\}\\s*([A-Z][A-Z0-9_]*)\\s*;");
-    QRegularExpressionMatchIterator structIt = structRe.globalMatch(pous);
-    while (structIt.hasNext()) {
-        const QRegularExpressionMatch m = structIt.next();
-        structBodies.insert(m.captured(2), m.captured(1));
-    }
-    const QString programBody = structBodies.value(programType);
-    if (programBody.isEmpty()) {
-        if (error) *error = "cannot find program struct";
-        return false;
-    }
-
-    const QMap<QString, QString> supported = {
-        {"BOOL", "SIM_VAR_BOOL"},
-        {"INT", "SIM_VAR_INT"},
-        {"DINT", "SIM_VAR_DINT"},
-        {"REAL", "SIM_VAR_REAL"},
-        {"LREAL", "SIM_VAR_LREAL"},
-    };
-
-    QMap<QString, QList<QPair<QString, int>>> sfcStepsByType;
-    for (auto typeIt = structBodies.cbegin(); typeIt != structBodies.cend(); ++typeIt) {
-        const QString type = typeIt.key();
-        const QRegularExpression bodyStartRe(
-            QString("\\bvoid\\s+%1_body__\\s*\\(").arg(QRegularExpression::escape(type)));
-        const QRegularExpressionMatch bodyStart = bodyStartRe.match(pousCode);
-        if (!bodyStart.hasMatch())
-            continue;
-
-        const QString initAndDefines = pousCode.left(bodyStart.capturedStart());
-        const QRegularExpression initRe(
-            QString("\\bvoid\\s+%1_init__\\s*\\(").arg(QRegularExpression::escape(type)));
-        QRegularExpressionMatchIterator initIt = initRe.globalMatch(initAndDefines);
-        int initStart = -1;
-        while (initIt.hasNext())
-            initStart = initIt.next().capturedStart();
-        if (initStart < 0)
-            continue;
-
-        const QString segment = pousCode.mid(initStart, bodyStart.capturedStart() - initStart);
-        QList<QPair<QString, int>> steps;
-        QRegularExpression stepRe("#define\\s+([A-Z][A-Z0-9_]*)\\s+__step_list\\[(\\d+)\\]");
-        QRegularExpressionMatchIterator stepIt = stepRe.globalMatch(segment);
-        while (stepIt.hasNext()) {
-            const QRegularExpressionMatch m = stepIt.next();
-            steps.append(qMakePair(m.captured(1), m.captured(2).toInt()));
-        }
-        if (!steps.isEmpty())
-            sfcStepsByType.insert(type, steps);
-    }
-
-    QStringList entries,bindings;
-    QSet<QString> seenNames;
-    QMap<QString,int> ioBindings;
-    auto addEntry = [&](const QString& displayName,
-                        const QString& simType,
-                        const QString& addressExpr) {
-        if (seenNames.contains(displayName))
-            return;
-        seenNames.insert(displayName);
-        bindings<<QString("sim_vars[%1].value = &%2;").arg(entries.size()).arg(addressExpr);
-        entries << QString("    {\"%1\", %2, NULL, 0, 0.0, 0, %3},")
-            .arg(displayName, simType).arg(ioBindings.value(displayName,0));
-    };
-
-    std::function<void(const QString&, const QString&, const QString&, int)> addStructVars;
-    addStructVars = [&](const QString& type,
-                        const QString& displayPrefix,
-                        const QString& addressPrefix,
-                        int depth) {
-        if (depth > 4)
-            return;
-
-        const QString body = structBodies.value(type);
-        if (body.isEmpty())
-            return;
-
-        QRegularExpression varRe("__DECLARE_(VAR|LOCATED)\\(([^,]+),([^)]+)\\)");
-        QRegularExpressionMatchIterator varIt = varRe.globalMatch(body);
-        while (varIt.hasNext()) {
-            const QRegularExpressionMatch m = varIt.next();
-            const bool located=m.captured(1)=="LOCATED";
-            const QString iecType = m.captured(2).trimmed();
-            const QString name = m.captured(3).trimmed();
-            if(located) for(const auto* pou : m_project->pous) if(pou->name.compare(type,Qt::CaseInsensitive)==0)
-                for(const auto& var : pou->variables) if(var.name.compare(name,Qt::CaseInsensitive)==0) {
-                    const auto address=QRegularExpression("^%([IQ])X0\\.(\\d+)$",QRegularExpression::CaseInsensitiveOption).match(var.address);
-                    if(address.hasMatch()) ioBindings[displayPrefix+"."+name]=(address.captured(1).toUpper()=="I" ? 1 : 101)+address.captured(2).toInt();
-                }
-            if (name == "EN" || name == "ENO")
-                continue;
-
-            const QString simType = supported.value(iecType);
-            if (!simType.isEmpty()) {
-                addEntry(displayPrefix + "." + name,
-                         simType,
-                         (located ? "*" : "") + addressPrefix + "." + name + ".value");
-            }
-        }
-
-        const QList<QPair<QString, int>> steps = sfcStepsByType.value(type);
-        for (const auto& step : steps) {
-            addEntry(displayPrefix + "." + step.first + ".X",
-                     "SIM_VAR_BOOL",
-                     QString("%1.__step_list[%2].X.value").arg(addressPrefix).arg(step.second));
-        }
-
-        QRegularExpression childFbRe("^\\s*([A-Z][A-Z0-9_]*)\\s+([A-Z][A-Z0-9_]*)\\s*;",
-                                     QRegularExpression::MultilineOption);
-        QRegularExpressionMatchIterator childIt = childFbRe.globalMatch(body);
-        while (childIt.hasNext()) {
-            const QRegularExpressionMatch m = childIt.next();
-            const QString childType = m.captured(1).trimmed();
-            const QString childName = m.captured(2).trimmed();
-            if (!structBodies.contains(childType))
-                continue;
-            addStructVars(childType,
-                          displayPrefix + "." + childName,
-                          addressPrefix + "." + childName,
-                          depth + 1);
-        }
-    };
-
-    addStructVars(programType, "main", instanceName, 0);
-
-    if (entries.isEmpty()) {
-        if (error) *error = "no supported variables found";
-        return false;
-    }
-
-    QFile out(simVarsFile);
-    if (!out.open(QFile::WriteOnly | QFile::Text | QFile::Truncate)) {
-        if (error) *error = "cannot write sim_vars.c";
-        return false;
-    }
-
-    QString code;
-    code += "#include \"sim_api.h\"\n";
-    code += "#include \"iec_std_lib.h\"\n";
-    code += "#include \"POUS.h\"\n\n";
-    code += QString("extern %1 %2;\n\n").arg(programType, instanceName);
-    code += "SimVar sim_vars[] = {\n";
-    code += entries.join('\n');
-    code += "\n};\n";
-    code += "const size_t sim_var_count = sizeof(sim_vars) / sizeof(sim_vars[0]);\n";
-    code += "void sim_bind_vars(void) {\n"+bindings.join('\n')+"\n}\n";
-    out.write(code.toUtf8());
-    return true;
+    try {DebugSymbols::generate(outDir,simVarsFile,m_project);return true;}
+    catch(const QString& message){if(error)*error=message;return false;}
 }
 
 bool SmartSimWidget::runProcessSync(const QString& program,
@@ -894,7 +758,7 @@ void SmartSimWidget::requestVariables()
 {
     if (!m_process || m_process->state() != QProcess::Running)
         return;
-    m_debugSession->requestStatusAndValues();
+    if(checkProgram())m_debugSession->requestStatusAndValues();
 }
 
 void SmartSimWidget::handleRuntimeLine(const QByteArray& line)
@@ -918,6 +782,7 @@ void SmartSimWidget::handleRuntimeVariables(const QVector<SimDebugValue>& vars)
     for (const SimDebugValue& var : vars) {
         values.insert(var.name, var);
     }
+    if(!m_debugValid && !vars.isEmpty())return;
     m_lastValues = values;
 
     for (QLabel* led : m_diLeds)
@@ -973,7 +838,7 @@ void SmartSimWidget::stopRuntime()
     if (!m_process || m_process->state() == QProcess::NotRunning)
         return;
 
-    sendCommand(QJsonObject{{"cmd", "stop"}});
+    m_debugSession->resetSession();sendCommand(QJsonObject{{"cmd", "quit"}});
     if (!m_process->waitForFinished(1000)) {
         m_process->terminate();
         if (!m_process->waitForFinished(1000))
@@ -1004,33 +869,6 @@ void SmartSimWidget::updateStatusLabels()
     m_tickText->setText(QString("Tick %1").arg(m_tick));
     m_scanText->setText(QString("Scan %1 us").arg(m_scanTimeUs));
     m_cycleText->setText(QString("Cycle %1 ms").arg(m_cycleMs));
-}
-
-void SmartSimWidget::updateDigitalLeds()
-{
-    for (int i = 0; i < m_diLeds.size(); ++i) {
-        const bool on = ((m_tick + static_cast<quint64>(i)) % 5U) == 0U
-            || QRandomGenerator::global()->bounded(100) < 8;
-        m_diLeds[i]->setStyleSheet(ledStyle(on, "#22c55e"));
-    }
-
-    for (int i = 0; i < m_doLeds.size(); ++i) {
-        const bool on = ((m_tick / 2U + static_cast<quint64>(i)) % 7U) == 0U;
-        m_doLeds[i]->setStyleSheet(ledStyle(on, "#38bdf8"));
-    }
-}
-
-void SmartSimWidget::updateAnalogMeters()
-{
-    for (int i = 0; i < m_aiBars.size(); ++i) {
-        const int value = 1200 + static_cast<int>((m_tick * (170 + i * 50)) % 8200U);
-        m_aiBars[i]->setValue(value);
-    }
-
-    for (int i = 0; i < m_aoBars.size(); ++i) {
-        const int value = 800 + static_cast<int>((m_tick * (230 + i * 30)) % 8800U);
-        m_aoBars[i]->setValue(value);
-    }
 }
 
 void SmartSimWidget::appendLog(const QString& message)
@@ -1078,12 +916,7 @@ void SmartSimWidget::toggleDigitalInput(int index)
 
     const SimDebugValue var = m_lastValues.value(name);
     const bool nextValue = !var.value.toBool();
-    m_debugSession->forceVariable(name, nextValue);
-    appendLog(QString("DI%1 forced %2 = %3.")
-                  .arg(index)
-                  .arg(name)
-                  .arg(nextValue ? "TRUE" : "FALSE"));
-    requestVariables();
+    forceVariable(name,nextValue);
 }
 
 QString SmartSimWidget::ledStyle(bool on, const QString& onColor)

@@ -11,15 +11,22 @@
     "ncc": {
       "cc": "gcc",
       "cflags": [
-        "-w"
+        "-w",
+        "-fPIC",
+        "-shared"
       ],
       "ldflags": [
+        "-Wl,-Bsymbolic",
         "-lm"
       ],
       "include_dirs": [],
       "template": "templates/plc_main.c",
       "output_name": "plc_program",
-      "output_suffix": ""
+      "output_suffix": ".so",
+      "runtime_module": true,
+      "di_count": 4,
+      "do_count": 4,
+      "max_image_bytes": 1048576
     },
     "xcode": {
       "cflags": [

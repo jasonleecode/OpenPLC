@@ -16,6 +16,7 @@
 namespace {
 
 static QString g_lastError;
+static bool g_debug=false;
 
 // ───────────────────────────────────────────────────────────────────────────
 // DOM 辅助
@@ -624,7 +625,7 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
             QString in = inputSignal(el, "FALSE");
             // Preserve incoming rung power before this coil writes its variable.
             // Negation/storage affects the assignment, not the downstream wire.
-            if (usedOutputs.contains(id)) {
+            if (usedOutputs.contains(id) || g_debug) {
                 const auto power = newBoolTemp();
                 result.lines << QString("  %1 := %2;").arg(power, in);
                 in = power; el.outSig[{}] = power;
@@ -705,6 +706,20 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
         }
 
         default: break;
+        }
+        if(g_debug && !expressionOnly) {
+            auto capture=[&](QString port,QString value,QString type) {
+                if(value.isEmpty() || type.isEmpty() || type.startsWith("ANY"))return;
+                if(type=="HMI_BOOL")type="BOOL";
+                if(type=="#INTEGER")type="LINT";if(type=="#REAL")type="LREAL";
+                const QString hint=QString("TIZI_DEBUG_%1").arg(id)+(port.isEmpty()?QString():"_"+port.toUpper());
+                if(context.variables.contains(hint))throw QString("Reserved debug variable name: ")+hint;
+                const auto name=context.allocate(hint,type);result.lines<<QString("  %1 := %2;").arg(name,value);
+            };
+            if(el.kind==Elem::Block)for(const auto& p:el.outSig.keys())capture(p,el.outSig[p],signalType(id,p));
+            else if(el.kind==Elem::Contact || el.kind==Elem::Coil || el.kind==Elem::Alias)capture({},el.outSig.value({}),"BOOL");
+            else if(el.kind==Elem::PowerRail)capture({},"TRUE","BOOL");
+            else if(el.kind==Elem::InVar || el.kind==Elem::OutVar || el.kind==Elem::InOutVar)capture({},el.expression,context.expressionType(el.expression));
         }
     }
 
@@ -1692,8 +1707,9 @@ QString StGenerator::fromFile(const QString& filePath)
     return fromXml(QString::fromUtf8(f.readAll()));
 }
 
-QString StGenerator::fromXml(const QString& xml)
+QString StGenerator::fromXml(const QString& xml,bool debug)
 {
+    g_debug=debug;
     g_lastError.clear();
     try { return doConvert(xml); }
     catch (const QString& error) { g_lastError = error; return {}; }
