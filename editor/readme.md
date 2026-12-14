@@ -26,7 +26,7 @@ editor/
 │   ├── app/            主窗口 (MainWindow)
 │   ├── core/
 │   │   ├── models/     数据模型 (ProjectModel, PouModel, VariableDecl)
-│   │   └── compiler/   代码生成 (StGenerator, CodeGenerator)
+│   │   └── compiler/   代码生成（StGenerator，旧 CodeGenerator 仅供兼容性测试）
 │   ├── editor/
 │   │   ├── items/      图形元件 (ContactItem, CoilItem, FunctionBlockItem, VarBoxItem, WireItem)
 │   │   └── scene/      画布 (PlcOpenViewer, LadderScene, LadderView)

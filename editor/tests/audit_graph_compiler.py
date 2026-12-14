@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile graph cases and execute C assertions (also registered with CTest)."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -87,6 +88,35 @@ def review_cases(debug):
     rail = '<leftPowerRail localId="1"><connectionPointOut/></leftPowerRail>'
     contact = ('<contact localId="2"><variable>A</variable><connectionPointIn>'
                '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/></contact>')
+    second = contact.replace('localId="2"', 'localId="3"').replace('refLocalId="1"', 'refLocalId="2"')
+    yield 'coil_prec', rail + contact.replace('>A<','>FALSE<') + second.replace('>A<','>FALSE OR A<') + coil(4,'Y',3), boolean, 'CHECK(!V(Y));', ''
+    negated = contact.replace('<contact ', '<contact negated="true" ').replace('>A<', '>A AND FALSE<')
+    yield 'coil_negated_expr', rail + negated + coil(3,'Y',2), boolean, 'CHECK(V(Y));', ''
+    # Read A before a different output overwrites it, then use that earlier signal.
+    source = inp(1, 'A').replace('<inVariable ', '<inVariable executionOrderId="1" ')
+    graph = source + inp(2,'FALSE') + out(3,'A',2,'',2) + out(4,'Y',1,'',3)
+    checks = 'CHECK(!V(A) && V(Y));' + ('CHECK(V(TIZI_DEBUG_1));' if debug else '')
+    yield 'later_write', graph, boolean, checks, ''
+    yield 'coil_later_write', rail + contact + inp(3,'FALSE') + out(4,'A',3,'') + coil(5,'Y',2), boolean, 'CHECK(!V(A) && V(Y));', ''
+
+    # Both transition actions are active. One graphical trigger must receive
+    # exactly one call per scan, even though the first branch masks the pulse.
+    def cp(i, port=''):
+        return f'<connectionPointIn><connection refLocalId="{i}" formalParameter="{port}"/></connectionPointIn>'
+    def condition(ref, port):
+        return '<condition>' + cp(ref,port) + '</condition>'
+    graph = (inp(1,'A') + block(2,'R_TRIG',[('CLK',1,'')],('Q',),instance='TriggerX')
+             + inp(3,'FALSE') + block(4,'AND',[('IN1',2,'Q'),('IN2',3,'')])
+             + '<step localId="5" name="Start" initialStep="true"/><selectionDivergence localId="6">' + cp(5) + '</selectionDivergence>'
+             + '<transition localId="7" priority="1">' + cp(6) + condition(4,'OUT') + '</transition>'
+             + '<transition localId="8" priority="2">' + cp(6) + condition(2,'Q') + '</transition>'
+             + '<step localId="9" name="Hold">' + cp(7) + '</step><step localId="10" name="Active">' + cp(8) + '</step>'
+             + '<actionBlock localId="11">' + cp(10) + '<action localId="0" qualifier="N"><inline><ST><p>Y := TRUE;</p></ST></inline></action></actionBlock>')
+    variables = boolean + [('TriggerX','R_TRIG','')]
+    check = 'CHECK(!V(Y)); config_run__(1); CHECK(V(Y));'
+    yield 'sfc_shared', graph, variables, check, ''
+    yield 'sfc_control', graph.replace(cp(2,'Q'),cp(3),1), variables, check, ''
+    yield 'sfc_shared_late', graph, [('A','BOOL','FALSE')] + variables[1:], 'CHECK(!V(Y)); V(A)=1; config_run__(1); CHECK(!V(Y)); config_run__(2); CHECK(V(Y));', ''
     for reset, output in [(3, 4), (4, 3)]:
         graph = rail + contact + coil(reset, 'A', 2, storage='reset') + coil(output, 'Y', 2)
         yield f'coil_branch_{reset}', graph, boolean, 'CHECK(!V(A) && V(Y)); config_run__(1); CHECK(!V(Y));', ''
@@ -116,6 +146,19 @@ def review_cases(debug):
                   f'V(A)={1-rising}; config_run__(5); CHECK(!V(Y)); V(A)={rising}; config_run__(6); CHECK(V(Y));')
         variables = [('A','BOOL', 'FALSE' if rising else 'TRUE'), boolean[1]]
         yield 'sfc_'+edge, chart, variables, checks, ''
+        if rising:
+            yield 'sfc_numeric_start', chart.replace('initialStep="true"', 'initialStep="1"'), variables, checks, ''
+            def with_condition(elements):
+                return chart.replace(floating.replace('<contact', '<contact edge="rising"'), elements).replace(
+                    '<condition><connectionPointIn><connection refLocalId="2"/>',
+                    '<condition><connectionPointIn><connection refLocalId="9" formalParameter="OUT"/>')
+            xor = inp(2,'A') + inp(8,'FALSE') + block(9,'XOR',[('IN1',2,''),('IN2',8,'')])
+            xor = xor.replace('<variable formalParameter="IN1"', '<variable negated="1" formalParameter="IN1"')
+            yield 'sfc_xor_input', with_condition(xor), variables, 'CHECK(V(Y));', ''
+            xor = xor.replace('<variable formalParameter="OUT"', '<variable negated="true" formalParameter="OUT"')
+            yield 'sfc_xor_pins', with_condition(xor), variables, 'CHECK(!V(Y)); V(A)=1; config_run__(1); CHECK(V(Y));', ''
+            greater = inp(2,'INT#5') + inp(8,'INT#3') + block(9,'GT',[('IN1',2,''),('IN2',8,'')])
+            yield 'sfc_comparison', with_condition(greater), variables, 'CHECK(V(Y));', ''
         reentry = (f'V(A)={rising}; config_run__(1); CHECK(V(Y)); V(A)={1-rising}; config_run__(2);'
                    f'V(Y)=0; V(A)={rising}; config_run__(3); CHECK(V(Y));')
         yield 'sfc_reentry_'+edge, chart, variables, reentry, ''
@@ -123,6 +166,9 @@ def review_cases(debug):
         delayed = chart.replace('<transition localId="3">', fb + '<transition localId="3">').replace(
             '<condition><connectionPointIn><connection refLocalId="2"/>',
             '<condition><connectionPointIn><connection refLocalId="8" formalParameter="Q"/>')
+        if rising:
+            inverse = delayed.replace('<variable formalParameter="Q"', '<variable negated="true" formalParameter="Q"')
+            yield 'sfc_fb_inverted', inverse, variables + [('TriggerX','R_TRIG','')], 'CHECK(!V(Y)); config_run__(1); CHECK(V(Y));', ''
         # A condition FB runs as a step action. Its Q is consumed on the next scan.
         checks = (f'CHECK(!V(Y)); V(A)={rising}; config_run__(1); CHECK(!V(Y)); config_run__(2); CHECK(V(Y));'
                   f'V(Y)=0; config_run__(3); config_run__(4); CHECK(!V(Y)); V(A)={1-rising}; config_run__(5);'
@@ -176,6 +222,27 @@ def review_cases(debug):
     yield 'expr_generic', graph, ints, 'CHECK(V(Y)==9);', ''
     yield 'expr_unknown', inp(1, 'A + Missing') + out(2,'A',1,'') + out(3,'Y',1,''), ints, '', 'cannot infer shared signal'
 
+    constants = [('Y','INT','0'), ('Z','INT','0')]
+    check = 'CHECK(V(Y)==1 && V(Z)==1);'
+    graph = continuation_graph().replace('>A</expression>', '>1</expression>') + out(5,'Z',3,'')
+    yield 'literal_alias', graph, constants, check, ''
+    yield 'literal_direct', inp(1,'1') + out(2,'Y',1,'') + out(3,'Z',1,''), constants, check, ''
+    check = 'CHECK(V(Y)==18446744073709551615ULL);' + ('CHECK(V(TIZI_DEBUG_1)==V(Y));' if debug else '')
+    yield 'literal_range', inp(1,'18446744073709551615') + out(2,'Y',1,''), [('Y','ULINT','0')], check, ''
+    yield 'literal_range_alias', continuation_graph().replace('>A</expression>', '>18446744073709551615</expression>'), [('Y','ULINT','0')], check, ''
+
+    io = ('<block localId="2" typeName="Increment" instanceName="Change"><inOutVariables>'
+          '<variable formalParameter="Value"><connectionPointIn><connection refLocalId="1"/></connectionPointIn>'
+          '<connectionPointOut/></variable></inOutVariables></block>')
+    variables = ints + [('Change','Increment',''), ('Z','INT','0')]
+    graph = inp(1,'A') + io + out(3,'Y',2,'Value')
+    yield 'io_block', graph, variables, 'CHECK(V(A)==4 && V(Y)==4); config_run__(1); CHECK(V(A)==5 && V(Y)==5);', ''
+    yield 'io_shared', graph + out(4,'Z',1,''), variables, 'CHECK(V(A)==4 && V(Y)==4 && V(Z)==3);', ''
+    yield 'io_constant', inp(1,'INT#3') + io, variables, '', 'requires a writable'
+
+    array = inp(1,'INT#7') + block(2,'MakePair',[('N',1,'')]) + out(3,'Y',2)
+    yield 'array_return', array, [('Y','ARRAY [0..1] OF INT','')], 'CHECK(V(Y).table[0]==7 && V(Y).table[1]==8);', ''
+
     def trigger(i):
         return block(i, 'R_TRIG', [('CLK', 1, '')], ('Q',), instance='TriggerX')
     graph = inp(1, 'A') + trigger(2) + out(4, 'Y', 2, 'Q')
@@ -186,8 +253,21 @@ def review_cases(debug):
 
 def project_xml(name, graph, variables, native):
     lang = 'LD' if name.startswith('coil_') else 'SFC' if name.startswith('sfc_') else 'FBD'
+    array = '<array><dimension lower="0" upper="1"/><baseType><INT/></baseType></array>'
+    pair_body = 'Items[0] := N; Items[1] := N + 1; MakePair := Items;'
     if native:
         root = ET.Element('TiZiProject')
+        if name == 'array_return':
+            f = ET.SubElement(root,'pou',name='MakePair',type='function',language='ST',returnType='ARRAY [0..1] OF INT')
+            vs = ET.SubElement(f, 'variables')
+            ET.SubElement(vs, 'var', name='N', type='INT', **{'class':'Input'})
+            ET.SubElement(vs, 'var', name='Items', type='ARRAY [0..1] OF INT', **{'class':'Local'})
+            ET.SubElement(f, 'code').text = pair_body
+        if name.startswith('io_'):
+            f = ET.SubElement(root, 'pou', name='Increment', type='functionBlock', language='ST')
+            vs = ET.SubElement(f,'variables')
+            ET.SubElement(vs,'var',name='Value',type='INT', **{'class':'InOut'})
+            ET.SubElement(f,'code').text = 'Value := Value + 1;'
         if name == 'user_function':
             f = ET.SubElement(root, 'pou', name='Twice', type='function', language='ST', returnType='DINT')
             vs = ET.SubElement(f, 'variables'); ET.SubElement(vs, 'var', name='N', type='DINT', **{'class': 'Input'})
@@ -198,6 +278,17 @@ def project_xml(name, graph, variables, native):
         lang = p.get('language'); ET.SubElement(p, 'graphical').text = lang + '\n<' + lang + '>' + graph + '</' + lang + '>'
     else:
         root = ET.Element('project'); pous = ET.SubElement(ET.SubElement(root, 'types'), 'pous')
+        if name == 'array_return':
+            f = ET.SubElement(pous,'pou',name='MakePair',pouType='function')
+            f.append(ET.fromstring(f'<interface><returnType>{array}</returnType><inputVars><variable name="N"><type><INT/></type></variable></inputVars>'
+                                   f'<localVars><variable name="Items"><type>{array}</type></variable></localVars></interface>'))
+            ET.SubElement(ET.SubElement(ET.SubElement(f,'body'),'ST'),'p').text = pair_body
+        if name.startswith('io_'):
+            f = ET.SubElement(pous, 'pou', name='Increment', pouType='functionBlock')
+            vs = ET.SubElement(ET.SubElement(f,'interface'),'inOutVars')
+            v = ET.SubElement(vs,'variable',name='Value')
+            ET.SubElement(ET.SubElement(v,'type'),'INT')
+            ET.SubElement(ET.SubElement(ET.SubElement(f,'body'),'ST'),'p').text = 'Value := Value + 1;'
         if name == 'user_function':
             f = ET.SubElement(pous, 'pou', name='Twice', pouType='function'); interface = ET.SubElement(f, 'interface')
             ET.SubElement(ET.SubElement(interface, 'returnType'), 'DINT')
@@ -208,7 +299,9 @@ def project_xml(name, graph, variables, native):
         for n, t, i in variables:
             v = ET.SubElement(vs, 'variable', name=n)
             typ = ET.SubElement(v, 'type')
-            if t in ('R_TRIG', 'F_TRIG'):
+            if t == 'ARRAY [0..1] OF INT':
+                typ.append(ET.fromstring(array))
+            elif t in ('R_TRIG', 'F_TRIG', 'Increment'):
                 ET.SubElement(typ, 'derived', name=t)
             else:
                 ET.SubElement(typ, t)
@@ -230,31 +323,37 @@ def main():
     root = Path(__file__).resolve().parents[2]
     matiec = args.matiec or root / 'editor/tools/matiec_linux'
     work = args.output.resolve(); work.mkdir(parents=True, exist_ok=True)
-    results = []
-    for native in (True, False):
-        cases = [(False, case) for case in fixtures()]
-        cases.extend((debug, case) for debug in (False, True) for case in review_cases(debug))
-        for debug, (name, graph, variables, assertion, error) in cases:
-            case = name + ('_debug' if debug else '') + ('_native' if native else '_plcopen'); d = work / case; d.mkdir(exist_ok=True)
-            xml = d / 'project.tizi'; project_xml(name, graph, variables, native).write(xml, encoding='utf-8')
-            generated = run([args.stgen.resolve(), *(['--debug'] if debug else []), xml]); st = d / 'program.st'; st.write_text(generated.stdout)
-            rec = {'case': case, 'generator_exit': generated.returncode, 'generator_error': generated.stderr.strip()}
-            if error:
-                rec['passes_expected_behavior'] = generated.returncode != 0 and not generated.stdout.strip() and error in generated.stderr and 'POU main' in generated.stderr
-            elif generated.returncode == 0:
-                compiled = run([matiec/'iec2c', '-p', '-i', '-I', matiec/'lib', '-T', d, st])
-                rec['matiec_exit'] = compiled.returncode; rec['matiec_error'] = compiled.stderr.strip()
-                if compiled.returncode == 0:
-                    harness = d/'test.c'
-                    harness.write_text('#include "iec_std_lib.h"\n#include "POUS.h"\nTIME __CURRENT_TIME; BOOL __DEBUG=0;\nextern MAIN RESOURCE1__MAIN_INSTANCE;\nextern void config_init__(void);extern void config_run__(unsigned long);\n#define V(n) RESOURCE1__MAIN_INSTANCE.n.value\n#define CHECK(c) do {if(!(c)) return __LINE__;} while(0)\nint main(void){config_init__();config_run__(0);'+assertion+'return 0;}\n')
-                    cc = run(['cc', '-w', '-I', matiec/'lib/C', '-I', d, harness, d/'config.c', d/'resource1.c', '-lm', '-o', d/'test'])
-                    rec['cc_exit'] = cc.returncode; rec['cc_error'] = cc.stderr.strip()
-                    if cc.returncode == 0: rec['expected_behavior_exit'] = run([d/'test']).returncode
-                rec['passes_expected_behavior'] = rec.get('expected_behavior_exit') == 0
-            else:
-                rec['passes_expected_behavior'] = False
-            results.append(rec)
-            if not rec['passes_expected_behavior']: print(json.dumps(rec, ensure_ascii=False))
+    cases = [(False, case) for case in fixtures()]
+    cases.extend((debug, case) for debug in (False, True) for case in review_cases(debug))
+
+    def check(job):
+        native, debug, (name, graph, variables, assertion, error) = job
+        case = name + ('_debug' if debug else '') + ('_native' if native else '_plcopen'); d = work / case; d.mkdir(exist_ok=True)
+        xml = d / 'project.tizi'; project_xml(name, graph, variables, native).write(xml, encoding='utf-8')
+        generated = run([args.stgen.resolve(), *(['--debug'] if debug else []), xml]); st = d / 'program.st'; st.write_text(generated.stdout)
+        rec = {'case': case, 'generator_exit': generated.returncode, 'generator_error': generated.stderr.strip()}
+        if error:
+            rec['passes_expected_behavior'] = generated.returncode != 0 and not generated.stdout.strip() and error in generated.stderr and 'POU main' in generated.stderr
+        elif generated.returncode == 0:
+            compiled = run([matiec/'iec2c', '-p', '-i', '-I', matiec/'lib', '-T', d, st])
+            rec['matiec_exit'] = compiled.returncode; rec['matiec_error'] = compiled.stderr.strip()
+            if compiled.returncode == 0:
+                harness = d/'test.c'
+                harness.write_text('#include "iec_std_lib.h"\n#include "POUS.h"\nTIME __CURRENT_TIME; BOOL __DEBUG=0;\nextern MAIN RESOURCE1__MAIN_INSTANCE;\nextern void config_init__(void);extern void config_run__(unsigned long);\n#define V(n) RESOURCE1__MAIN_INSTANCE.n.value\n#define CHECK(c) do {if(!(c)) return __LINE__;} while(0)\nint main(void){config_init__();config_run__(0);'+assertion+'return 0;}\n')
+                cc = run(['cc', '-w', '-I', matiec/'lib/C', '-I', d, harness, d/'config.c', d/'resource1.c', '-lm', '-o', d/'test'])
+                rec['cc_exit'] = cc.returncode; rec['cc_error'] = cc.stderr.strip()
+                if cc.returncode == 0: rec['expected_behavior_exit'] = run([d/'test']).returncode
+            rec['passes_expected_behavior'] = rec.get('expected_behavior_exit') == 0
+        else:
+            rec['passes_expected_behavior'] = False
+        return rec
+
+    # Every case has its own compiler output directory. Keep results ordered.
+    jobs = [(native, debug, case) for native in (True, False) for debug, case in cases]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(check, jobs))
+    for rec in results:
+        if not rec['passes_expected_behavior']: print(json.dumps(rec, ensure_ascii=False))
     (work/'compiler-results.json').write_text(json.dumps(results, ensure_ascii=False, indent=2))
     failures = sum(not r['passes_expected_behavior'] for r in results)
     print(f'{len(results)-failures}/{len(results)} graph semantics cases passed; artifacts: {work}')

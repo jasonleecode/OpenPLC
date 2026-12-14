@@ -47,11 +47,14 @@ public:
         painter->setBrush(fill);
         painter->drawRoundedRect(0, 0, m_w, m_h, 4, 4);
 
+        if (portNegated(true)) drawInversion(painter, {4, m_h/2});
+        if (portNegated(false)) drawInversion(painter, {m_w-4, m_h/2});
         QFont f("Consolas, Courier New");
         f.setPixelSize(qMax(8, (int)(m_h * 0.38)));
         painter->setFont(f);
         painter->setPen(selected ? QColor("#004A99") : QColor("#1B5E20"));
-        painter->drawText(QRectF(3, 0, m_w - 6, m_h),
+        const int left = portNegated(true) ? 9 : 3, right = portNegated(false) ? 9 : 3;
+        painter->drawText(QRectF(left, 0, m_w - left - right, m_h),
                           Qt::AlignCenter, m_expr);
     }
 

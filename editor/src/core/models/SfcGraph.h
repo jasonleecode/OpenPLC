@@ -5,6 +5,10 @@
 #include <QRegularExpression>
 
 namespace SfcGraph {
+inline bool initialStep(const QDomElement& step) {
+    const auto value = step.attribute("initialStep");
+    return value == "true" || value == "1";
+}
 inline bool branch(const QString& tag) { return tag.endsWith("Divergence") || tag.endsWith("Convergence"); }
 inline bool node(const QString& tag) { return tag=="step" || tag=="transition" || tag=="jumpStep" || tag=="actionBlock" || branch(tag); }
 inline bool allowed(const QString& source,const QString& target) {
@@ -32,7 +36,7 @@ inline void validate(const QDomElement& body) {
         if(e.tagName()=="step") {
             const auto name=e.attribute("name");
             if(!identifier.match(name).hasMatch() || names.contains(name.toUpper())) throw QString("SFC step %1: invalid/duplicate name %2").arg(id).arg(name);
-            names.insert(name.toUpper()); if(e.attribute("initialStep")=="true") ++initial;
+            names.insert(name.toUpper()); if(initialStep(e)) ++initial;
         }
     }
     if(!initial) throw QString("SFC: at least one initial step is required");
@@ -52,7 +56,7 @@ inline void validate(const QDomElement& body) {
         }
     }
     for(auto it=nodes.cbegin();it!=nodes.cend();++it) {
-        const auto tag=it.value().tagName(); const int id=it.key(); const bool start=tag=="step" && it.value().attribute("initialStep")=="true";
+        const auto tag=it.value().tagName(); const int id=it.key(); const bool start=tag=="step" && initialStep(it.value());
         if(inputs[id]==0 && !start) throw QString("SFC element %1: missing incoming connection").arg(id);
         if(!tag.endsWith("Convergence") && inputs[id]>1) throw QString("SFC element %1: multiple incoming connections require convergence").arg(id);
         if(tag.endsWith("Convergence") && inputs[id]<2) throw QString("SFC convergence %1: at least two connected branches required").arg(id);

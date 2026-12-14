@@ -1,4 +1,5 @@
 #include "SfcItem.h"
+#include "../../core/models/SfcGraph.h"
 #include "../scene/PlcOpenViewer.h"
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
@@ -160,7 +161,7 @@ void SfcItem::paint(QPainter* p,const QStyleOptionGraphicsItem* option,QWidget*)
     p->setBrush(t=="actionBlock" ? QColor("#FFF9DB") : QColor("#F1ECFA"));
     if (t=="step" || t=="actionBlock") {
         p->drawRect(box);
-        if (t=="step" && element().attribute("initialStep")=="true") { p->setBrush(Qt::NoBrush); p->drawRect(box.adjusted(5,5,-5,-5)); }
+        if (t=="step" && SfcGraph::initialStep(element())) { p->setBrush(Qt::NoBrush); p->drawRect(box.adjusted(5,5,-5,-5)); }
     } else if (t=="transition") p->drawLine(QPointF(0,sz.height()/2),QPointF(sz.width(),sz.height()/2));
     else if (t.endsWith("gence")) {
         p->drawLine(QPointF(0,sz.height()/2),QPointF(sz.width(),sz.height()/2));
@@ -195,7 +196,7 @@ void SfcItem::editProperties() {
     if (t=="step" || t=="jumpStep") {
         name=new QLineEdit(e.attribute(t=="step" ? "name" : "targetName")); name->setObjectName("sfcName");
         form->addRow(t=="step" ? tr("步名称") : tr("跳转目标步"),name);
-        if (t=="step") { initial=new QCheckBox(tr("初始步")); initial->setChecked(e.attribute("initialStep")=="true"); form->addRow(initial); }
+        if (t=="step") { initial=new QCheckBox(tr("初始步")); initial->setChecked(SfcGraph::initialStep(e)); form->addRow(initial); }
     } else if (t=="transition") {
         priority=new QSpinBox; priority->setRange(0,65535); priority->setValue(e.attribute("priority","0").toInt()); priority->setObjectName("sfcPriority");
         form->addRow(tr("转换优先级（小值优先）"),priority);

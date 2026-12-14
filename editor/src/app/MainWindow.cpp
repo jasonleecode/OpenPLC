@@ -74,7 +74,6 @@
 #include "../editor/scene/PlcOpenViewer.h"
 #include "../utils/StHighlighter.h"
 #include "../utils/TreeBranchStyle.h"
-#include "../core/compiler/CodeGenerator.h"
 #include "../core/compiler/StGenerator.h"
 #include "../sim/smartsim.h"
 #include "BlockPropertiesDialog.h"

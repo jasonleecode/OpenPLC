@@ -113,6 +113,9 @@ private slots:
     void namedFbdPortsAndUnexposedXml();
     void savedFixtureSemantics();
     void damagedGraphRoundTrip();
+    void contactAndPinProperties();
+    void inOutPinRoundTrip();
+    void largeGraph();
     void coilProperties();
     void expressionTypes();
     void disconnectedRung_data();
@@ -399,6 +402,113 @@ void EditorPersistenceTest::damagedGraphRoundTrip()
         canvas.addFunctionBlock("ADD", {600, 200});
         QVERIFY(!item<FunctionBlockItem>(canvas, 10000));
     }
+}
+
+void EditorPersistenceTest::contactAndPinProperties()
+{
+    PlcOpenViewer scene;
+    scene.loadFromXmlString(ldBody());
+    auto* contact = item<ContactItem>(scene, 1);
+    const auto before = scene.toXmlString();
+    QTimer::singleShot(0, [] {
+        auto* dlg = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dlg) qFatal("Expected contact properties");
+        dlg->findChild<QComboBox*>("contactEdge")->setCurrentIndex(2);
+        dlg->findChild<QCheckBox*>()->setChecked(true);
+        dlg->findChild<QLineEdit*>()->setText("B OR C");
+        dlg->accept();
+    });
+    contact->editProperties();
+    const auto changed = scene.toXmlString();
+    QCOMPARE(contact->edge(), "falling");
+    QCOMPARE(contact->tagName(), "B OR C");
+    QVERIFY(contact->negated());
+    scene.undoStack()->undo();
+    QCOMPARE(scene.toXmlString(), before);
+    scene.undoStack()->redo();
+    QCOMPARE(scene.toXmlString(), changed);
+    scene.loadFromXmlString(changed);
+    contact = item<ContactItem>(scene, 1);
+    QVERIFY(contact->negated() && contact->contactType() == ContactItem::NegativeTransition);
+
+    scene.loadFromXmlString(R"(FBD
+<FBD><inVariable localId="1" negated="1"><expression>X</expression></inVariable>
+<block localId="2" typeName="NOT"><inputVariables><variable formalParameter="IN" negated="true"><connectionPointIn>
+<connection refLocalId="1"/></connectionPointIn></variable></inputVariables>
+<outputVariables><variable formalParameter="OUT"><connectionPointOut/></variable></outputVariables></block>
+<inOutVariable localId="3" negatedIn="true"><expression>Y</expression><connectionPointIn>
+<connection refLocalId="2" formalParameter="OUT"/></connectionPointIn></inOutVariable></FBD>)");
+    auto* fb = item<FunctionBlockItem>(scene,2);
+    auto* box = item<VarBoxItem>(scene,3);
+    QVERIFY(item<VarBoxItem>(scene,1)->portNegated(false));
+    QVERIFY(fb->portNegated(true,"in") && !fb->portNegated(false,"OUT"));
+    QVERIFY(box->portNegated(true) && !box->portNegated(false));
+    fb->setPortNegated(false, "OUT", true);
+    box->setPortNegated(true, {}, false);
+    box->setPortNegated(false, {}, true);
+    scene.loadFromXmlString(scene.toXmlString());
+    fb = item<FunctionBlockItem>(scene,2);
+    box = item<VarBoxItem>(scene,3);
+    QVERIFY(fb->portNegated(true,"IN") && fb->portNegated(false,"OUT"));
+    QVERIFY(!box->portNegated(true) && box->portNegated(false));
+}
+
+void EditorPersistenceTest::inOutPinRoundTrip()
+{
+    PlcOpenViewer scene;
+    scene.loadFromXmlString(R"(FBD
+<FBD><inVariable localId="1"><position x="10" y="0"/><expression>A</expression></inVariable>
+<block localId="2" typeName="Increment" instanceName="Change" width="80" height="50"><position x="110" y="0"/>
+<inOutVariables><variable formalParameter="Value"><connectionPointIn><connection refLocalId="1"/></connectionPointIn>
+<connectionPointOut/></variable></inOutVariables></block>
+<outVariable localId="3"><position x="260" y="0"/><expression>Y</expression>
+<connectionPointIn><connection refLocalId="2" formalParameter="Value"/></connectionPointIn></outVariable></FBD>)");
+    for (int pass = 0; pass < 2; ++pass) {
+        auto* fb = item<FunctionBlockItem>(scene,2);
+        QVERIFY(fb && fb->isInOutPort("value"));
+        QCOMPARE(fb->inputCount(), 1);
+        QCOMPARE(fb->outputCount(), 1);
+        const auto doc = body(scene);
+        QCOMPARE(doc.elementsByTagName("connection").count(), 2);
+        QCOMPARE(doc.elementsByTagName("variable").count(), 1);
+        QCOMPARE(doc.elementsByTagName("inOutVariables").at(0).toElement().elementsByTagName("connection").count(), 1);
+        scene.loadFromXmlString(scene.toXmlString());
+    }
+}
+
+void EditorPersistenceTest::largeGraph()
+{
+    constexpr int rows = 800;
+    QString graph = "FBD\n<FBD>";
+    for (int i = 0; i < rows; ++i) {
+        graph += QString(R"(<inVariable localId="%1"><position x="10" y="%4"/><expression>X</expression></inVariable>
+<block localId="%2" typeName="NOT" width="80" height="40"><position x="100" y="%4"/>
+<inputVariables><variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="20"/><connection refLocalId="%1"/></connectionPointIn></variable></inputVariables>
+<outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="80" y="20"/></connectionPointOut></variable></outputVariables></block>
+<outVariable localId="%3"><position x="240" y="%4"/><expression>Y</expression>
+<connectionPointIn><connection refLocalId="%2" formalParameter="OUT"/></connectionPointIn></outVariable>)")
+            .arg(3*i+1).arg(3*i+2).arg(3*i+3).arg(i*70);
+    }
+    PlcOpenViewer scene;
+    QElapsedTimer clock;
+    clock.start();
+    scene.loadFromXmlString(graph + "</FBD>");
+    const auto load = clock.restart();
+    QVERIFY(!scene.isReadOnly());
+    auto* source = item<VarBoxItem>(scene,1);
+    QVERIFY(source);
+    for (int i=0; i<10; ++i) source->setPos(source->pos()+QPointF(5,0));
+    const auto move = clock.restart();
+    const auto xml = scene.toXmlString();
+    const auto save = clock.restart();
+    QCOMPARE(xml.count("<connection "), 2*rows);
+    const auto project = QString(R"(<TiZiProject><pou name="main" type="program" language="FBD">
+<variables><var class="Local" name="X" type="BOOL"/><var class="Local" name="Y" type="BOOL"/></variables>
+<graphical><![CDATA[%1]]></graphical></pou></TiZiProject>)").arg(xml);
+    const auto st = StGenerator::fromXml(project, true);
+    QVERIFY2(!st.isEmpty(), qPrintable(StGenerator::lastError()));
+    QCOMPARE(st.count("  Y := "), rows);
+    qInfo() << "largeGraph ms (load, 10 moves, save, generate)" << load << move << save << clock.elapsed();
 }
 
 void EditorPersistenceTest::coilProperties()

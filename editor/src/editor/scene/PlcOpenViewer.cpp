@@ -151,6 +151,13 @@ QList<QGraphicsItem*> PlcOpenViewer::deletionItems(const QList<QGraphicsItem*>& 
     return result;
 }
 
+void PlcOpenViewer::editorItemMoved()
+{
+    const auto* moved = qobject_cast<BaseItem*>(sender());
+    updateAllWires(moved ? moved->data(0).toInt() : -1);
+    LadderScene::editorContentChanged();
+}
+
 void PlcOpenViewer::editorContentChanged()
 {
     updateAllWires();
@@ -184,6 +191,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
     // 先清理连接表（wire 指针即将因 clear() 失效）
     m_wireTimer->stop();
     m_connections.clear();
+    m_importedTags.clear();
     m_undoStack->clear();
     m_tempWire = nullptr;
     m_wirePoints.clear();
@@ -231,6 +239,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
             return;
         }
         ids.insert(id);
+        m_importedTags.insert(id, e.tagName());
         m_nextLocalId = qMax(m_nextLocalId, id + 1);
     }
     // A new item must never silently become the source of a dangling wire.
@@ -252,7 +261,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
         buildFbd(body);
 
     for (auto it = m_items.cbegin(); it != m_items.cend(); ++it) {
-        it.value()->setData(1, findElemById(body, it.key()).tagName());
+        it.value()->setData(1, m_importedTags.value(it.key()));
         trackEditorItem(it.value());
     }
     updateAllWires();
@@ -334,7 +343,27 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
             }
 
             auto* fb = new FunctionBlockItem(typeName, instanceName);
+            const auto inOut = e.firstChildElement("inOutVariables");
+            for (auto pin = inOut.firstChildElement("variable"); !pin.isNull(); pin = pin.nextSiblingElement("variable")) {
+                const auto name = pin.attribute("formalParameter");
+                fb->addInOutPort(name);
+                inNames << name;
+                outNames << name;
+                auto offset = [&](const QString& tag, int index, qreal x) {
+                    const auto rel = pin.firstChildElement(tag).firstChildElement("relPosition");
+                    if (rel.isNull()) return QPointF(x, xh * index / (index+1));
+                    return QPointF(rel.attribute("x").toDouble()*kScale, rel.attribute("y").toDouble()*kScale);
+                };
+                inRelPts << offset("connectionPointIn", inNames.size(), 0);
+                outRelPts << offset("connectionPointOut", outNames.size(), xw);
+            }
             fb->setCustomPorts(inNames, outNames);
+            for (const auto& group : {inVarsEl, outVarsEl}) {
+                for (auto pin = group.firstChildElement("variable"); !pin.isNull(); pin = pin.nextSiblingElement("variable")) {
+                    const auto flag = pin.attribute("negated");
+                    fb->setPortNegated(group == inVarsEl, pin.attribute("formalParameter"), flag == "true" || flag == "1");
+                }
+            }
             fb->setXmlGeometry(xw, xh, inRelPts, outRelPts);
             fb->setData(0, lid);
             fb->setPos(p);
@@ -360,10 +389,8 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
             const QString varName = e.firstChildElement("variable").text();
             const bool negated = e.attribute("negated") == "true" || e.attribute("negated") == "1";
 
-            auto kind = negated ? ContactItem::NormalClosed : ContactItem::NormalOpen;
-            if (e.attribute("edge") == "rising") kind = ContactItem::PositiveTransition;
-            if (e.attribute("edge") == "falling") kind = ContactItem::NegativeTransition;
-            auto* ct = new ContactItem(kind);
+            auto* ct = new ContactItem(ContactItem::NormalOpen);
+            ct->setModifiers(e.attribute("edge", "none"), negated);
             ct->setTagName(varName);
             ct->setExplicitSize(xw, xh);
             ct->setData(0, lid);
@@ -380,6 +407,7 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
             const QString expr = e.firstChildElement("expression").text();
 
             auto* vb = new VarBoxItem(expr, VarBoxItem::InVar);
+            vb->setPortNegated(false, {}, e.attribute("negated") == "true" || e.attribute("negated") == "1");
             vb->setExplicitSize(xw, xh);
             vb->setData(0, lid);
             vb->setPos(p);
@@ -395,6 +423,7 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
             const QString expr = e.firstChildElement("expression").text();
 
             auto* vb = new VarBoxItem(expr, VarBoxItem::OutVar);
+            vb->setPortNegated(true, {}, e.attribute("negated") == "true" || e.attribute("negated") == "1");
             vb->setExplicitSize(xw, xh);
             vb->setData(0, lid);
             vb->setPos(p);
@@ -407,6 +436,8 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
             const QString expr = e.firstChildElement("expression").text();
 
             auto* vb = new VarBoxItem(expr, VarBoxItem::InOutVar);
+            vb->setPortNegated(true, {}, e.attribute("negatedIn") == "true" || e.attribute("negatedIn") == "1");
+            vb->setPortNegated(false, {}, e.attribute("negatedOut") == "true" || e.attribute("negatedOut") == "1");
             vb->setExplicitSize(xw, xh);
             vb->setData(0, lid);
             vb->setPos(p);
@@ -548,12 +579,10 @@ void PlcOpenViewer::drawFbdWires(const QDomElement& body)
         };
 
         if (tag == "block") {
-            QDomElement inVars = e.firstChildElement("inputVariables");
-            QDomNodeList inList = inVars.elementsByTagName("variable");
-            for (int k = 0; k < inList.count(); ++k) {
-                QDomElement iv = inList.at(k).toElement();
-                processConn(iv.firstChildElement("connectionPointIn"),
-                            iv.attribute("formalParameter"));
+            for (const auto& group : {"inputVariables", "inOutVariables"}) {
+                const auto pins = e.firstChildElement(group);
+                for (auto iv = pins.firstChildElement("variable"); !iv.isNull(); iv = iv.nextSiblingElement("variable"))
+                    processConn(iv.firstChildElement("connectionPointIn"), iv.attribute("formalParameter"));
             }
         }
         else if (tag == "connector" || tag == "outVariable" || tag == "inOutVariable" || tag == "contact" || tag == "coil" || tag == "rightPowerRail") {
@@ -731,20 +760,23 @@ QPointF PlcOpenViewer::getInputPortScene(int lid, const QString& param) const
     return {-1e9, -1e9};
 }
 
-void PlcOpenViewer::updateAllWires()
+void PlcOpenViewer::updateAllWires(int movedId)
 {
     if (m_updatingWires) return;
     m_updatingWires = true;
-    QHash<QString, int> calls;
-    QList<FunctionBlockItem*> blocks;
-    for (auto* item : m_items) {
-        if (auto* block = dynamic_cast<FunctionBlockItem*>(item)) {
-            blocks << block;
-            if (!block->instanceName().isEmpty()) ++calls[block->instanceName().toUpper()];
+    if (movedId < 0) {
+        QHash<QString, int> calls;
+        QList<FunctionBlockItem*> blocks;
+        for (auto* item : m_items) {
+            if (auto* block = dynamic_cast<FunctionBlockItem*>(item)) {
+                blocks << block;
+                if (!block->instanceName().isEmpty()) ++calls[block->instanceName().toUpper()];
+            }
         }
+        for (auto* block : blocks) block->setSharedInstance(calls.value(block->instanceName().toUpper()) > 1);
     }
-    for (auto* block : blocks) block->setSharedInstance(calls.value(block->instanceName().toUpper()) > 1);
     for (auto& c : m_connections) {
+        if (movedId >= 0 && c.srcId != movedId && c.dstId != movedId) continue;
         if (!c.wire || c.wire->scene() != this) continue;
         // A drag is only a preview until released (or cancelled).
         if (m_wireDrag.connection >= 0 && c.wire == m_wireDragBefore.wire) continue;
@@ -754,7 +786,7 @@ void PlcOpenViewer::updateAllWires()
         if (src.x() < -1e8) {
             // Unrendered extensions may still carry valid logic. Only flag missing
             // nodes or unknown ports on a rendered block as broken.
-            if (!m_items.contains(c.srcId) && !findElemById(m_bodyDoc.documentElement(), c.srcId).isNull())
+            if (!m_items.contains(c.srcId) && m_importedTags.contains(c.srcId))
                 continue;
             c.wire->setToolTip(tr("无效来源 %1 %2，重连或删除此线").arg(c.srcId).arg(c.srcParam));
             c.wire->setPen(QPen(Qt::red, 2, Qt::DashLine));
@@ -768,7 +800,7 @@ void PlcOpenViewer::updateAllWires()
         c.wire->setPath(WireGeometry::path(WireGeometry::anchored(c.route, src, dst)));
     }
     m_updatingWires = false;
-    update();
+    if (movedId < 0) update();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -838,6 +870,7 @@ bool PlcOpenViewer::compatiblePorts(const PortRef& a,const PortRef& b,int ignore
         auto allowsParallel = [&](const PortRef& port) {
             auto* item = m_items.value(port.lid);
             if (auto* block = dynamic_cast<FunctionBlockItem*>(item)) {
+                if (block->isInOutPort(port.param)) return false;
                 const auto def = GraphCompiler::standardSignatures().value(block->blockType().toUpper());
                 const auto& ports = port.isOutput ? def.outputs : def.inputs;
                 return GraphCompiler::acceptsParallel(ports.value(port.param.toUpper()));
@@ -1258,21 +1291,13 @@ void PlcOpenViewer::drawForeground(QPainter* painter, const QRectF& rect)
     Q_UNUSED(rect);
 }
 
-QDomElement PlcOpenViewer::findElemById(const QDomElement& root, int lid)
-{
-    for (QDomElement e = root.firstChildElement();
-         !e.isNull(); e = e.nextSiblingElement()) {
-        if (e.attribute("localId", "-1").toInt() == lid) return e;
-    }
-    return {};
-}
-
 // ── 空白画布初始化 ─────────────────────────────────────────────
 void PlcOpenViewer::initEmpty(const QString& lang)
 {
     const QSignalBlocker blocker(this);
     m_wireTimer->stop();
     m_connections.clear();
+    m_importedTags.clear();
     m_undoStack->clear();
     m_tempWire = nullptr;
     m_wirePoints.clear();

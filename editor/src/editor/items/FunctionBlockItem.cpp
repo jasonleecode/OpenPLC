@@ -207,6 +207,7 @@ void FunctionBlockItem::paint(QPainter *painter,
             painter->drawEllipse(pt, 2.5, 2.5);
             painter->setBrush(Qt::NoBrush);
             if (i < m_inputs.size()) {
+                if (portNegated(true, m_inputs[i])) drawInversion(painter, pt);
                 painter->setPen(QColor("#333333"));
                 painter->drawText(QRectF(5, pt.y() - 7, bw * 0.5 - 7, 14),
                                   Qt::AlignLeft | Qt::AlignVCenter, m_inputs[i]);
@@ -221,6 +222,7 @@ void FunctionBlockItem::paint(QPainter *painter,
             painter->drawEllipse(pt, 2.5, 2.5);
             painter->setBrush(Qt::NoBrush);
             if (i < m_outputs.size()) {
+                if (portNegated(false, m_outputs[i])) drawInversion(painter, pt);
                 painter->setPen(QColor("#333333"));
                 painter->drawText(QRectF(bw * 0.5, pt.y() - 7, bw * 0.5 - 5, 14),
                                   Qt::AlignRight | Qt::AlignVCenter, m_outputs[i]);
@@ -295,6 +297,7 @@ void FunctionBlockItem::paint(QPainter *painter,
             painter->setPen(Qt::NoPen);
             painter->setBrush(borderColor);
             painter->drawEllipse(QPointF(-PortLineW, cy), 2.5, 2.5);
+            if (portNegated(true, m_inputs[i])) drawInversion(painter, QPointF(-PortLineW, cy));
             painter->setBrush(Qt::NoBrush);
         }
 
@@ -309,6 +312,7 @@ void FunctionBlockItem::paint(QPainter *painter,
             painter->setPen(Qt::NoPen);
             painter->setBrush(borderColor);
             painter->drawEllipse(QPointF(BoxWidth + PortLineW, cy), 2.5, 2.5);
+            if (portNegated(false, m_outputs[i])) drawInversion(painter, QPointF(BoxWidth + PortLineW, cy));
             painter->setBrush(Qt::NoBrush);
         }
     }

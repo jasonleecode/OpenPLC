@@ -50,6 +50,8 @@ public:
     QString instanceName() const { return m_instanceName; }
 
     bool isFunction() const;
+    void addInOutPort(const QString& name) { m_inOut.insert(name.toUpper()); }
+    bool isInOutPort(const QString& name) const { return m_inOut.contains(name.toUpper()); }
     void setSharedInstance(bool shared);
     void setBlockType(const QString& t);
     void setInstanceName(const QString& n);
@@ -86,6 +88,7 @@ private:
     void rebuildPorts();
     int  boxHeight() const;
 
+    QSet<QString> m_inOut;
     bool m_sharedInstance = false;
     QString     m_blockType;
     QString     m_instanceName;

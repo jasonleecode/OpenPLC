@@ -5,12 +5,18 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMap>
+#include <limits>
 
 // Type information required for materializing graph results. Unknown types are
 // diagnosed, never replaced with BOOL or a destination's potentially narrower type.
 namespace GraphCompiler {
 struct Signature {
     QMap<QString, QString> inputs, outputs;
+    QSet<QString> inOut;
+    void addInOut(const QString& name, const QString& type) {
+        inOut.insert(name.toUpper());
+        inputs[name.toUpper()] = outputs[name.toUpper()] = type;
+    }
     QStringList inputOrder;
     QString result;
     bool function = false, extensible = false;
@@ -51,7 +57,7 @@ inline QMap<QString, Signature> standardSignatures() {
     return catalog;
 }
 struct Context {
-    QMap<QString, QString> variables, temporaries;
+    QMap<QString, QString> variables, temporaries, underlyingTypes;
     QMap<QString, Signature> signatures = standardSignatures();
     QSet<QString> reserved;
 
@@ -79,6 +85,20 @@ inline Context contextFor(const QDomElement& pou) {
     Context ctx;
     const auto root = pou.ownerDocument().documentElement();
     const bool native = IecType::tag(root) == "TiZiProject";
+    const auto namedTypes = root.elementsByTagName("dataType");
+    for (int i = 0; i < namedTypes.size(); ++i) {
+        const auto def = namedTypes.at(i).toElement();
+        const auto name = def.attribute("name").toUpper();
+        const auto base = IecType::child(def, "baseType");
+        const auto record = IecType::child(base, "struct");
+        if (record.isNull()) ctx.underlyingTypes[name] = IecType::fromXml(base);
+        else {
+            auto& fields = ctx.signatures[name].outputs;
+            for (auto v = record.firstChildElement("variable"); !v.isNull(); v = v.nextSiblingElement("variable"))
+                fields[v.attribute("name").toUpper()] = IecType::fromXml(IecType::child(v, "type"));
+        }
+        ctx.reserved.insert(name);
+    }
     const auto definitions = root.elementsByTagName("pou");
     for (int i = 0; i < definitions.size(); ++i) {
         const auto p = definitions.at(i).toElement(); Signature s;
@@ -90,6 +110,7 @@ inline Context contextFor(const QDomElement& pou) {
             const auto vars = IecType::child(p, "variables");
             for (auto v = vars.firstChildElement("var"); !v.isNull(); v = v.nextSiblingElement("var")) {
                 const auto scope = v.attribute("class").toUpper(), type = v.attribute("type", "BOOL").toUpper();
+                if (scope == "INOUT") s.addInOut(v.attribute("name"), type);
                 if (scope == "INPUT") s.inputs[v.attribute("name").toUpper()] = type;
                 if (scope == "OUTPUT") s.outputs[v.attribute("name").toUpper()] = type;
                 if (p == pou) ctx.variables[v.attribute("name").toUpper()] = type;
@@ -98,6 +119,7 @@ inline Context contextFor(const QDomElement& pou) {
             for (auto g = iface.firstChildElement(); !g.isNull(); g = g.nextSiblingElement())
                 for (auto v = g.firstChildElement("variable"); !v.isNull(); v = v.nextSiblingElement("variable")) {
                     const auto type = IecType::fromXml(IecType::child(v, "type"));
+                    if (IecType::tag(g) == "inOutVars") s.addInOut(v.attribute("name"), type);
                     if (IecType::tag(g) == "inputVars") s.inputs[v.attribute("name").toUpper()] = type;
                     if (IecType::tag(g) == "outputVars") s.outputs[v.attribute("name").toUpper()] = type;
                     if (p == pou) ctx.variables[v.attribute("name").toUpper()] = type;
@@ -132,6 +154,27 @@ inline QString unifiedType(QStringList types) {
     if (reals && types.first() != "REAL" && types.first() != "LREAL")
         throw QString("Real literal combined with %1; use an explicit conversion").arg(types.first());
     return types.first();
+}
+
+// An untyped IEC integer can exceed LINT. Choose a probe type without
+// constraining the literal used by the downstream ST expression.
+inline QString integerProbeType(QString value) {
+    value = value.trimmed().remove('_');
+    while (value.startsWith('(') && value.endsWith(')'))
+        value = value.mid(1, value.size()-2).trimmed();
+    int radix = 10;
+    const int hash = value.indexOf('#');
+    if (hash >= 0) {
+        radix = value.left(hash).toInt();
+        if (radix != 2 && radix != 8 && radix != 16) return {};
+        value = value.mid(hash + 1);
+    }
+    bool ok = false;
+    const auto magnitude = value.toULongLong(&ok, radix);
+    if (ok) return magnitude > quint64(std::numeric_limits<qint64>::max()) ? "ULINT" : "LINT";
+    value.toLongLong(&ok, radix);
+    // Without a known width do not introduce a narrowing debug assignment.
+    return ok ? "LINT" : QString();
 }
 
 // Infer the type of an ST value without evaluating it. A partial parse must
@@ -212,7 +255,7 @@ class ExpressionTypes {
                 if (!take("]")) return {};
                 static const QRegularExpression element(R"(^ARRAY\s*\[[^\]]+\]\s+OF\s+(.+)$)",
                     QRegularExpression::CaseInsensitiveOption);
-                type = element.match(type).captured(1);
+                type = element.match(context.underlyingTypes.value(type.toUpper(), type)).captured(1);
             } else if (take(".")) {
                 const auto fb = context.signature(type);
                 type = fb.outputs.value(peek(), fb.inputs.value(peek()));

@@ -22,7 +22,14 @@ public:
 
     void        setTagName(const QString &name);
     QString     tagName()     const { return m_tagName; }
-    ContactType contactType() const { return m_type;    }
+    ContactType contactType() const {
+        if (m_edge == "rising") return PositiveTransition;
+        if (m_edge == "falling") return NegativeTransition;
+        return m_negated ? NormalClosed : NormalOpen;
+    }
+    QString edge() const { return m_edge; }
+    bool negated() const { return m_negated; }
+    void setModifiers(const QString& edge, bool negated);
 
     void editProperties() override;
 
@@ -36,7 +43,8 @@ public:
     static const int H = 40;
 
 private:
-    ContactType m_type;
+    QString m_edge = "none";
+    bool m_negated = false;
     QString     m_tagName;
     qreal       m_w = W;
     qreal       m_h = H;

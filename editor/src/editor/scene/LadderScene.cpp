@@ -47,8 +47,8 @@ void LadderScene::trackEditorItem(QGraphicsItem* item)
     }
     if (auto* base = dynamic_cast<BaseItem*>(item)) {
         connect(base, &BaseItem::contentChanged, this, &LadderScene::editorContentChanged, Qt::UniqueConnection);
-        connect(base, &QGraphicsObject::xChanged, this, &LadderScene::editorContentChanged, Qt::UniqueConnection);
-        connect(base, &QGraphicsObject::yChanged, this, &LadderScene::editorContentChanged, Qt::UniqueConnection);
+        connect(base, &QGraphicsObject::xChanged, this, &LadderScene::editorItemMoved, Qt::UniqueConnection);
+        connect(base, &QGraphicsObject::yChanged, this, &LadderScene::editorItemMoved, Qt::UniqueConnection);
     }
 }
 
@@ -548,6 +548,23 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
 
         const int id = hitItem->data(0).toInt();
         auto* start = canStartRung(id) ? menu.addAction(tr("设为梯级起点（接入 TRUE）")) : nullptr;
+        QMap<QAction*, QPair<bool, QString>> inversions;
+        auto addInversion = [&](QMenu* target, bool input, const QString& name) {
+            auto* block = dynamic_cast<FunctionBlockItem*>(hitItem);
+            if (block && block->isInOutPort(name)) return;
+            auto* action = target->addAction((input ? tr("输入取反 ") : tr("输出取反 ")) + name);
+            action->setCheckable(true);
+            action->setChecked(hitItem->portNegated(input, name));
+            inversions[action] = {input, name};
+        };
+        if (auto* box = dynamic_cast<VarBoxItem*>(hitItem)) {
+            if (box->role() != VarBoxItem::InVar) addInversion(&menu, true, {});
+            if (box->role() != VarBoxItem::OutVar) addInversion(&menu, false, {});
+        } else if (auto* fb = dynamic_cast<FunctionBlockItem*>(hitItem)) {
+            auto* pins = menu.addMenu(tr("端口取反"));
+            for (int i = 0; i < fb->inputCount(); ++i) addInversion(pins, true, fb->inputPortName(i));
+            for (int i = 0; i < fb->outputCount(); ++i) addInversion(pins, false, fb->outputPortName(i));
+        }
         QMap<QAction*, ConnectorItem*> peers;
         if (auto* link = dynamic_cast<ConnectorItem*>(hitItem)) {
             for (auto* gi : items()) {
@@ -558,7 +575,13 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
             }
         }
         QAction* chosen = menu.exec(event->screenPos());
-        if (auto* peer = peers.value(chosen)) {
+        if (inversions.contains(chosen)) {
+            const auto port = inversions.value(chosen);
+            editItemText(hitItem, QString::number(!chosen->isChecked()), QString::number(chosen->isChecked()),
+                         [hitItem, port](const QString& value) {
+                             hitItem->setPortNegated(port.first, port.second, value == "1");
+                         });
+        } else if (auto* peer = peers.value(chosen)) {
             clearSelection();
             peer->setSelected(true);
             for (auto* view : views()) view->centerOn(peer);

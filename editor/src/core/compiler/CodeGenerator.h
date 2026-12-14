@@ -1,5 +1,5 @@
 // CodeGenerator — FBD/LD 场景图 → C 代码
-// 通过导线连接图进行拓扑排序，逐项生成代码
+// 仅供旧接口回归测试。正式构建与仿真统一使用 StGenerator 和 matiec。
 #pragma once
 
 #include <QGraphicsScene>

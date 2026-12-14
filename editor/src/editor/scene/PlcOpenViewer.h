@@ -37,6 +37,7 @@ public:
     void forgetEditorItem(QGraphicsItem* item) override;
     QList<QGraphicsItem*> deletionItems(const QList<QGraphicsItem*>& items) const override;
     void editorContentChanged() override;
+    void editorItemMoved() override;
 
     // 从 PLCopen XML 字符串加载（含 "LD\n"/"FBD\n"/"SFC\n" 前缀）
     void loadFromXmlString(const QString& xmlBody);
@@ -99,12 +100,12 @@ private:
         bool    valid()  const { return lid >= 0; }
     };
 
-    void    updateAllWires();
+    void    updateAllWires(int movedId = -1);
     QDomDocument buildBodyFromScene() const;       // 从场景 item 重建 m_bodyDoc（新建画布用）
 
     QPointF getOutputPortScene(int lid, const QString& param) const;
     QPointF getInputPortScene (int lid, const QString& param) const;
-    static QDomElement findElemById(const QDomElement& root, int lid);
+    QHash<int, QString> m_importedTags;
 
     // 端口反向查找
     PortRef findPortAt(const QPointF& pos, qreal radius = 20.0) const;

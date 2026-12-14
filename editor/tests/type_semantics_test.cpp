@@ -49,6 +49,7 @@ private slots:
     void executeDeclarations();
     void rejectsUnsupported_data();
     void rejectsUnsupported();
+    void namedTypes();
     void globalQualifiers();
 };
 
@@ -173,6 +174,31 @@ void TypeSemanticsTest::rejectsUnsupported() {
     QVERIFY(!StGenerator::fromXml(plcopen()).isEmpty());
     QVERIFY(StGenerator::lastError().isEmpty());
 }
+void TypeSemanticsTest::namedTypes()
+{
+    const QByteArray xml = R"(<project><types><dataTypes>
+<dataType name="Payload"><baseType><struct><variable name="Val"><type><derived name="Reading"/></type></variable></struct></baseType></dataType>
+<dataType name="Reading"><baseType><INT/></baseType></dataType>
+<dataType name="Samples"><baseType><array><dimension lower="0" upper="1"/><baseType><derived name="Reading"/></baseType></array></baseType></dataType>
+</dataTypes><pous><pou name="main" pouType="program"><interface><localVars>
+<variable name="Data"><type><derived name="Payload"/></type></variable>
+<variable name="Items"><type><derived name="Samples"/></type></variable></localVars></interface>
+<body><ST><p>Items[0] := 7; Data.Val := Items[0];</p></ST></body></pou></pous></types></project>)";
+    QTemporaryDir dir;
+    const auto st = StGenerator::fromXml(xml);
+    QVERIFY2(!st.isEmpty(), qPrintable(StGenerator::lastError()));
+    QVERIFY(st.indexOf("Reading : INT") < st.indexOf("Payload : STRUCT"));
+    const auto program = dir.filePath("types.st");
+    write(program, st.toUtf8());
+    const QString matiec = MATIEC_DIR;
+    QCOMPARE(run(matiec + "/iec2c", {"-p","-i","-I",matiec+"/lib","-T",dir.path(),program}), QByteArray());
+    QCOMPARE(run("cc", {"-w","-I",matiec+"/lib/C","-c",dir.filePath("resource1.c"),"-o",dir.filePath("test.o")}), QByteArray());
+    auto cycle = xml;
+    cycle.replace("<INT/>", "<derived name=\"Payload\"/>");
+    QVERIFY(StGenerator::fromXml(cycle).isEmpty());
+    QVERIFY(StGenerator::lastError().contains("Recursive data type"));
+}
+
 void TypeSemanticsTest::globalQualifiers() {
     auto source = plcopen();
     source.replace("</project>", R"(<instances><configurations><configuration name="config"><globalVars retain="true"><variable name="Saved"><type><INT/></type></variable></globalVars><resource name="resource1"><globalVars retain="true"><variable name="Scratch" address="%MW2"><type><INT/></type></variable></globalVars><task name="tick" interval="T#10ms"><pouInstance name="main_instance" typeName="main"/></task></resource></configuration></configurations></instances></project>)");

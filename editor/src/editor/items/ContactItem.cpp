@@ -3,13 +3,22 @@
 
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
-#include <QInputDialog>
+#include "../scene/LadderScene.h"
+#include <QDialog>
+#include <QFormLayout>
+#include <QDialogButtonBox>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QComboBox>
 #include <QGraphicsSceneMouseEvent>
 
 ContactItem::ContactItem(ContactType type, QGraphicsItem *parent)
-    : BaseItem(parent), m_type(type), m_tagName("??")
+    : BaseItem(parent), m_tagName("??")
 {
-    setToolTip("Contact — Double-click to edit variable name");
+    if (type == PositiveTransition) m_edge = "rising";
+    if (type == NegativeTransition) m_edge = "falling";
+    m_negated = type == NormalClosed;
+    setToolTip(tr("双击编辑触点变量、边沿和取反"));
 }
 
 void ContactItem::setExplicitSize(qreal w, qreal h) {
@@ -54,7 +63,7 @@ void ContactItem::paint(QPainter *painter,
 
     // ── 3. 类型标记 ──────────────────────────────────────────
     painter->setPen(QPen(lineColor, qMax(1.0, h * 0.04)));
-    switch (m_type) {
+    switch (contactType()) {
     case NormalClosed:
         painter->drawLine(QPointF(lx + 1, barBot), QPointF(rx - 1, barTop));
         break;
@@ -67,7 +76,7 @@ void ContactItem::paint(QPainter *painter,
         QFont f; f.setPixelSize(qMax(7, (int)(h * 0.28))); f.setBold(true);
         painter->setFont(f);
         painter->drawText(box, Qt::AlignCenter,
-                          m_type == PositiveTransition ? "P" : "N");
+                          (m_negated ? QStringLiteral("/") : QString()) + (m_edge == "rising" ? "P" : "N"));
         break;
     }
     default:
@@ -94,12 +103,45 @@ void ContactItem::setTagName(const QString &name) {
     emit contentChanged();
 }
 
-void ContactItem::editProperties() {
-    bool ok;
-    const QString text = QInputDialog::getText(
-        nullptr, "Edit Contact",
-        "Variable name (e.g. Reset):",
-        QLineEdit::Normal, m_tagName, &ok);
-    if (ok && !text.isEmpty())
-        editItemText(this, m_tagName, text, [this](const QString& value) { setTagName(value); });
+void ContactItem::setModifiers(const QString& edge, bool negated)
+{
+    if (m_edge == edge && m_negated == negated) return;
+    m_edge = edge;
+    m_negated = negated;
+    update();
+    emit contentChanged();
+}
+
+void ContactItem::editProperties()
+{
+    QDialog dlg;
+    dlg.setWindowTitle(tr("触点属性"));
+    QFormLayout form(&dlg);
+    QLineEdit name(m_tagName);
+    QComboBox edge;
+    edge.setObjectName("contactEdge");
+    edge.addItem(tr("无"), "none");
+    edge.addItem(tr("上升沿 (P)"), "rising");
+    edge.addItem(tr("下降沿 (N)"), "falling");
+    if (edge.findData(m_edge) < 0) edge.addItem(tr("未知值 %1").arg(m_edge), m_edge);
+    edge.setCurrentIndex(edge.findData(m_edge));
+    QCheckBox negated(tr("取反（无边沿时为常闭触点）"));
+    negated.setChecked(m_negated);
+    form.addRow(tr("变量或布尔表达式"), &name);
+    form.addRow(tr("边沿检测"), &edge);
+    form.addRow(&negated);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted || name.text().trimmed().isEmpty()) return;
+    const auto value = name.text().trimmed(), next = edge.currentData().toString();
+    if (value == m_tagName && next == m_edge && negated.isChecked() == m_negated) return;
+    auto* editor = qobject_cast<LadderScene*>(scene());
+    if (editor) editor->undoStack()->beginMacro(tr("编辑触点"));
+    editItemText(this, m_tagName, value, [this](const QString& v) { setTagName(v); });
+    editItemText(this, m_edge, next, [this](const QString& v) { setModifiers(v, m_negated); });
+    editItemText(this, QString::number(m_negated), QString::number(negated.isChecked()),
+                 [this](const QString& v) { setModifiers(m_edge, v == "1"); });
+    if (editor) editor->undoStack()->endMacro();
 }

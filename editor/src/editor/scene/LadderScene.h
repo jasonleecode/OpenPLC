@@ -70,6 +70,7 @@ public:
     virtual void forgetEditorItem(QGraphicsItem* item);
     virtual QList<QGraphicsItem*> deletionItems(const QList<QGraphicsItem*>& items) const;
     virtual void editorContentChanged();
+    virtual void editorItemMoved() { editorContentChanged(); }
 
     // ── LD 布局常量 ─────────────────────────────────────────────
     static const int GridSize    = 20;

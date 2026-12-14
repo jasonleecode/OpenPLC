@@ -62,17 +62,22 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
     const QSet<QString> editable = {"block", "contact", "coil", "connector", "continuation", "inVariable", "outVariable",
         "inOutVariable", "leftPowerRail", "rightPowerRail", "step", "transition", "actionBlock", "jumpStep",
         "selectionDivergence", "selectionConvergence", "simultaneousDivergence", "simultaneousConvergence"};
+    QHash<int, QDomElement> originals;
+    QSet<int> removed;
     for (auto e = root.firstChildElement(); !e.isNull();) {
         auto next = e.nextSiblingElement();
-        if (editable.contains(e.tagName()) && !m_items.contains(e.attribute("localId").toInt()))
+        const int id = e.attribute("localId", "-1").toInt();
+        if (editable.contains(e.tagName()) && !m_items.contains(id)) {
+            removed.insert(id);
             root.removeChild(e);
+        } else if (id >= 0) originals.insert(id, e);
         e = next;
     }
     QMap<int, QDomElement> elements;
     for (auto it = m_items.cbegin(); it != m_items.cend(); ++it) {
         auto* item = it.value();
         if (!item || item->scene() != this) continue;
-        auto e = findElemById(root, it.key());
+        auto e = originals.value(it.key());
         QString tag;
         if (auto* sfc=dynamic_cast<SfcItem*>(item)) {
             tag=sfc->tag(); auto replacement=doc.importNode(sfc->element(),true).toElement();
@@ -95,6 +100,10 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
         if (!e.hasAttribute("height")) e.setAttribute("height", item->boundingRect().bottom() / scale);
         elements.insert(it.key(), e);
 
+        auto setFlag = [](QDomElement node, const QString& key, bool value) {
+            const auto before = node.attribute(key);
+            if ((before == "true" || before == "1") != value) node.setAttribute(key, value ? "true" : "false");
+        };
         auto simplePorts = [&](bool input, bool output) {
             if (input) {
                 auto cp = child(doc, e, "connectionPointIn");
@@ -109,11 +118,8 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
             if(sfc->inputKeys().contains("condition")) removeConnections(e.firstChildElement("condition").firstChildElement("connectionPointIn"));
         } else if (auto* c = dynamic_cast<ContactItem*>(item)) {
             text(doc, e, "variable", c->tagName());
-            // Kind is immutable in the item UI. Preserve imported combinations
-            // (e.g. a negated rising edge) that its enum cannot fully represent.
-            if (!e.hasAttribute("negated")) e.setAttribute("negated", c->contactType() == ContactItem::NormalClosed ? "true" : "false");
-            if (!e.hasAttribute("edge")) e.setAttribute("edge", c->contactType() == ContactItem::PositiveTransition ? "rising" :
-                c->contactType() == ContactItem::NegativeTransition ? "falling" : "none");
+            e.setAttribute("negated", c->negated() ? "true" : "false");
+            e.setAttribute("edge", c->edge());
             simplePorts(true, true);
         } else if (auto* c = dynamic_cast<CoilItem*>(item)) {
             text(doc, e, "variable", c->tagName());
@@ -127,6 +133,10 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
             simplePorts(!link->isContinuation(), link->isContinuation());
         } else if (auto* v = dynamic_cast<VarBoxItem*>(item)) {
             text(doc, e, "expression", v->expression());
+            if (v->role() == VarBoxItem::InOutVar) {
+                setFlag(e, "negatedIn", v->portNegated(true));
+                setFlag(e, "negatedOut", v->portNegated(false));
+            } else setFlag(e, "negated", v->portNegated(v->role() == VarBoxItem::OutVar));
             simplePorts(v->role() != VarBoxItem::InVar, v->role() != VarBoxItem::OutVar);
         } else if (auto* fb = dynamic_cast<FunctionBlockItem*>(item)) {
             e.setAttribute("typeName", fb->blockType());
@@ -139,8 +149,11 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
                 QSet<QString> names;
                 for (int i = 0; i < count; ++i) {
                     const QString name = input ? fb->inputPortName(i) : fb->outputPortName(i);
-                    names.insert(name);
-                    auto cp = child(doc, port(doc, e, group, name), cpTag);
+                    const bool inOut = fb->isInOutPort(name);
+                    if (!inOut) names.insert(name);
+                    auto pin = port(doc, e, inOut ? "inOutVariables" : group, name);
+                    if (!inOut) setFlag(pin, "negated", fb->portNegated(input, name));
+                    auto cp = child(doc, pin, cpTag);
                     if (input) removeConnections(cp);
                     point(doc, cp, "relPosition", (input ? fb->inputPortPos(i) : fb->outputPortPos(i)) - item->pos());
                 }
@@ -157,8 +170,8 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
     for (const auto& c : m_connections) {
         if (!c.wire || c.wire->scene() != this || !elements.contains(c.dstId)) continue;
         auto destination = elements.value(c.dstId);
-        if (destination.tagName() == "block")
-            destination = port(doc, destination, "inputVariables", c.dstParam);
+        if (auto* fb = dynamic_cast<FunctionBlockItem*>(m_items.value(c.dstId)))
+            destination = port(doc, destination, fb->isInOutPort(c.dstParam) ? "inOutVariables" : "inputVariables", c.dstParam);
         QDomElement cp;
         if(dynamic_cast<SfcItem*>(m_items.value(c.dstId))) {
             if(c.dstParam=="condition") cp=child(doc,child(doc,destination,"condition"),"connectionPointIn");
@@ -196,12 +209,12 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
         cp.appendChild(connection);
     }
     // Unrendered targets are retained, but must not reference a deleted editable item.
+    if (removed.isEmpty()) return doc;
     const auto connections = root.elementsByTagName("connection");
     for (int i = connections.count() - 1; i >= 0; --i) {
         auto c = connections.at(i).toElement();
         const int source = c.attribute("refLocalId").toInt();
-        const auto original = findElemById(m_bodyDoc.documentElement(), source);
-        if (editable.contains(original.tagName()) && findElemById(root, source).isNull()) c.parentNode().removeChild(c);
+        if (removed.contains(source)) c.parentNode().removeChild(c);
     }
     return doc;
 }

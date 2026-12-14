@@ -74,8 +74,6 @@ set(PROJECT_SOURCES
     src/editor/items/CoilItem.cpp
     src/editor/items/WireItem.h
     src/editor/items/WireItem.cpp
-    src/core/compiler/CodeGenerator.h
-    src/core/compiler/CodeGenerator.cpp
     src/core/compiler/StGenerator.h
     src/core/compiler/StGenerator.cpp
     src/core/compiler/GraphTypes.h
@@ -188,7 +186,10 @@ if(TIZI_BUILD_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     set(TEST_SOURCES ${PROJECT_SOURCES})
     list(REMOVE_ITEM TEST_SOURCES src/main.cpp)
-    add_executable(TiZiPersistenceTests tests/editor_persistence_test.cpp ${TEST_SOURCES})
+    # Only the compatibility test exercises the old scene-to-C prototype.
+    # The editor and SmartSim both compile the saved model via StGenerator.
+    add_executable(TiZiPersistenceTests tests/editor_persistence_test.cpp
+        src/core/compiler/CodeGenerator.cpp src/core/compiler/CodeGenerator.h ${TEST_SOURCES})
     get_target_property(EDITOR_DEFINITIONS TiZi COMPILE_DEFINITIONS)
     get_target_property(EDITOR_LIBRARIES TiZi LINK_LIBRARIES)
     target_compile_definitions(TiZiPersistenceTests PRIVATE ${EDITOR_DEFINITIONS}
