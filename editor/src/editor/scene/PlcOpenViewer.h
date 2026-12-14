@@ -47,6 +47,7 @@ public:
     // 序列化场景 → "FBD\n<FBD>...</FBD>"（同步 item 位置后返回）
     QString toXmlString();
 
+    bool selectElement(int localId);
     void setOnlineValues(const QMap<QString,QVariant>& values);
     void setMode(EditorMode mode) override;
     bool isSfc() const { return m_bodyLanguage == "SFC"; }

@@ -13,7 +13,7 @@ Runtime 已拆为平台无关核心、执行后端和平台适配层。它不依
 
 ## 运行 UCODE 程序
 
-可直接下载[编辑器从 ST 或 LD 构建的镜像](../docs/ucode-editor.md)。下方示例演示命令行汇编方式。
+Linux 启用 UCODE 时需要 OpenSSL 的 libcrypto 开发包，用于对已加载镜像计算 SHA-256。可直接下载[编辑器从 ST 或 LD 构建的镜像](../docs/ucode-editor.md)。下方示例演示命令行汇编方式。
 
 在仓库根目录执行以下命令。需要 Python 3，测试中的下载回归需要本机 TCP 权限。
 
@@ -31,7 +31,7 @@ python3 tools/tizi_resource.py runtime/examples/latch.tzil -o "$build_dir/latch.
 旧脚本可继续使用 `--mode RESOURCE` 和 `-DTIZI_ENABLE_RESOURCE=ON`。同时指定两个构建选项时以 `TIZI_ENABLE_UCODE` 为准。已有 `.tzr` 文件无需重新汇编。
 
 - 通过 v2 协议下载前检查 HELLO 的 `0x08` 模式位。资源上限取设备容量和 4096 B 中的较小值。加载器会校验资源格式、指令、状态区需求和 I/O 能力。
-- 通过协议安装后需显式运行。当前支持复位和单次扫描，尚无符号表、变量强制或源码断点。Qt 下载窗口和 SmartSim 暂未接入该格式。
+- 通过协议安装后需显式运行。当前支持复位、单扫描、镜像身份核对、只读快照、[功能块与算术故障定位](../docs/ucode-blocks.md)、[指令版本 4 的选择与数学函数](../docs/ucode-functions.md)、[指令版本 5 的 MUX 与功能块重复调用](../docs/ucode-mux.md)、[指令版本 6 的 REAL 与数值转换](../docs/ucode-real.md)和[指令版本 7 的浮点数学函数](../docs/ucode-math.md)。Qt 和 SmartSim 复用 PC 上的符号表，暂不支持 UCODE 变量强制或源码断点。
 - 若配置时检测到 `arm-none-eabi-gcc` 与 `qemu-system-arm`，CTest 会额外运行 Cortex-M0 输出对照。可用 `ctest --test-dir "$build_dir" -N` 查看已注册的测试。
 
 ## 在 Linux 上运行 NCC 和 XCODE 程序
@@ -67,7 +67,7 @@ cmake --build runtime/build-host -j4
 
 默认仅监听回环地址。监听非回环地址需设置 `TIZI_ACCESS_TOKEN`，客户端 URI 通过 `?token=...` 提供 URL 编码的口令。口令不是 TLS；远程链路应置于可信网络或加密隧道。下载的原生代码与 Runtime 同一信任等级，工作进程隔离用于故障恢复，不是安全沙箱。
 
-Linux 参考 I/O 为 4 路 DI/DO，`--inputs 0x1` 设置虚拟输入位。真实电气 I/O 接入平台回调；不能把此参考输入当成已经驱动 Linux GPIO。LPC824 的回调直接连接板级 GPIO。当前生成器绑定 BOOL `%IX0.0..3` / `%QX0.0..3`，超出范围或其他未实现 AT 地址明确拒绝构建。
+Linux 参考 I/O 为 4 路 DI/DO，`--inputs 0x1` 设置虚拟输入位。`--inputs 1,0,0,3,0` 按成功扫描次数依次重放，序列结束后保持最后一项。最多 256 项，每项为 0～15 的位图。复位或安装新程序后从头开始。真实电气 I/O 接入平台回调；不能把此参考输入当成已经驱动 Linux GPIO。LPC824 的回调直接连接板级 GPIO。当前生成器绑定 BOOL `%IX0.0..3` / `%QX0.0..3`，超出范围或其他未实现 AT 地址明确拒绝构建。
 
 ## 执行、故障与存储
 

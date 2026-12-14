@@ -155,6 +155,7 @@ private:
     QComboBox* m_debugInstance=nullptr;
     DebugTraceView* m_traceView=nullptr;
     QJsonObject m_debugManifest;
+    bool connectDevice(const QString& uri);
     QByteArray m_deviceFingerprint;
     QJsonArray m_deviceHistory;
     bool m_monitorEnabled=false;
@@ -210,6 +211,9 @@ private:
     QMetaObject::Connection m_undoConn;
     QMetaObject::Connection m_redoConn;
     QString  m_currentTheme;         // 当前主题 QRC 路径
+    bool jumpToUcodeDiagnostic(const QString& message);
+    QByteArray m_ucodeSourceHash;
+    QStringList m_ucodeBuildLines;
     QByteArray currentUcodeImage() const;
     QJsonObject m_lastUcodeMap;
     QByteArray m_lastBuildIdentity;

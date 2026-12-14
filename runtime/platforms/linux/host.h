@@ -7,6 +7,8 @@ typedef struct {
     pid_t worker;
     int rpc;
     uint8_t mode, inputs, outputs;
+    const uint8_t *input_sequence;
+    size_t input_count, input_index;
     uint32_t period;
     unsigned watchdog_ms;
     char store[PATH_MAX - 64], staging[PATH_MAX], loaded[PATH_MAX];

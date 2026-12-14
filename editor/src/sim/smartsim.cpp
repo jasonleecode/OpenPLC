@@ -1,7 +1,7 @@
 extern "C" {
 #include "../../../runtime/include/tizi_resource.h"
 }
-#include <QtEndian>
+#include "UcodeDebug.h"
 #include "../app/UiLanguage.h"
 #include "smartsim.h"
 
@@ -14,7 +14,6 @@ extern "C" {
 
 #include <QDateTime>
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QEvent>
 #include <QElapsedTimer>
@@ -94,37 +93,21 @@ struct SmartSimWidget::UcodeSimulation {
     uint8_t state[TZ_RESOURCE_MAX_STATE]{};
     uint8_t inputs = 0, outputs = 0;
     bool fault = false;
-    QString prefix;
-    QJsonObject symbols, probes;
+    UcodeDebug debug;
     uint8_t oldMemory = 0, oldOutputs = 0, sampledInputs = 0;
-
-    bool bit(const QString& address, bool before) const {
-        const int index = address.right(1).toInt();
-        if (index < 0 || index > 7) return false;
-        const auto bank = address.left(1);
-        // Q in the logic image survives pause even though the physical outputs are off.
-        const auto bits = bank == "I" ? sampledInputs
-                        : bank == "Q" ? (before ? oldOutputs : state[0])
-                                      : (before ? oldMemory : state[1]);
-        return bits & (1 << index);
-    }
 };
 
 bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mapping)
 {
     auto sim = std::make_unique<UcodeSimulation>();
     sim->image = image;
-    if (mapping["sha256"].toString().toLatin1() != QCryptographicHash::hash(image, QCryptographicHash::Sha256).toHex() ||
+    if (!sim->debug.load(image, mapping) ||
         tz_resource_load(&sim->vm, reinterpret_cast<const uint8_t*>(sim->image.constData()), image.size(),
                          8, 8, sim->state, sizeof(sim->state)) != TZ_RES_OK) {
         appendLog(tr("Build the current UCODE project before downloading to SmartSim."));
         return false;
     }
-    sim->symbols = mapping["symbols"].toObject();
-    sim->probes = mapping["probes"].toObject();
-    sim->prefix = mapping["instance"].toString() + ".";
-    m_symbols = {{"instances", QJsonArray{QJsonObject{{"path", mapping["instance"]}, {"pou", mapping["program"]}}}},
-                 {"sha256", mapping["sha256"]}};
+    m_symbols = sim->debug.manifest();
     m_cycleMs = sim->vm.period_ms;
     m_ucode = std::move(sim);
     return true;
@@ -147,6 +130,7 @@ bool SmartSimWidget::scanUcode()
         sim.fault = true;
         sim.outputs = 0;
         setRunState(RunState::Stopped);
+        appendLog(sim.debug.faultMessage(sim.vm.fault, sim.vm.fault_pc, sim.vm.fault_index, sim.vm.fault_count));
         appendLog(tr("UCODE scan failed. Outputs cleared. Reset before running again."));
         publishUcode();
         return false;
@@ -161,38 +145,12 @@ bool SmartSimWidget::scanUcode()
 void SmartSimWidget::publishUcode()
 {
     const auto& sim = *m_ucode;
-    QVector<SimDebugValue> values;
-    for (auto it = sim.symbols.begin(); it != sim.symbols.end(); ++it) {
-        const auto spec = it.value().toArray();
-        const auto type = spec.at(0).toString(), addr = spec.at(1).toString();
-        if (addr.isEmpty()) continue;
-        const int index = addr.back().digitValue();
-        if (index < 0 || index >= 8) continue;
-        const auto bank = addr.chopped(1);
-        QVariant value;
-        if (bank == "I" || bank == "Q" || bank == "M") {
-            const auto bits = bank == "I" ? sim.inputs : bank == "Q" ? sim.outputs : sim.state[1];
-            value = bool(bits & (1 << index));
-        } else if (bank == "W" || bank == "D" || bank == "MS") {
-            const int slot = bank == "W" ? 0 : bank == "D" ? 1 : 2;
-            const int offset = sim.vm.offsets[slot];
-            if (offset + (index + 1) * (slot == 0 ? 2 : 4) > sim.vm.state_size) continue;
-            const auto* base = sim.state + offset;
-            const auto number = slot == 0 ? qFromLittleEndian<qint16>(base + 2*index)
-                                          : qFromLittleEndian<qint32>(base + 4*index);
-            value = slot == 2 ? qint64(number) * 1000000 : qint64(number);
-        } else continue; // Function block instances expose individual output ports.
-        values.append({sim.prefix + it.key(), type, value, false});
+    if (sim.fault) {
+        handleRuntimeVariables({});
+        return;
     }
-    if (m_tick && !sim.fault) {
-        for (auto it = sim.probes.begin(); it != sim.probes.end(); ++it) {
-            const auto probe = it.value().toObject();
-            const bool value = probe.contains("constant") ? probe["constant"].toBool()
-                : sim.bit(probe["address"].toString(), probe["before"].toBool()) != probe["inverted"].toBool();
-            values.append({sim.prefix + it.key(), "BOOL", value, false});
-        }
-    }
-    handleRuntimeVariables(values);
+    handleRuntimeVariables(sim.debug.values({QByteArrayView(sim.state, sim.vm.state_size),
+        sim.inputs, sim.outputs, sim.sampledInputs, sim.oldOutputs, sim.oldMemory, m_tick && !sim.fault}));
 }
 
 SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)

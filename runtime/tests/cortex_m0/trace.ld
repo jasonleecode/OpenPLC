@@ -6,6 +6,8 @@ MEMORY {
 SECTIONS {
     .vectors : { KEEP(*(.vectors)) } >FLASH
     .text : { *(.text*) *(.rodata*) } >FLASH
+    code_end = .;
+    .fixtures : { *(.fixtures) } >FLASH
     .bss (NOLOAD) : { *(.bss*) *(COMMON) } >RAM
     .stack (NOLOAD) : {
         . = ALIGN(8);

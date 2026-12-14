@@ -9,13 +9,22 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from tizi_resource import Assembler
+from tizi_resource import Assembler, CONVERSIONS, REAL_MATH, real_bytes
 
 TOKEN = re.compile(r"\s+|\(\*.*?\*\)|//[^\n]*|(?:T|TIME)#[0-9]+(?:MS|S|M|H)\b|"
-                   r"%[A-Z]+[0-9]+(?:\.[0-9]+)*|[A-Z_][A-Z_0-9]*|[0-9]+|"
+                   r"(?:REAL#[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?|"
+                   r"[0-9]+\.[0-9]+(?:E[+-]?[0-9]+)?|[0-9]+E[+-]?[0-9]+)\b|"
+                   r"D?INT#[+-]?[0-9]+\b|%[A-Z]+[0-9]+(?:\.[0-9]+)*|[A-Z_][A-Z_0-9]*|[0-9]+|"
                    r":=|<>|<=|>=|.", re.I | re.S | re.ASCII)
-BANK = {"BOOL": "M", "INT": "W", "DINT": "D", "TIME": "MS"}
-BLOCK = {"TON": "T", "TOF": "T", "TP": "T", "R_TRIG": "E", "F_TRIG": "E"}
+BANK = {"BOOL": "M", "INT": "W", "DINT": "D", "TIME": "MS", "REAL": "F"}
+COUNTER_INPUTS = {"CTU": ("CU", "R"), "CTD": ("CD", "LD"), "CTUD": ("CU", "CD", "R", "LD")}
+# The first input is combined with the previous Q1, then the dominant input.
+BISTABLE_INPUTS = {"SR": ("R", "S1"), "RS": ("S", "R1")}
+BLOCK = {"TON": "T", "TOF": "T", "TP": "T", "R_TRIG": "E", "F_TRIG": "E",
+         **dict.fromkeys(COUNTER_INPUTS, "C"), **dict.fromkeys(BISTABLE_INPUTS, "M")}
+FUNCTION_INPUTS = {**dict.fromkeys((*CONVERSIONS, *REAL_MATH), ("IN",)), "TRUNC": ("IN",),
+                   "MUX": (), "ABS": ("IN",), "SEL": ("G", "IN0", "IN1"),
+                   "LIMIT": ("MN", "IN", "MX"), "MIN": (), "MAX": ()}
 BINARY = {"OR": (1, "OR"), "XOR": (2, "XOR"), "AND": (3, "AND"),
           "=": (4, "EQ"), "<>": (4, "NE"), "<": (5, "LT"), "<=": (5, "LE"),
           ">": (5, "GT"), ">=": (5, "GE"), "+": (6, "ADD"), "-": (6, "SUB"),
@@ -67,6 +76,15 @@ class Statement:
     value: Expr
     dest: str = ""
     preset: str = ""
+    controls: tuple = ()
+
+
+def boolean_ports(kind):
+    if kind in BISTABLE_INPUTS:
+        return (".Q1",)
+    if kind == "CTUD":
+        return (".QU", ".QD")
+    return (".Q",)
 
 
 def duration(token):
@@ -85,8 +103,13 @@ class Frontend:
         self.probes = []
         self.tokens = tokenize(source, self.probes)
         self.current = next(self.tokens)
+        self.following = next(self.tokens, None)
         self.symbols = {}
+        self.presets = {}
+        self.down_edges = {}
+        self.locations = {}
         self.initial = 0
+        self.real_initial = {}
         self.used = set()
         self.ir = []
 
@@ -94,7 +117,7 @@ class Frontend:
         t = self.current
         if t.text == "<EOF>" or (expected and t.text != expected):
             raise t.error(f"expected {expected or 'token'}, got {t.text}")
-        self.current = next(self.tokens)
+        self.current, self.following = self.following, next(self.tokens, None)
         return t
 
     def accept(self, word):
@@ -126,6 +149,8 @@ class Frontend:
                 self.take(":")
                 kind = self.name().text
                 init = self.take() if self.accept(":=") else None
+                if init and kind == "REAL" and init.text in ("+", "-"):
+                    init = Token(init.text + self.take().text, init.line, init.column, init.node)
                 self.take(";")
                 if kind not in BANK and kind not in BLOCK:
                     raise name.error(f"unsupported type {kind}")
@@ -138,6 +163,7 @@ class Frontend:
                     if addr in self.used:
                         raise location.error(f"duplicate address {location.text}")
                     self.used.add(addr)
+                    self.locations[addr] = location
                 pending.append((name, kind, addr, init))
         # Reserve explicit AT locations before assigning any unlocated variable.
         for name, kind, addr, init in pending:
@@ -145,7 +171,16 @@ class Frontend:
                 raise name.error(f"duplicate variable {name.text}")
             if kind in BLOCK:
                 addr = self.allocate(BLOCK[kind], name)
-                self.symbols[name.text + ".Q"] = ("BOOL", self.allocate("M", name))
+                for port in boolean_ports(kind):
+                    # The bistable's only state is its output bit.
+                    output = addr if kind in BISTABLE_INPUTS else self.allocate("M", name)
+                    self.symbols[name.text + port] = ("BOOL", output)
+                if BLOCK[kind] == "T":
+                    self.symbols[name.text + ".ET"] = ("TIME", self.allocate("MS", name))
+                if kind in COUNTER_INPUTS:
+                    self.symbols[name.text + ".CV"] = ("INT", "CV" + addr[1:])
+                if kind == "CTUD":
+                    self.down_edges[addr] = self.allocate("E", name)
             if not addr:
                 addr = self.allocate(BANK[kind], name)
             self.symbols[name.text] = (kind, addr)
@@ -153,6 +188,11 @@ class Frontend:
                 if kind == "BOOL" and addr.startswith("M") and init.text in ("TRUE", "FALSE"):
                     if init.text == "TRUE":
                         self.initial |= 1 << int(addr[1])
+                elif kind == "REAL":
+                    try:
+                        self.real_initial[addr] = real_bytes(init.text[5:] if init.text.startswith("REAL#") else init.text)
+                    except ValueError as exc:
+                        raise init.error(str(exc)) from None
                 elif kind in ("INT", "DINT") and init.text == "0":
                     continue
                 elif kind == "TIME" and duration(init) == 0:
@@ -166,6 +206,63 @@ class Frontend:
             raise token.error(f"unknown variable or unsupported port {name}")
         return self.symbols[name]
 
+    def function(self, token):
+        op = token.text
+        if op not in FUNCTION_INPUTS:
+            raise token.error(f"unsupported function {op}")
+        named, positional = {}, []
+        if not self.accept(")"):
+            while True:
+                if self.following and self.following.text == ":=":
+                    pin = self.name()
+                    if pin.text in named:
+                        raise pin.error(f"duplicate {op} input {pin.text}")
+                    self.take(":=")
+                    named[pin.text] = self.expression()
+                else:
+                    positional.append(self.expression())
+                if named and positional:
+                    raise token.error(f"{op} cannot mix named and positional inputs")
+                if not self.accept(","):
+                    break
+            self.take(")")
+        count = len(named or positional)
+        pins = FUNCTION_INPUTS[op]
+        if op == "MUX":
+            if not 2 <= count <= 256:
+                raise token.error("MUX requires K and 1..255 inputs")
+            pins = ("K",) + tuple(f"IN{i}" for i in range(count - 1))
+        elif op in ("MIN", "MAX"):
+            if count < 2:
+                raise token.error(f"{op} requires at least two inputs")
+            pins = tuple(f"IN{i+1}" for i in range(count))
+        if count != len(pins) or (named and set(named) != set(pins)):
+            raise token.error(f"{op} requires {', '.join(pins)}")
+        args = tuple(named[key] for key in pins) if named else tuple(positional)
+        if op in REAL_MATH:
+            return Expr(token, "REAL", op, args)
+        if op in CONVERSIONS or op == "TRUNC":
+            kind = "INTEGER" if op == "TRUNC" else CONVERSIONS[op][2]
+            return Expr(token, kind, op, args)
+        if op == "SEL" and args[0].kind != "BOOL":
+            raise args[0].token.error("SEL requires BOOL for G")
+        if op == "MUX":
+            index = args[0]
+            if index.kind not in ("INTEGER", "INT", "DINT"):
+                raise index.token.error("MUX requires INT or DINT for K")
+            if not index.args and (index.kind == "INTEGER" or ":" in index.op):
+                k = int(index.op.split(":")[-1])
+                if not 0 <= k < count - 1:
+                    raise index.token.error(f"MUX index K={k} outside 0..{count-2}")
+        values = args[1:] if op in ("SEL", "MUX") else args
+        kind = next((v.kind for v in values if v.kind != "INTEGER"), "INTEGER")
+        if op == "ABS" and kind not in ("INTEGER", "INT", "DINT", "REAL"):
+            raise token.error("ABS requires INT, DINT or REAL")
+        for value in values:
+            if value.kind != kind and not (value.kind == "INTEGER" and kind in ("INT", "DINT", "REAL")):
+                raise value.token.error(f"{op} expected {kind}, got {value.kind}")
+        return Expr(token, kind, op, args)
+
     def expression(self, minimum=1):
         t = self.take()
         if t.text == "(":
@@ -175,13 +272,32 @@ class Frontend:
             left = Expr(t, "BOOL", "NOT", (self.expression(8),))
         elif t.text in ("TRUE", "FALSE"):
             left = Expr(t, "BOOL", t.text)
+        elif t.text.startswith(("INT#", "DINT#")):
+            kind, value = t.text.split("#")
+            left = Expr(t, kind, kind + ":" + value.lstrip("+"))
+        elif t.text.startswith("REAL#") or (t.text[0].isdigit() and not t.text.isdigit()):
+            left = Expr(t, "REAL", "REAL:" + t.text.split("#")[-1])
         elif "#" in t.text:
             left = Expr(t, "TIME", f"TIME:{duration(t)}")
-        elif t.text.isdigit() or t.text == "-":
-            number = t.text if t.text.isdigit() else "-" + self.take().text
+        elif t.text in ("-", "+") and not self.current.text.isdigit():
+            value = self.expression(8)
+            if value.kind == "REAL" and value.op.startswith("REAL:") and t.text == "-":
+                literal = value.op[5:]
+                signed = literal[1:] if literal.startswith("-") else "-" + literal.lstrip("+")
+                left = Expr(t, "REAL", "REAL:" + signed)
+            elif value.kind == "REAL":
+                left = value if t.text == "+" else Expr(t, "REAL", "NEG_REAL", (value,))
+            elif value.kind not in ("INTEGER", "INT", "DINT"):
+                raise t.error("unary sign requires a number")
+            else:
+                left = value if t.text == "+" else Expr(t, value.kind, "SUB", (Expr(t, "INTEGER", "0"), value))
+        elif t.text.isdigit() or t.text in ("-", "+"):
+            number = t.text if t.text.isdigit() else (t.text + self.take().text).lstrip("+")
             if not re.fullmatch("-?[0-9]{1,10}", number):
                 raise t.error("expected integer literal")
             left = Expr(t, "INTEGER", number)
+        elif self.accept("("):
+            left = self.function(t)
         else:
             kind, addr = self.variable(t, "." + self.name().text if self.accept(".") else "")
             if kind not in BANK:
@@ -223,16 +339,35 @@ class Frontend:
                     break
             self.take(")")
             preset = ""
+            controls = ()
             if BLOCK[kind] == "T":
                 if set(args) != {"IN", "PT"} or not args["PT"].op.startswith("TIME:"):
                     raise t.error(f"{kind} requires IN and literal PT")
                 preset = args["PT"].op.split(":")[1]
                 signal = args["IN"]
+                self.presets[t.text + ".PT"] = ("TIME", int(preset))
+            elif kind in BISTABLE_INPUTS:
+                first, dominant = BISTABLE_INPUTS[kind]
+                if set(args) != {first, dominant}:
+                    raise t.error(f"{kind} requires {first}, {dominant}")
+                signal = args[first]
+                controls = (args[dominant],)
+            elif kind in COUNTER_INPUTS:
+                clock, *others = COUNTER_INPUTS[kind]
+                if set(args) != {clock, *others, "PV"}:
+                    raise t.error(f"{kind} requires {', '.join(COUNTER_INPUTS[kind])}, PV")
+                pv = args["PV"]
+                if pv.kind != "INTEGER" or pv.args or not 0 <= int(pv.op) <= 32767:
+                    raise pv.token.error("PV must be an integer literal in 0..32767")
+                preset = str(int(pv.op))
+                self.presets[t.text + ".PV"] = ("INT", int(preset))
+                signal = args[clock]
+                controls = tuple(args[key] for key in others)
             else:
                 if set(args) != {"CLK"}:
                     raise t.error(f"{kind} requires CLK")
                 signal = args["CLK"]
-            self.ir.append(Statement(t, kind, signal, addr, preset))
+            self.ir.append(Statement(t, kind, signal, addr, preset, controls))
         else:
             if addr.startswith("I"):
                 raise t.error("inputs are read-only")
@@ -277,12 +412,26 @@ class Backend:
     def __init__(self, frontend):
         self.src = frontend
         self.asm = Assembler()
+        self.asm.real_initial = frontend.real_initial
         self.mapping = []
+        # A single configured preset is static metadata. Repeated calls need
+        # the value from the last executed call, including across skipped scans.
+        self.live_presets = {}
+        seen = set()
+        for stmt in frontend.ir:
+            if not stmt.preset:
+                continue
+            pin = stmt.token.text + (".PT" if BLOCK[stmt.op] == "T" else ".PV")
+            if pin in seen and pin not in self.live_presets:
+                kind, _ = frontend.presets.pop(pin)
+                slot = frontend.allocate(BANK[kind], stmt.token)
+                self.live_presets[pin] = frontend.symbols[pin] = (kind, slot)
+            seen.add(pin)
         for addr in frontend.used:
             bank = addr[:-1]
             self.asm.slot(addr, bank)
-            if bank in ("W", "D", "MS", "E"):
-                self.asm.extended = True
+            if bank in ("W", "D", "MS", "E", "C"):
+                self.asm.require_version(2)
 
     def emit(self, *words):
         self.asm.instruction(*words)
@@ -290,11 +439,68 @@ class Backend:
             raise ValueError("UCODE resource exceeds 4096 B")
 
     def operand(self, expr, expected):
-        if expr.kind == "INTEGER" and expected in ("INT", "DINT"):
+        if expr.kind == "INTEGER" and expected in ("INT", "DINT", "REAL"):
+            if expr.op == "TRUNC" and expected == "REAL":
+                raise expr.token.error("TRUNC requires an integer result")
             return expr.op if expr.args else expected + ":" + expr.op
         if expr.kind != expected:
             raise expr.token.error(f"expected {expected}, got {expr.kind}")
         return expr.op
+
+    def materialize(self, expr, kind, temporary):
+        operand = self.operand(expr, kind)
+        if expr.args or operand in ("TRUE", "FALSE"):
+            self.evaluate(expr, kind)
+            operand = self.src.allocate(BANK[kind], expr.token)
+            temporary.append(operand)
+            self.emit("ST", operand)
+        return operand
+
+    def emit_function(self, expr, kind):
+        op, args = expr.op, expr.args
+        if op == "TRUNC":
+            op = "TRUNC_" + kind
+        if op in CONVERSIONS:
+            self.evaluate(args[0], CONVERSIONS[op][1])
+            self.emit(op)
+        elif op == "MUX":
+            temporary = []
+            choices = [arg.op if arg.op in ("TRUE", "FALSE") else self.materialize(arg, kind, temporary)
+                       for arg in args[1:]]
+            self.evaluate(args[0], "INT" if args[0].kind == "INTEGER" else args[0].kind)
+            self.emit("MUX", *choices)
+            self.src.used.difference_update(temporary)
+        elif op == "ABS" or op in REAL_MATH:
+            self.evaluate(args[0], kind)
+            self.emit(op)
+        elif op in ("MIN", "MAX"):
+            if kind == "BOOL":
+                op = "AND" if op == "MIN" else "OR"
+            self.evaluate(args[0], kind)
+            for arg in args[1:]:
+                operand = self.operand(arg, kind)
+                if arg.args or operand in ("TRUE", "FALSE"):
+                    # MIN/MAX commute. Save only the running result, not all inputs.
+                    slot = self.src.allocate(BANK[kind], arg.token)
+                    self.emit("ST", slot)
+                    self.evaluate(arg, kind)
+                    self.emit(op, slot)
+                    self.src.used.remove(slot)
+                else:
+                    self.emit(op, operand)
+        else:
+            # SEL(G, IN0, IN1) and LIMIT(MN, IN, MX) take the middle input
+            # in the accumulator. All arguments are evaluated before the call.
+            temporary = []
+            first = self.materialize(args[0], "BOOL" if op == "SEL" else kind, temporary)
+            last = self.materialize(args[2], kind, temporary)
+            self.evaluate(args[1], kind)
+            if kind == "BOOL" and op == "LIMIT":
+                self.emit("AND", last)
+                self.emit("OR", first)
+            else:
+                self.emit(op, first, last)
+            self.src.used.difference_update(temporary)
 
     def evaluate(self, expr, expected):
         op = self.operand(expr, expected)
@@ -303,9 +509,11 @@ class Backend:
             self.emit("EQ" if op == "TRUE" else "NE", "INT:0")
         elif not expr.args:
             self.emit("LD", op)
-        elif op == "NOT":
-            self.evaluate(expr.args[0], "BOOL")
-            self.emit("NOT")
+        elif op in FUNCTION_INPUTS:
+            self.emit_function(expr, expected)
+        elif op in ("NOT", "NEG_REAL"):
+            self.evaluate(expr.args[0], expected)
+            self.emit(op)
         else:
             left, right = expr.args
             kind = expected
@@ -319,7 +527,7 @@ class Backend:
                     op = "XOR"
             if kind == "BOOL" and op not in ("AND", "OR", "XOR"):
                 raise expr.token.error(f"invalid BOOL operation {op}")
-            # Expressions contain no calls. Spill a compound RHS before loading LHS.
+            # Expressions have no side effects. Spill a compound RHS before loading LHS.
             if right.args or right.op in ("TRUE", "FALSE"):
                 self.evaluate(right, kind)
                 addr = self.src.allocate(BANK[kind], right.token)
@@ -339,8 +547,9 @@ class Backend:
         writes = {}
         for stmt in self.src.ir:
             if stmt.dest:
-                name = stmt.token.text + (".Q" if stmt.op in BLOCK else "")
-                writes.setdefault(name, []).append(stmt.token.line)
+                ports = boolean_ports(stmt.op) if stmt.op in BLOCK else ("",)
+                for port in ports:
+                    writes.setdefault(stmt.token.text + port, []).append(stmt.token.line)
         probes = {}
         for line, name, signal in self.src.probes:
             inverted = re.fullmatch(r"NOT \(([^()]+)\)", signal)
@@ -359,20 +568,58 @@ class Backend:
                                 inverted=bool(inverted))
         return probes
 
+    def emit_block(self, stmt):
+        if stmt.preset:
+            pin = stmt.token.text + (".PT" if BLOCK[stmt.op] == "T" else ".PV")
+            if pin in self.live_presets:
+                kind, slot = self.live_presets[pin]
+                self.emit("LD", kind + ":" + stmt.preset)
+                self.emit("ST", slot)
+        # Materialize compound controls before loading the primary BOOL input.
+        # They remain live until the call consumes the accumulator and all bits.
+        temporary = []
+        controls = [self.materialize(expr, "BOOL", temporary) for expr in stmt.controls]
+        self.evaluate(stmt.value, "BOOL")
+        name = stmt.token.text
+        if stmt.op in BISTABLE_INPUTS:
+            # Do not update Q1 until both inputs have read the old state.
+            if stmt.op == "SR":
+                self.emit("NOT")
+                self.emit("AND", stmt.dest)
+                self.emit("OR", controls[0])
+            else:
+                self.emit("OR", stmt.dest)
+                self.emit("ANDN", controls[0])
+            self.emit("ST", stmt.dest)
+        elif stmt.op == "CTUD":
+            self.emit("CTUD", stmt.dest, self.src.down_edges[stmt.dest], *controls, stmt.preset)
+            self.emit("ST", self.src.symbols[name + ".QU"][1])
+            self.emit("LD", self.src.symbols[name + ".CV"][1])
+            self.emit("EQ", "INT:0")
+            self.emit("ST", self.src.symbols[name + ".QD"][1])
+        else:
+            if BLOCK[stmt.op] == "T":
+                self.emit(stmt.op + "_ET", stmt.dest, stmt.preset, self.src.symbols[name + ".ET"][1])
+            elif stmt.op in COUNTER_INPUTS:
+                self.emit(stmt.op, stmt.dest, *controls, stmt.preset)
+            else:
+                self.emit(stmt.op, stmt.dest)
+            self.emit("ST", self.src.symbols[name + ".Q"][1])
+        self.src.used.difference_update(temporary)
+
     def build(self):
         for stmt in self.src.ir:
             start = len(self.asm.code)
             t = stmt.token
             try:
-                if stmt.value:
-                    kind = self.src.symbols[t.text][0] if stmt.op == "ST" else "BOOL"
-                    self.evaluate(stmt.value, kind)
                 if stmt.op in BLOCK:
-                    self.emit(stmt.op, stmt.dest, *([stmt.preset] if stmt.preset else []))
-                    self.emit("ST", self.src.symbols[t.text + ".Q"][1])
+                    self.emit_block(stmt)
                 elif stmt.op == "ST":
+                    self.evaluate(stmt.value, self.src.symbols[t.text][0])
                     self.emit("ST", stmt.dest)
                 else:
+                    if stmt.value:
+                        self.evaluate(stmt.value, "BOOL")
                     self.emit(stmt.op)
             except ValueError as error:
                 if str(error).startswith("project.st:"):
@@ -393,11 +640,14 @@ def compile_st(source, *, di=4, do=4, image_limit=4096, state_limit=134):
                                ("image bytes", len(image), image_limit),
                                ("state bytes", int.from_bytes(image[16:18], "little"), state_limit)):
         if need > limit:
-            raise ValueError(f"{label}: {need} required, target limit {limit}")
+            message = f"{label}: {need} required, target limit {limit}"
+            if label in ("DI", "DO") and need:
+                raise front.locations[("I" if label == "DI" else "Q") + str(need-1)].error(message)
+            raise ValueError(message)
     metadata = dict(program=front.program, instance=front.instance, period_ms=front.period,
                     sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image),
                     state_bytes=int.from_bytes(image[16:18], "little"), symbols=front.symbols,
-                    instructions=backend.mapping, probes=backend.graph_probes())
+                    instructions=backend.mapping, probes=backend.graph_probes(), presets=front.presets)
     return image, metadata
 
 

@@ -11,6 +11,9 @@ project(TiZi VERSION 0.1.0 LANGUAGES C CXX)
 # Share the controller's exact UCODE verifier with Build and Download.
 add_library(tizi_resource STATIC ../runtime/core/resource.c)
 target_include_directories(tizi_resource PRIVATE ../runtime/include)
+if(UNIX)
+    target_link_libraries(tizi_resource PUBLIC m)
+endif()
 set_target_properties(tizi_resource PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -97,6 +100,7 @@ set(PROJECT_SOURCES
     src/sim/smartsim.h
     src/sim/DebugTraceView.h
     src/sim/smartsim.cpp
+    src/sim/UcodeDebug.cpp
 
     # Editor 元件（新增）
     src/editor/items/FunctionBlockItem.h
@@ -232,7 +236,7 @@ if(TIZI_BUILD_TESTS)
     target_compile_definitions(TiZiPersistenceTests PRIVATE ${EDITOR_DEFINITIONS}
         TIZI_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(TiZiPersistenceTests PRIVATE ${EDITOR_LIBRARIES} Qt6::Test)
-    add_executable(TiZiProtocolTests tests/protocol_test.cpp src/comm/DeviceDebugSession.cpp src/comm/SerialTransport.cpp src/sim/simdebugsession.cpp src/comm/PlcProtocol.cpp src/comm/TcpTransport.cpp src/comm/IPlcTransport.h)
+    add_executable(TiZiProtocolTests tests/protocol_test.cpp src/sim/UcodeDebug.cpp src/comm/DeviceDebugSession.cpp src/comm/SerialTransport.cpp src/sim/simdebugsession.cpp src/comm/PlcProtocol.cpp src/comm/TcpTransport.cpp src/comm/IPlcTransport.h)
     target_compile_definitions(TiZiProtocolTests PRIVATE TIZI_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(TiZiProtocolTests PRIVATE tizi_resource Qt6::Core Qt6::Network Qt6::SerialPort Qt6::Test)
     add_test(NAME editor_protocol COMMAND TiZiProtocolTests)

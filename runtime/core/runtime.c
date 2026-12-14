@@ -172,6 +172,30 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         a->length = n;
         return TZ_OK;
     }
+    case TZ_UCODE_FAULT:
+        if (len || !r->fault) return TZ_INVALID;
+        if (mode(r) != TZ_MODE_UCODE || !debug(r, TZ_UCODE_FAULT, 0, b, &n)) return TZ_UNSUPPORTED;
+        if (n < 35 || (b[32] == TZ_VM_MUX_RANGE ? (n != 40 || !b[39]) : n != 35))
+            return TZ_INVALID;
+        a->length = n;
+        return TZ_OK;
+    case TZ_UCODE_SNAPSHOT: {
+        if (len) return TZ_INVALID;
+        if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
+        if (r->fault) return TZ_FAULT;
+        if (!debug(r, TZ_UCODE_SNAPSHOT, 0, b, &n)) return r->fault ? TZ_FAULT : TZ_UNSUPPORTED;
+        if (n < 35 + 4 || n > 35 + TZ_RESOURCE_MAX_STATE) return TZ_INVALID;
+        /* The worker holds the last completed scan. Pause can independently
+         * clear external Q without modifying the program's Q image. */
+        memmove(b + 17, b, n);
+        tz_p64(b, r->tick);
+        tz_p64(b + 8, r->logical_ms * 1000000);
+        uint8_t di;
+        r->platform.read_io(r->platform.context, &di, b + 16);
+        if (!r->tick) b[49] = di;
+        a->length = 17 + n;
+        return TZ_OK;
+    }
     case TZ_SNAPSHOT: {
         r->snapshot_length = 0;
         if (!mode(r)) return TZ_NO_PROGRAM;

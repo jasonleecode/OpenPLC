@@ -43,6 +43,8 @@
 #include <QSpinBox>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QMouseEvent>
+#include <QTextBlock>
 #include <QFont>
 #include <QFile>
 #include <QDir>
@@ -86,6 +88,9 @@
 
 // ============================================================
 namespace {
+struct UcodeLogLocation : QTextBlockUserData {
+    QByteArray sourceHash;
+};
 constexpr int kMaxRecentProjects = 10;
 constexpr const char* kRecentProjectsKey = "recentProjects";
 
@@ -226,7 +231,10 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_deviceDebug,&DeviceDebugSession::connectionChanged,this,[this](bool online){
         if(m_plcUri=="SIM://SmartSim")return;
         setPlcConnState(online?PlcConnState::Connected:PlcConnState::Disconnected);
-        if(online && m_project) {
+        if (online && m_deviceDebug->readOnly()) {
+            refreshDebugInstances(m_deviceDebug->ucodeManifest());
+            if (m_deviceDebug->programMismatch()) m_plcControls->setEnabled(false);
+        } else if(online && m_project) {
             QString safe;for(QChar c:m_project->projectName)safe+=c.isLetterOrNumber()?c:QChar('_');
             QFile metadata(QCoreApplication::applicationDirPath()+"/output/"+safe+"/plc_debug.c.json");
             QJsonObject manifest;if(metadata.open(QIODevice::ReadOnly))manifest=QJsonDocument::fromJson(metadata.readAll()).object();
@@ -1214,12 +1222,20 @@ void MainWindow::setupConsolePanel()
     m_consoleEdit = new QPlainTextEdit();
     m_consoleEdit->setObjectName("consoleEdit");
     m_consoleEdit->setReadOnly(true);
+    m_consoleEdit->viewport()->installEventFilter(this);
+    UiLanguage::bind(m_consoleEdit, [this] {
+        m_consoleEdit->setToolTip(tr("Double-click a UCODE diagnostic to locate its source."));
+    });
     m_consoleEdit->setFont(QFont("Courier New", 9));
     m_consoleTabs->addTab(m_consoleEdit, {});
 
     // PLC Log
     m_plcLogEdit = new QPlainTextEdit();
     m_plcLogEdit->setReadOnly(true);
+    m_plcLogEdit->viewport()->installEventFilter(this);
+    UiLanguage::bind(m_plcLogEdit, [this] {
+        m_plcLogEdit->setToolTip(tr("Double-click a UCODE diagnostic to locate its source."));
+    });
     m_plcLogEdit->setFont(QFont("Courier New", 9));
     m_plcLogEdit->setMaximumBlockCount(500);
     m_consoleTabs->addTab(m_plcLogEdit, {});
@@ -1467,6 +1483,8 @@ void MainWindow::closeAllPouTabs()
 {
     if(m_deviceDebug)m_deviceDebug->disconnectDevice();
     m_debugManifest={};m_deviceHistory={};m_lastBuildOutput.clear();m_lastBuildIdentity.clear();m_lastUcodeMap = {};
+    m_ucodeSourceHash.clear();
+    m_ucodeBuildLines.clear();
     // 先断开 destroyed 信号，避免在 closeAllSubWindows 过程中迭代器失效
     for (QMdiSubWindow* sw : m_mdiArea->subWindowList())
         sw->disconnect(this);
@@ -1642,6 +1660,11 @@ void MainWindow::appendPlcLog(const QString& message)
         return;
 
     m_plcLogEdit->appendPlainText(message);
+    if (message.contains("UCODE PC=")) {
+        auto* location = new UcodeLogLocation;
+        location->sourceHash = m_ucodeSourceHash;
+        m_plcLogEdit->document()->lastBlock().setUserData(location);
+    }
     m_plcLogEdit->ensureCursorVisible();
 }
 
@@ -2477,6 +2500,8 @@ void MainWindow::buildProject()
     }
 
     m_lastBuildOutput.clear();m_lastBuildIdentity.clear();m_lastUcodeMap = {};
+    m_ucodeSourceHash.clear();
+    m_ucodeBuildLines.clear();
     m_consoleEdit->clear();
     m_consoleTabs->setCurrentWidget(m_consoleEdit);
 
@@ -2523,6 +2548,10 @@ void MainWindow::buildProject()
         }
     }
     QString stCode = StGenerator::fromXml(xmlContent, !ucode, ucode);
+    if (ucode) {
+        m_ucodeSourceHash = QCryptographicHash::hash(xmlContent.toUtf8(), QCryptographicHash::Sha256);
+        m_ucodeBuildLines = stCode.split('\n');
+    }
     if (stCode.isEmpty()) {
         m_consoleEdit->appendPlainText(tr("       Error: ") + StGenerator::lastError());
         statusBar()->showMessage(tr("Build failed."), 4000);
@@ -3204,8 +3233,7 @@ void MainWindow::downloadProject()
         statusBar()->showMessage(tr("No matching build output. Build the current project or select a matching binary."), 5000);
     }
     dlg.exec(); }
-    m_deviceFingerprint=DebugSymbols::fingerprint(m_project);
-    if(m_deviceDebug)m_deviceDebug->connectTo(targetUri,DebugSymbols::fingerprint(m_project));
+    connectDevice(targetUri);
 }
 
 // ============================================================
@@ -3534,8 +3562,93 @@ void MainWindow::setPlcRunState(PlcRunState state)
 }
 
 // ── 过滤事件：点击连接区域 → 打开连接对话框 ──────────────────
+bool MainWindow::jumpToUcodeDiagnostic(const QString& message)
+{
+    if (!m_project || m_project->mode != "UCODE" || m_project->pous.size() != 1 ||
+        m_ucodeSourceHash.isEmpty()) return false;
+    const auto location = QRegularExpression(R"(project\.st:(\d+)(?::(\d+))?)").match(message);
+    const auto element = QRegularExpression(R"(\b(?:Element |localId |LD #)(\d+)\b)").match(message);
+    if (!location.hasMatch() && !element.hasMatch()) return false;
+
+    QFile original(m_project->filePath);
+    if (m_project->isDirty() || !original.open(QIODevice::ReadOnly | QIODevice::Text) ||
+        QCryptographicHash::hash(original.readAll(), QCryptographicHash::Sha256) != m_ucodeSourceHash) {
+        statusBar()->showMessage(tr("Source changed. Rebuild to refresh diagnostics."), 4000);
+        return true;
+    }
+    auto* pou = m_project->pous.first();
+    const int line = location.captured(1).toInt() - 1;
+    const bool inFile = line >= 0 && line < m_ucodeBuildLines.size();
+    if (pou->language == PouLanguage::LD) {
+        int id = element.hasMatch() ? element.captured(1).toInt() : -1;
+        // matiec reports a generated line, while the backend also gives the localId.
+        static const QRegularExpression marker(R"(^\s*\(\* TIZI_LD (\d+) \*\)$)");
+        for (int i = inFile ? line : -1; id < 0 && i >= 0; --i) {
+            if (m_ucodeBuildLines[i] == "END_PROGRAM") break;
+            const auto match = marker.match(m_ucodeBuildLines[i]);
+            if (match.hasMatch()) id = match.captured(1).toInt();
+        }
+        if (id >= 0) {
+            openPouTab(pou);
+            auto* scene = m_sceneMap.value(pou);
+            return scene && scene->selectElement(id);
+        }
+    }
+    if (!inFile) return false;
+    const int marker = m_ucodeBuildLines.indexOf("  (* TIZI_ST_BODY *)");
+    if (pou->language == PouLanguage::ST && marker >= 0 && line > marker) {
+        const int row = line - marker - 1;
+        if (row > pou->code.count('\n')) return false;
+        openPouTab(pou);
+        auto* window = m_subWinPouMap.key(pou);
+        if (!window) return false;
+        auto* editor = window->findChild<QPlainTextEdit*>("stEditor");
+        if (!editor) return false;
+        const auto block = editor->document()->findBlockByNumber(row);
+        if (!block.isValid()) return false;
+        QTextCursor cursor(block);
+        // StGenerator indents the source by two spaces. Columns are one-based.
+        const int column = qBound(0, location.captured(2).toInt() - 3, block.length() - 1);
+        cursor.setPosition(block.position() + column);
+        if (location.captured(2).isEmpty()) cursor.select(QTextCursor::LineUnderCursor);
+        else cursor.select(QTextCursor::WordUnderCursor);
+        editor->setTextCursor(cursor);
+        editor->centerCursor();
+        editor->setFocus();
+        return true;
+    }
+    const auto declaration = QRegularExpression(R"(^\s*(\w+)\s+(?:AT\s+\S+\s+)?:)").match(m_ucodeBuildLines[line]);
+    if (!declaration.hasMatch()) return false;
+    for (int i = 0; i < pou->variables.size(); ++i) {
+        if (pou->variables[i].name.compare(declaration.captured(1), Qt::CaseInsensitive)) continue;
+        openPouTab(pou);
+        auto* window = m_subWinPouMap.key(pou);
+        if (!window) return false;
+        auto* table = window->findChild<QTableWidget*>("varTable");
+        if (!table) return false;
+        table->setCurrentCell(i, m_ucodeBuildLines[line].contains(" AT ") ? 6 : 3);
+        table->scrollToItem(table->currentItem());
+        table->setFocus();
+        return true;
+    }
+    return false;
+}
+
 bool MainWindow::eventFilter(QObject* obj, QEvent* ev)
 {
+    if (ev->type() == QEvent::MouseButtonDblClick) {
+        auto* event = static_cast<QMouseEvent*>(ev);
+        if (event->button() == Qt::LeftButton) {
+            if (m_consoleEdit && obj == m_consoleEdit->viewport() &&
+                jumpToUcodeDiagnostic(m_consoleEdit->cursorForPosition(event->pos()).block().text())) return true;
+            if (m_plcLogEdit && obj == m_plcLogEdit->viewport()) {
+                const auto block = m_plcLogEdit->cursorForPosition(event->pos()).block();
+                const auto* location = dynamic_cast<UcodeLogLocation*>(block.userData());
+                if (location && location->sourceHash == m_ucodeSourceHash &&
+                    jumpToUcodeDiagnostic(block.text())) return true;
+            }
+        }
+    }
     if (obj->property("plcConnFrame").toBool() &&
         ev->type() == QEvent::MouseButtonRelease)
     {
@@ -3626,8 +3739,16 @@ void MainWindow::connectToPlc()
 
     if(m_smartSimWindow)m_smartSimWindow->close();
     setPlcConnState(PlcConnState::Connecting);
-    m_deviceFingerprint=DebugSymbols::fingerprint(m_project);
-    setPlcConnState(m_deviceDebug->connectTo(uri,m_deviceFingerprint)?PlcConnState::Connecting:PlcConnState::Disconnected);
+    if (!connectDevice(uri)) setPlcConnState(PlcConnState::Disconnected);
+}
+
+bool MainWindow::connectDevice(const QString& uri)
+{
+    m_deviceFingerprint = DebugSymbols::fingerprint(m_project);
+    UcodeDebug debug;
+    if (m_project && m_project->mode == "UCODE")
+        debug.load(currentUcodeImage(), m_lastUcodeMap);
+    return m_deviceDebug->connectTo(uri, m_deviceFingerprint, debug);
 }
 
 // ============================================================

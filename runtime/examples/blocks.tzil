@@ -1,0 +1,14 @@
+# Start and Stop also count up and down. Turn Q0 on at 2 and Q1 at zero.
+LD I0
+CTUD C0 E0 I1 I2 I3 2
+ST Q0
+LD CV0
+EQ INT:0
+ST Q1
+LD I0
+TON_ET T0 10 MS0
+ST Q2
+LD MS0
+GE TIME:10
+ST Q3
+END

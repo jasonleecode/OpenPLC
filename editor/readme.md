@@ -6,7 +6,7 @@
 
 ## UCODE 模式
 
-在 Project Settings 选择 Linux 和 UCODE，即可将单个 ST 或 LD 程序编译为 `.tzr`。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
+在 Project Settings 选择 Linux 和 UCODE，即可将单个 ST 或 LD 程序编译为 `.tzr`。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime，并通过扫描快照监视变量和画布。支持[定时器、计数器及算术故障定位](../docs/ucode-blocks.md)、[REAL 运算与数值转换](../docs/ucode-real.md)和[浮点数学函数](../docs/ucode-math.md)。双击带位置的诊断可跳到 ST、LD 图元或变量表。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
 
 ## 功能特性
 

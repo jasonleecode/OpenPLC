@@ -19,28 +19,44 @@ Linux 驱动支持把单个 ST 或 LD 程序编译为 Resource v1 镜像。Smart
 
 从连续运行切到暂停或停止时，外部输出清零，内部状态保留。单扫描会更新输出。输入灯可在暂停时切换，画布保留上一次扫描的结果。自保持触点读的是本次线圈赋值前的 Hold，线圈显示本次写入的值。TON 从第 1 次扫描开始计时，经过 20 ms 后在第 3 次扫描接通。连续运行使用 Qt 定时器，每次触发推进一个逻辑周期，不能据此评估硬件最坏执行时间。
 
-本轮两个样例的 ST 镜像为 56 B，LD 镜像为 64 B，状态区均为 8 B。LD 中的中间变量用于保存梯级信号，图形监视数据保存在 PC。
+本轮两个样例的 ST 镜像为 57 B，LD 镜像为 65 B，状态区均为 14 B。LD 中的中间变量用于保存梯级信号，图形监视数据保存在 PC。
+
+也可以试用[双稳态与边沿触发样例](ucode-blocks.md#双稳态与边沿触发)。同时置位 I0 和 I1 时，SR 保持接通，RS 断开。两种触发器检测 I0 的边沿。
+
+[选择与数学函数样例](ucode-functions.md)演示了相同计算在 ST 嵌套表达式和 LD 连线中的写法。切换 I0，变量 Result 在 10 和 7 之间变化。
 
 ## 将同一份镜像交给 Linux Runtime
 
-在仓库根目录构建并启动支持 UCODE 的运行时。以下命令只为本次演示关闭 XCODE。
+在仓库根目录构建并启动支持 UCODE 的运行时。Linux 端需要 OpenSSL 的 libcrypto 开发包（Debian/Ubuntu 使用 `libssl-dev`）计算镜像摘要。以下命令只为本次演示关闭 XCODE。
 
 ```sh
 cmake -S runtime -B /tmp/tizi-ucode -DTIZI_ENABLE_UCODE=ON -DTIZI_ENABLE_XCODE=OFF
 cmake --build /tmp/tizi-ucode -j4
-/tmp/tizi-ucode/tizi-runtime --port 6699 --store /tmp/tizi-ucode/store --inputs 1
+/tmp/tizi-ucode/tizi-runtime --port 6699 --store /tmp/tizi-ucode/store --inputs 1,0,0,3,0
 ```
 
-在编辑器中断开 SmartSim，连接 `127.0.0.1:6699`，使用 Runtime v2 下载构建出的 `plc_program.tzr`。无需重新构建。示例运行时固定 I0 为 1，连续单步三次，输出掩码依次为 1、1、3。未启用模式位 `0x08`、使用旧协议或 I/O 数量不足时，编辑器在开始传输前拒绝该文件。Linux Runtime 目前不提供 UCODE 符号监视。
+在编辑器中断开 SmartSim，连接 `tcp://127.0.0.1:6699`，使用 Runtime v2 下载构建出的 `plc_program.tzr`。无需重新构建。示例运行时按上表重放输入。连续单步五次，输出掩码依次为 1、1、3、0、0，复位后从头重放。未启用模式位 `0x08`、使用旧协议或 I/O 数量不足时，编辑器在开始传输前拒绝该文件。
+
+### 在线监视和诊断定位
+
+连接后，编辑器核对 Linux Runtime 正在执行的镜像与本地构建的 SHA-256。匹配时，Debugger 显示只读变量以及功能块的 Q、Q1、QU、QD、ET、CV、PT 和 PV，Monitor / Edit 可打开 LD 画布监视。每次轮询使用一份[完整扫描快照](runtime-v2.md#ucode-只读监视)，连续运行时可能跳过中间周期，逐次对照请使用 Step。镜像不匹配时仍可下载，旧值不会显示。不同源码有可能生成完全相同的字节码，变量名以当前 PC 工程为准。
+
+运行中发生除零或溢出时，双击 PLC 日志中的 `UCODE PC=` 行定位出错的语句。可复位后重试。参见[功能块和故障定位](ucode-blocks.md)。
+
+构建失败时双击控制台中带 `project.st:行号` 或 `LD #编号` 的错误。编辑器可选中原始 ST 行或单词、选中并滚动到 LD 元件，或跳转到变量声明的类型和地址列。缺失位置信息的全局错误只显示文字。修改工程后需重新构建以更新定位。
 
 ## 构建过程与边界
 
 - [StGenerator](../editor/src/core/compiler/StGenerator.cpp) 从已保存工程生成 `project.st`，保留 LD 节点标记。matiec 的 `iec2iec` 执行检查。[Python 3 编译器](../tools/tizi_ucode.py) 解析限定语法、分配槽位并生成带类型的表达式和语句，再由[汇编器](../tools/tizi_resource.py)编码。需要 PATH 中的 Python 3.8 或更新版本，无第三方 Python 依赖。
 - `plc_program.tzr` 是唯一需要下载的文件。`plc_program.map.json` 留在 PC，记录镜像 SHA-256、变量、周期、状态区、语句的指令字节范围和 LD 布尔监视点。指令范围相对代码起点，包含起点、不含终点。行列号指向生成的 `project.st`，部分错误还会给出 LD 的 localId。
 - 编辑器比较当前工程指纹及镜像哈希。构建失败、工程改变或镜像被覆盖后，不再自动使用旧构建。重新打开工程后请重新 Build。修改已下载的工程会停止 SmartSim 的旧程序监视。
-- 单个 PROGRAM、单个周期任务，周期 1～65535 ms。TiZi 原生工程使用默认 10 ms。支持局部 BOOL、INT、DINT、TIME，BOOL 的 `%IX0.n`、`%QX0.n`、`%MX0.n` 映射，布尔运算、整数四则运算、比较、IF/ELSE、TON/TOF/TP 和 R_TRIG/F_TRIG。定时器的 PT 需为单一单位的整数字面量，例如 `T#20ms`。功能块只开放 Q，每个实例仅允许一个调用点。
-- [Linux 驱动](../editor/tests/drivers/linux/driver.json)配置 4 路输入和 4 路输出，镜像最多 4096 B，状态区最多 134 B。M 位仅 8 个，局部 BOOL、图形临时变量、功能块 Q 和表达式中间结果共用该空间。容量不足会拒绝构建。
-- SmartSim 支持变量只读监视及简单的 LD 布尔通断。无法从扫描前后状态还原的中间信号不显示。写值、强制、趋势、条件暂停、跨设备符号比对仍待实现。多 POU、FBD、IL、SFC、循环、用户函数、计数器调用和复杂类型仍需使用其他模式。
+- 单个 PROGRAM、单个周期任务，周期 1～65535 ms。TiZi 原生工程使用默认 10 ms。支持局部 BOOL、INT、DINT、REAL、TIME，BOOL 的 `%IX0.n`、`%QX0.n`、`%MX0.n` 映射，布尔运算、整数和浮点四则运算、比较、IF/ELSE、TON/TOF/TP、CTU/CTD/CTUD、SR/RS 和 R_TRIG/F_TRIG。定时器的 PT 需为单一单位的整数字面量，例如 `T#20ms`。计数器的 PV 必须是 0～32767 的整数常量。SR、RS 和触发器允许在同一扫描内多次调用。含 ET、CV、CTUD 或重复调用同一触发器的镜像要求运行时支持指令版本 3，请同步更新 Linux Runtime。
+- 支持 SEL、MIN、MAX、LIMIT 和整数 ABS。使用新增操作码的程序要求运行时支持指令版本 4，具体类型、参数和故障行为见[函数说明](ucode-functions.md#参数和边界)。
+- [MUX 与定时器、计数器重复调用](ucode-mux.md)要求指令版本 5。动态索引越界时可以从 PLC 日志查看实际 K、有效范围和对应语句。
+- [REAL、整数转换与 TRUNC](ucode-real.md)要求指令版本 6。打开 [ST](../editor/tests/fixtures/ucode_real_st.tizi) 或 [LD](../editor/tests/fixtures/ucode_real_ld.tizi) 样例后切换 I0 并单步，观察 Scaled 和 Result。REAL 初值和临时槽计入镜像与状态区预算。
+- [SQRT、SIN、COS 和 EXP](ucode-math.md)要求指令版本 7。样例中的 I0 为 1 时触发负数开方故障，双击 PLC 日志中的 UCODE PC 行可定位到语句或图元。
+- [Linux 驱动](../editor/tests/drivers/linux/driver.json)配置 4 路输入和 4 路输出，镜像最多 4096 B，状态区最多 134 B。M 位仅 8 个，局部 BOOL、图形临时变量、功能块布尔输出和表达式中间结果共用该空间。容量不足会拒绝构建。
+- SmartSim 和 Linux Runtime 均支持变量只读监视及简单的 LD 布尔通断。无法从扫描前后状态还原的中间信号不显示。写值、强制、条件暂停、设备端符号存储仍待实现。多 POU、FBD、IL、SFC、循环、用户函数和复杂类型仍需使用其他模式。
 
 ## 回归
 
@@ -48,10 +64,10 @@ cmake --build /tmp/tizi-ucode -j4
 cmake -S editor -B editor/build -DTIZI_BUILD_TESTS=ON
 cmake --build editor/build -j4
 python3 -B editor/tests/ucode_compiler.py
-QT_QPA_PLATFORM=offscreen editor/build/TiZiPersistenceTests ucodeBuild
+QT_QPA_PLATFORM=offscreen editor/build/TiZiPersistenceTests ucodeBuild ucodeDiagnostics ucodeBlocks ucodeBistable ucodeFunctions ucodeMux
 ```
 
-完整集成测试还需要 Linux 的 WASI SDK、WAMR、本机 TCP 和伪串口。测试会构建 NCC、XCODE 和两份 UCODE 工程，分别将 ST 和 LD 的原始构建产物交给真实 Runtime。
+完整集成测试还需要 Linux 的 WASI SDK、WAMR、本机 TCP 和伪串口。测试会构建 NCC、XCODE 和多份 UCODE 工程，分别将 ST 和 LD 的原始构建产物交给真实 Runtime。
 
 ```sh
 cmake -S runtime -B /tmp/tizi-all -DTIZI_ENABLE_UCODE=ON -DTIZI_ENABLE_XCODE=ON

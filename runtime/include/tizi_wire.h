@@ -11,6 +11,9 @@
 #define TZ_REPLY 1u
 /* Bit 2 is reserved for the wide verify flag in CAPABILITIES. */
 #define TZ_MODE_UCODE 0x08u
+#define TZ_DEBUG_UCODE 0x10u /* DEBUG_INFO: read-only Resource v1 snapshot */
+#define TZ_DEBUG_UCODE_FAULT 0x20u
+#define TZ_UCODE_HEADER 52u /* tick, ns, external Q, SHA-256, sampled I, prior Q/M */
 #define TZ_MODE_RESOURCE TZ_MODE_UCODE /* Compatibility with older clients. */
 enum {
     TZ_STOPPED, TZ_RUNNING, TZ_PAUSED, TZ_ERROR, TZ_EMPTY, TZ_DOWNLOADING
@@ -21,6 +24,7 @@ enum {
 };
 enum {
     TZ_HELLO=0x30, TZ_CLOSE=0x31, TZ_SNAPSHOT=0x32, TZ_SNAPSHOT_READ=0x33,
+    TZ_UCODE_SNAPSHOT=0x34, TZ_UCODE_FAULT=0x35,
     TZ_DOWNLOAD_BEGIN=0x40, TZ_DOWNLOAD_WRITE=0x41, TZ_DOWNLOAD_COMMIT=0x42, TZ_DOWNLOAD_ABORT=0x43
 };
 typedef struct {

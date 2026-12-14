@@ -1,42 +1,76 @@
 #!/usr/bin/env python3
 """Assemble TiZi UCODE instructions (.tzil) into a Resource file (.tzr)."""
 import argparse
+import math
 from pathlib import Path
 import re
 import struct
 import zlib
 
 OPS = {name: i for i, name in enumerate(
-    "LD LDN AND ANDN OR ORN XOR ST NOT TON TOF TP R_TRIG F_TRIG CTU CTD IF ELSE END_IF".split(), 1)}
+    "LD LDN AND ANDN OR ORN XOR ST NOT TON TOF TP R_TRIG F_TRIG CTU CTD IF ELSE END_IF TON_ET TOF_ET TP_ET CTUD".split(), 1)}
 OPS["END"] = 255
+FUNCTIONS = {"MIN": 44, "MAX": 45, "ABS": 46, "SEL": 48, "LIMIT": 49, "MUX": 50}
+SEL_BIT, MUX_BIT = 24, 25
 NUMERIC = {name: i for i, name in enumerate(
     "LD ST ADD SUB MUL DIV EQ NE LT LE GT GE".split(), 32)}
-BANKS = ("W", "D", "MS")
-TYPES = ("INT", "DINT", "TIME")
+BANKS = ("W", "D", "MS", "F")
+TYPES = ("INT", "DINT", "TIME", "REAL")
+CONVERSIONS = {
+    "INT_TO_REAL": (52, "INT", "REAL"), "DINT_TO_REAL": (53, "DINT", "REAL"),
+    "REAL_TO_INT": (54, "REAL", "INT"), "REAL_TO_DINT": (55, "REAL", "DINT"),
+    "INT_TO_DINT": (56, "INT", "DINT"), "DINT_TO_INT": (57, "DINT", "INT"),
+    "TRUNC_INT": (58, "REAL", "INT"), "TRUNC_DINT": (59, "REAL", "DINT"),
+}
+ABS_REAL, NEG_REAL = 51, 60
+REAL_MATH = {"SQRT": 61, "SIN": 62, "COS": 63, "EXP": 64}
+
+
+def real_bytes(text):
+    if not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?", text):
+        raise ValueError(f"invalid REAL literal: {text}")
+    value = float(text)
+    if math.isfinite(value):
+        try:
+            data = struct.pack("<f", value)
+            if struct.unpack("<f", data)[0] or not re.search("[1-9]", text.split("E")[0]):
+                return data
+        except OverflowError:
+            pass
+    raise ValueError(f"REAL literal out of range: {text}")
 
 
 class Assembler:
     def __init__(self):
         self.code = bytearray()
+        self.real_initial = {}
         self.count = dict.fromkeys(("I", "Q", "M", "T", "E", "C", *BANKS), 0)
-        self.instances = set()
+        self.instances = {}
+        self.time_writes = set()
         self.branches = []
         self.acc = None
-        self.extended = False
+        self.version = 1
         self.ended = False
 
     def slot(self, name, area):
         if not re.fullmatch(area + "[0-7]", name):
             raise ValueError(f"expected {area}0..{area}7, got {name}")
+        if area == "F":
+            self.require_version(6)
         index = int(name[-1])
         self.count[area] = max(self.count[area], index + 1)
         return index
 
-    def instance(self, name, area):
+    def require_version(self, minimum):
+        self.version = max(self.version, minimum)
+
+    def instance(self, name, area, binding=None, repeat_version=5):
         index = self.slot(name, area)
         if name in self.instances:
-            raise ValueError(f"duplicate instance {name}")
-        self.instances.add(name)
+            if binding is None or self.instances[name] != binding:
+                raise ValueError(f"conflicting instance {name}")
+            self.require_version(repeat_version)
+        self.instances[name] = binding
         return index
 
     def bit(self, name, write=False):
@@ -50,10 +84,22 @@ class Assembler:
         if self.acc != kind:
             raise ValueError(f"expected {kind} accumulator, got {self.acc or 'empty'}")
 
-    def numeric(self, op, value):
-        self.extended = True
+    def numeric_operand(self, op, value):
+        self.require_version(2)
         literal = re.fullmatch(r"(INT|DINT|TIME):(-?[0-9]{1,10})", value)
-        if literal:
+        if value.startswith("CV"):
+            if op == "ST":
+                raise ValueError("counter CV is read-only")
+            self.require_version(3)
+            bank = 0
+            address = 24 + self.slot("C" + value[2:], "C")
+            data = b""
+        elif value.startswith("REAL:"):
+            if op == "ST":
+                raise ValueError("cannot write a literal")
+            self.require_version(6)
+            bank, address, data = 3, 160, real_bytes(value[5:])
+        elif literal:
             if op == "ST":
                 raise ValueError("cannot write a literal")
             bank = TYPES.index(literal[1])
@@ -67,15 +113,56 @@ class Assembler:
             if value[:-1] not in BANKS:
                 raise ValueError(f"unknown numeric operand {value}")
             bank = BANKS.index(value[:-1])
-            address = bank * 8 + self.slot(value, BANKS[bank])
+            address = (32 if bank == 3 else bank * 8) + self.slot(value, BANKS[bank])
             data = b""
-        if op != "LD":
+        if op not in ("LD", "MUX"):
             self.require(TYPES[bank])
+        if bank == 2 and op == "ST":
+            if value in self.instances:
+                raise ValueError(f"timer ET slot {value} is read-only")
+            self.time_writes.add(value)
         if bank == 2 and op in ("MUL", "DIV"):
             raise ValueError("TIME supports addition, subtraction and comparisons")
-        self.code.extend((NUMERIC[op], address))
+        self.code.append(address)
         self.code.extend(data)
-        self.acc = "BOOL" if NUMERIC[op] >= NUMERIC["EQ"] else TYPES[bank]
+        return TYPES[bank]
+
+    def mux(self, args):
+        if self.acc not in ("INT", "DINT"):
+            raise ValueError("MUX requires INT or DINT index")
+        if not 1 <= len(args) <= 255:
+            raise ValueError("MUX requires 1..255 inputs")
+        self.require_version(5)
+        bits = args[0] in ("TRUE", "FALSE") or re.fullmatch("[IQM][0-7]", args[0])
+        self.code.extend((MUX_BIT if bits else FUNCTIONS["MUX"], len(args)))
+        if bits:
+            for value in args:
+                self.code.append(24 + (value == "TRUE") if value in ("TRUE", "FALSE") else self.bit(value))
+            self.acc = "BOOL"
+        else:
+            self.acc = self.numeric_operand("MUX", args[0])
+            for value in args[1:]:
+                if self.numeric_operand("MUX", value) != self.acc:
+                    raise ValueError("MUX inputs must have the same type")
+
+    def function(self, op, args):
+        self.require_version(4)
+        if op == "ABS":
+            if self.acc == "REAL":
+                self.code.append(ABS_REAL)
+                return
+            if self.acc not in ("INT", "DINT"):
+                raise ValueError("ABS requires INT, DINT or REAL")
+            self.code.append(FUNCTIONS[op] + (self.acc == "DINT"))
+        elif op == "SEL" and self.acc == "BOOL":
+            self.code.extend((SEL_BIT, self.bit(args[0]), self.bit(args[1])))
+        else:
+            self.code.append(FUNCTIONS[op])
+            if op == "SEL":
+                self.code.append(self.bit(args[0]))
+                args = args[1:]
+            for value in args:
+                self.numeric_operand(op, value)
 
     def branch(self, op):
         if op == "IF":
@@ -97,16 +184,38 @@ class Assembler:
         self.acc = None
 
     def instruction(self, op, *args):
-        if self.ended or (op not in OPS and op not in NUMERIC):
+        if not self.ended and (op in CONVERSIONS or op == "NEG_REAL" or op in REAL_MATH):
+            if args:
+                raise ValueError(f"{op} expects 0 operands")
+            if op in REAL_MATH:
+                opcode, source, target = REAL_MATH[op], "REAL", "REAL"
+                self.require_version(7)
+            else:
+                opcode, source, target = CONVERSIONS.get(op, (NEG_REAL, "REAL", "REAL"))
+                self.require_version(6)
+            self.require(source)
+            self.code.append(opcode)
+            self.acc = target
+            return
+        if self.ended or (op not in OPS and op not in NUMERIC and op not in FUNCTIONS):
             raise ValueError(f"unexpected {op}")
         if not self.code and op not in ("LD", "LDN"):
             raise ValueError("first instruction must be LD or LDN")
-        arity = {"NOT": 0, "END": 0, "IF": 0, "ELSE": 0, "END_IF": 0,
+        if op == "MUX":
+            self.mux(args)
+            return
+        arity = {"ABS": 0, "SEL": 2, "LIMIT": 2, "NOT": 0, "END": 0, "IF": 0, "ELSE": 0, "END_IF": 0,
+                 "CTUD": 6, "TON_ET": 3, "TOF_ET": 3, "TP_ET": 3,
                  "CTU": 3, "CTD": 3, "TON": 2, "TOF": 2, "TP": 2}.get(op, 1)
         if len(args) != arity:
             raise ValueError(f"{op} expects {arity} operands")
+        if op in FUNCTIONS:
+            self.function(op, args)
+            return
         if op in NUMERIC and (op not in OPS or not re.fullmatch("[IQM][0-7]", args[0])):
-            self.numeric(op, args[0])
+            self.code.append(NUMERIC[op])
+            kind = self.numeric_operand(op, args[0])
+            self.acc = "BOOL" if NUMERIC[op] >= NUMERIC["EQ"] else kind
             return
 
         self.code.append(OPS[op])
@@ -116,24 +225,35 @@ class Assembler:
             self.ended = True
             return
         if OPS[op] > OPS["TON"]:
-            self.extended = True
+            self.require_version(2)
         if op in ("IF", "ELSE", "END_IF"):
             self.branch(op)
             return
         if op in ("LD", "LDN"):
             self.acc = "BOOL"
         self.require("BOOL")
-        if op in ("TON", "TOF", "TP"):
+        if op in ("TON", "TOF", "TP", "TON_ET", "TOF_ET", "TP_ET"):
             if not re.fullmatch("[0-9]{1,10}", args[1]) or int(args[1]) > 0x7fffffff:
                 raise ValueError("expected 0..2147483647 milliseconds")
-            self.code.extend(struct.pack("<BI", self.instance(args[0], "T"), int(args[1])))
+            binding = (op, args[2]) if op.endswith("_ET") else None
+            self.code.extend(struct.pack("<BI", self.instance(args[0], "T", binding), int(args[1])))
+            if op.endswith("_ET"):
+                self.require_version(3)
+                if args[2] in self.time_writes:
+                    raise ValueError(f"timer ET slot {args[2]} is already written")
+                self.code.append(self.instance(args[2], "MS", args[0]))
         elif op in ("R_TRIG", "F_TRIG"):
-            self.code.append(self.instance(args[0], "E"))
-        elif op in ("CTU", "CTD"):
-            if not re.fullmatch("[0-9]{1,5}", args[2]) or int(args[2]) > 32767:
+            self.code.append(self.instance(args[0], "E", op, repeat_version=3))
+        elif op in ("CTU", "CTD", "CTUD"):
+            if not re.fullmatch("[0-9]{1,5}", args[-1]) or int(args[-1]) > 32767:
                 raise ValueError("counter preset must be 0..32767")
-            self.code.extend(struct.pack("<BBH", self.instance(args[0], "C"),
-                                         self.bit(args[1]), int(args[2])))
+            binding = (op, args[1] if op == "CTUD" else None)
+            self.code.append(self.instance(args[0], "C", binding))
+            if op == "CTUD":
+                self.require_version(3)
+                self.code.append(self.instance(args[1], "E", args[0]))
+                self.code.extend(self.bit(bit) for bit in args[2:4])
+            self.code.extend(struct.pack("<BH", self.bit(args[-2]), int(args[-1])))
         elif op != "NOT":
             self.code.append(self.bit(args[0], op == "ST"))
 
@@ -142,12 +262,18 @@ class Assembler:
             raise ValueError("missing END")
         n = self.count
         state = 4 + 4 * n["T"]
-        if self.extended:
-            state += 2 + 2 * (n["C"] + n["W"]) + 4 * (n["D"] + n["MS"])
-        header = struct.pack("<4sBBHIBBBBHBB", b"TZRS", 1, 2 if self.extended else 1,
-                             period_ms, 24 + len(self.code), n["I"], n["Q"], n["T"],
+        if self.version >= 2:
+            state += 2 + 2 * (n["C"] + n["W"]) + 4 * (n["D"] + n["MS"] + n["F"])
+        initial = b"".join(self.real_initial.get(f"F{i}", bytes(4)) for i in range(n["F"]))
+        size = 24 + len(initial) + len(self.code)
+        if size > 4096:
+            raise ValueError("resource exceeds 4096 bytes")
+        if state > 134:
+            raise ValueError(f"state bytes: {state} required, target limit 134")
+        header = struct.pack("<4sBBHIBBBBHBB", b"TZRS", 1, self.version,
+                             period_ms, size, n["I"], n["Q"], n["T"] | n["F"] << 4,
                              initial_memory, state, n["W"] | n["D"] << 4, n["MS"] | n["C"] << 4)
-        body = header + self.code
+        body = header + initial + self.code
         return body + struct.pack("<I", zlib.crc32(body))
 
 

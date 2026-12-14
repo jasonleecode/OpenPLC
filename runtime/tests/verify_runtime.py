@@ -14,9 +14,9 @@ def main():
     run(['python3',ROOT/'runtime/tests/integration.py','--runtime',a.runtime_build/'tizi-runtime','--artifacts',output/'artifacts.json'])
     images=json.loads((output/'artifacts.json').read_text());env.update(TIZI_RUNTIME_BIN=str(a.runtime_build/'tizi-runtime'),TIZI_RUNTIME_NCC=images['NCC'],TIZI_RUNTIME_XCODE=images['XCODE'])
     if 'TIZI_ENABLE_UCODE:BOOL=ON' in (a.runtime_build/'CMakeCache.txt').read_text().splitlines():
-        run([a.editor_build/'TiZiPersistenceTests','ucodeBuild'],env)
+        run([a.editor_build/'TiZiPersistenceTests','ucodeBuild','ucodeBlocks','ucodeBistable','ucodeFunctions','ucodeReal','ucodeMath','ucodeMux'],env)
         env['TIZI_RUNTIME_UCODE']=str(output/'st.tzr')
-        run([a.editor_build/'TiZiProtocolTests','productionRuntime:UCODE'],env)
+        run([a.editor_build/'TiZiProtocolTests','productionRuntime:UCODE','ucodeSession'],env)
         env['TIZI_RUNTIME_UCODE']=str(output/'ld.tzr')
     run([a.editor_build/'TiZiProtocolTests','productionRuntime'],env)
     print('PASS: production runtime and editor integration; physical boards remain pending',flush=True)

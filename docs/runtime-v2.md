@@ -45,16 +45,27 @@ HELLO 通过后，事务序号严格递增。最后一条请求原样重发，�
 | 27 CONDITION | index:u16、op:u8、类型值；index=65535 时仅两字节，清除条件 | 空 |
 | 32 SNAPSHOT | 所选 index:u16 数组 | bytes:u32、scanCounter:u64、logicNs:u64 |
 | 33 SNAPSHOT_READ | offset:u32 | 不超过 272 字节的快照片段 |
+| 34 UCODE_SNAPSHOT | 空 | tick:u64、logicNs:u64、实际输出:u8、镜像 SHA-256:32 字节、采样输入:u8、扫描前 Q:u8、扫描前 M:u8、扫描后状态区 |
 | 40 DOWNLOAD_BEGIN | mode:u8、size:u32、crc32:u32 | 空 |
 | 41 DOWNLOAD_WRITE | offset:u32 + 1–256 字节，严格顺序 | 空 |
 | 42 DOWNLOAD_COMMIT | 空 | 校验、加载、提交成功；保持停止 |
 | 43 DOWNLOAD_ABORT | 空 | 空 |
 
-模式位包括 bit0（NCC）、bit1（XCODE）和 bit3（可选的 [UCODE](runtime-resource-v1.md)）。bit2 保留给 CAPABILITIES 的宽校验标志。DOWNLOAD_BEGIN 只接受单个已启用的模式值。UCODE 模式值为 `0x08`，镜像上限为设备上报值和 4096 B 中的较小者，暂不提供符号调试。Native format：1=宿主 ELF 模块，2=ARM UserLogic ABI v2。编辑器在开始下载前检查类型，避免将 Linux 模块当成 ARM 镜像擦写。NCC 不保证跨架构；目标执行后端进一步验证可加载性。
+模式位包括 bit0（NCC）、bit1（XCODE）和 bit3（可选的 [UCODE](runtime-resource-v1.md)）。bit2 保留给 CAPABILITIES 的宽校验标志。DOWNLOAD_BEGIN 只接受单个已启用的模式值。UCODE 模式值为 `0x08`，镜像上限为设备上报值和 4096 B 中的较小者。设备提供只读状态，变量名和 LD 监视点由 PC 解析。Native format：1=宿主 ELF 模块，2=ARM UserLogic ABI v2。编辑器在开始下载前检查类型，避免将 Linux 模块当成 ARM 镜像擦写。NCC 不保证跨架构；目标执行后端进一步验证可加载性。
 
 状态：0 Stopped、1 Running、2 Paused、3 Fault、4 Empty、5 Downloading。符号能力：bit0 单步、bit1 复位、bit3 条件暂停。条件运算依次为 `== != > >= < <=`，在扫描结束后评估；不是源代码语句断点。
 
 错误码：0 成功、1 参数/值无效、2 不支持、3 无程序、4 忙、5 会话无效、6 拒绝访问、7 存储/I/O 失败、8 镜像/CRC 错误、9 执行故障、10 容量不足、11 事务顺序错误、12 超时保留码。拒绝请求有带命令/序号的响应，不再使用裸 ACK/NAK。
+
+## UCODE 只读监视
+
+UCODE 的 DEBUG_INFO 返回版本 1、能力 `0x33`（单扫描、复位、只读 UCODE 快照和故障指令查询）和 0 个设备符号。buildId 为运行时实际加载的完整 `.tzr` 的 SHA-256 原始字节，包含文件尾的 CRC。它标识镜像内容，不保证工程源码唯一。设备不接收 PC 侧变量名或地址表。
+
+命令 `0x34` 在扫描边界返回一个完整帧。偏移 0、8 是扫描计数和逻辑纳秒数，16 是外部输出，17～48 是镜像摘要，49～51 是采样输入及执行前的 Q、M，52 起为 Resource v1 状态区。总长度等于 52 加镜像头中的状态区字节数，最多 186 字节。首次扫描前返回当前虚拟输入，不显示梯形图探针。暂停或停止后外部输出清零，状态区的 Q 保留上一次逻辑结果。运行故障返回错误码 9，禁止读取失败扫描的部分状态。
+
+能力位 `0x20` 表示支持命令 `0x35`。在 Fault 状态下发送空请求，成功时前 35 B 依次为 32 B 镜像 SHA-256、1 B 原因（1 为除零、2 为溢出、3 为 MUX 索引越界、4 为 SQRT 输入负数）和 2 B 小端指令偏移。原因 1、2、4 的总长度为 35 B。原因 3 的总长度为 40 B，偏移 35 为实际索引 K（小端 i32），偏移 39 为通道数（u8），有效索引从 0 到通道数减 1。偏移从代码区起点计数。复位后记录清除。旧设备能力为 `0x13` 时编辑器只查询快照。
+
+编辑器在握手及每次快照时核对摘要，按本地已校验镜像的布局解码。无匹配构建时不显示变量，允许重新下载。该模式不支持写入、强制和条件暂停。下文的索引式快照适用于 NCC 和 XCODE。
 
 ## 快照与类型
 
@@ -68,6 +79,7 @@ Linux 缓冲 64 KiB，LPC824 为 256 字节。一次最多请求 136 个索引�
 
 `runtime/tests/verify_runtime.py` 执行真实编辑器 Build、核心测试、真实 Runtime TCP/PTY 测试及 Qt 客户端直连回归。覆盖：
 
+- UCODE 从 ST 和 LD 编译，按五次输入重放并核对镜像身份、变量、定时器 Q、画布探针和逻辑时间。
 - NCC/XCODE 同一 ST 程序的编译、下载、重启加载、扫描和 BOOL AT 输入/输出。
 - 碎片、转义、头部损坏、半帧超时、重同步、事务重试不重复单步/写入。
 - 双客户端独占、租约超时释放强制值、断线清除调试状态。

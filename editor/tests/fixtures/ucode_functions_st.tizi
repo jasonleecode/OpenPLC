@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Functions_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="ChooseLow" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Result" class="Local" type="DINT"/>
+    </variables>
+    <code><![CDATA[Result := LIMIT(7, MIN(MAX(ABS(SEL(ChooseLow, -13, 5)), 6), 11), 10);]]></code>
+  </pou>
+</TiZiProject>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Blocks_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="PulseUp" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="PulseDown" class="Local" type="BOOL" address="%IX0.1"/>
+      <var name="ClearCount" class="Local" type="BOOL" address="%IX0.2"/>
+      <var name="LoadCount" class="Local" type="BOOL" address="%IX0.3"/>
+      <var name="Full" class="Local" type="BOOL" address="%QX0.0"/>
+      <var name="EmptyOut" class="Local" type="BOOL" address="%QX0.1"/>
+      <var name="BothCounter" class="Local" type="CTUD"/>
+      <var name="UpCounter" class="Local" type="CTU"/>
+      <var name="DownCounter" class="Local" type="CTD"/>
+      <var name="Delay" class="Local" type="TON"/>
+      <var name="Present" class="Local" type="INT"/>
+      <var name="Elapsed" class="Local" type="TIME"/>
+    </variables>
+    <code><![CDATA[BothCounter(CU := PulseUp, CD := PulseDown, R := ClearCount, LD := LoadCount, PV := 2);
+UpCounter(CU := PulseUp, R := ClearCount, PV := 2);
+DownCounter(CD := PulseDown, LD := LoadCount, PV := 2);
+Delay(IN := PulseUp, PT := T#20ms);
+Present := BothCounter.CV;
+Elapsed := Delay.ET;
+Full := BothCounter.QU;
+EmptyOut := BothCounter.QD;]]></code>
+  </pou>
+</TiZiProject>

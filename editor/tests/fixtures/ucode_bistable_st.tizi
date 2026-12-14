@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Bistable_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="Start" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Stop" class="Local" type="BOOL" address="%IX0.1"/>
+      <var name="SetHeld" class="Local" type="BOOL" address="%QX0.0"/>
+      <var name="ResetHeld" class="Local" type="BOOL" address="%QX0.1"/>
+      <var name="RisePulse" class="Local" type="BOOL" address="%QX0.2"/>
+      <var name="FallPulse" class="Local" type="BOOL" address="%QX0.3"/>
+      <var name="SetWins" class="Local" type="SR"/>
+      <var name="ResetWins" class="Local" type="RS"/>
+      <var name="Rising" class="Local" type="R_TRIG"/>
+      <var name="Falling" class="Local" type="F_TRIG"/>
+    </variables>
+    <code><![CDATA[SetWins(S1 := Start, R := Stop);
+SetHeld := SetWins.Q1;
+ResetWins(S := Start, R1 := Stop);
+ResetHeld := ResetWins.Q1;
+Rising(CLK := Start);
+RisePulse := Rising.Q;
+Falling(CLK := Start);
+FallPulse := Falling.Q;]]></code>
+  </pou>
+</TiZiProject>

@@ -72,18 +72,34 @@ int main(int argc, char**argv)
         "TIZI_ACCESS_TOKEN");
     unsigned port = 6699, baud = 115200, watchdog = 200;
     bool autostart = false, stop_disconnect = true;
-    uint8_t mode = 0, inputs = 0;
+    uint8_t mode = 0, inputs[256] = {0};
+    size_t input_count = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg=argv[i];
         if(!strcmp(arg,"--autostart")){autostart=true;continue;}
         if(!strcmp(arg,"--continue-on-disconnect")){stop_disconnect=false;continue;}
-        if(!strcmp(arg,"--help")){puts("tizi-runtime [--bind IPv4 --port N] [--serial PATH --baud 115200] [--store DIR] [--image FILE --mode UCODE|NCC|XCODE] [--watchdog-ms 200] [--inputs BITMASK] [--autostart] [--continue-on-disconnect]");return 0;}
+        if(!strcmp(arg,"--help")){puts("tizi-runtime [--bind IPv4 --port N] [--serial PATH --baud 115200] [--store DIR] [--image FILE --mode UCODE|NCC|XCODE] [--watchdog-ms 200] [--inputs BITMASK[,BITMASK...]] [--autostart] [--continue-on-disconnect]");return 0;}
         if(i+1>=argc){fprintf(stderr,"Missing value for %s\n",arg);return 2;}
         const char *value=argv[++i];
         if(!strcmp(arg,"--bind"))bind_address=value;
         else if(!strcmp(arg,"--serial"))serial=value;
         else if(!strcmp(arg,"--store"))store=value;
         else if(!strcmp(arg,"--image"))image=value;
+        else if (!strcmp(arg, "--inputs")) {
+            input_count = 0;
+            for (;;) {
+                char *end;
+                errno = 0;
+                unsigned long mask = strtoul(value, &end, 0);
+                if (errno || end == value || (*end && *end != ',') || mask >= 16 || input_count >= sizeof inputs) {
+                    fprintf(stderr, "Expected 1..256 input masks in the range 0..15\n");
+                    return 2;
+                }
+                inputs[input_count++] = (uint8_t)mask;
+                if (!*end) break;
+                value = end + 1;
+            }
+        }
         else if (!strcmp(arg, "--mode")) {
             if (!strcmp(value, "UCODE") || !strcmp(value, "RESOURCE")) mode = TZ_MODE_UCODE;
             else if (!strcmp(value, "NCC")) mode = 1;
@@ -96,7 +112,6 @@ int main(int argc, char**argv)
             if(!strcmp(arg,"--port"))port=(unsigned)n;
             else if(!strcmp(arg,"--baud"))baud=(unsigned)n;
             else if(!strcmp(arg,"--watchdog-ms"))watchdog=(unsigned)n;
-            else if(!strcmp(arg,"--inputs") && n<16)inputs=(uint8_t)n;
             else {fprintf(stderr,"Invalid option %s (see --help)\n",arg);return 2;}
         }
     }
@@ -122,7 +137,9 @@ int main(int argc, char**argv)
     }
     TzHost host;
     tz_host_init(&host, store, watchdog);
-    host.inputs = inputs;
+    host.inputs = inputs[0];
+    host.input_sequence = inputs;
+    host.input_count = input_count;
     if (image && !tz_host_load(&host, image, mode)) {
         fprintf(stderr, "Cannot load requested PLC image\n");
         return 1;

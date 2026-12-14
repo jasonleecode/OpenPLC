@@ -2,7 +2,7 @@
 #include <QObject>
 #include <QTimer>
 #include <QQueue>
-#include "../sim/simdebugsession.h"
+#include "../sim/UcodeDebug.h"
 class IPlcTransport;
 class PlcProtocol;
 class DeviceDebugSession : public QObject {
@@ -10,7 +10,7 @@ class DeviceDebugSession : public QObject {
 public:
     explicit DeviceDebugSession(QObject* parent = nullptr);
     ~DeviceDebugSession() override;
-    bool connectTo(const QString& uri, const QByteArray& expectedBuild = {});
+    bool connectTo(const QString& uri, const QByteArray& expectedBuild = {}, const UcodeDebug& ucode = {});
     void disconnectDevice();
     void watchVariable(const QString& name)
     {
@@ -41,6 +41,9 @@ public:
     {
         return m_symbolic;
     }
+    bool programMismatch() const { return m_mismatch; }
+    bool readOnly() const { return m_ucodeActive || m_mismatch; }
+    QJsonObject ucodeManifest() const { return m_ucodeActive ? m_ucode.manifest() : QJsonObject(); }
     QString uri()const
     {
         return m_uri;
@@ -68,6 +71,8 @@ private:
     QTimer m_poll;
     QString m_uri;
     QByteArray m_expectedBuild;
+    UcodeDebug m_ucode;
+    bool m_ucodeActive = false, m_mismatch = false;
     QVector<Symbol> m_symbols;
     QVector<SimDebugValue> m_values;
     int m_count = 0, m_index = 0, m_readIndex = -1;

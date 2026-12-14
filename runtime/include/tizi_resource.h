@@ -10,16 +10,20 @@
 #define TZ_RESOURCE_MAX_IMAGE 4096u
 #define TZ_RESOURCE_MAX_TIMERS 8u
 /* Q/M, timer flags and timestamps, edge and counter flags, then up to
- * eight slots each for counters, INT, DINT and TIME. */
+ * eight slots each for counters, INT, DINT and TIME. REAL shares this budget. */
 #define TZ_RESOURCE_MAX_STATE (6u + 4u * TZ_RESOURCE_MAX_TIMERS + 8u * (2u + 2u + 4u + 4u))
+
+enum { TZ_VM_OK, TZ_VM_DIV_ZERO, TZ_VM_OVERFLOW, TZ_VM_MUX_RANGE, TZ_VM_SQRT_DOMAIN };
 
 typedef struct {
     const uint8_t *code;
     size_t code_size;
     uint8_t *state;
-    uint16_t period_ms, state_size;
+    uint16_t period_ms, state_size, fault_pc;
+    int32_t fault_index;
+    uint8_t fault, fault_count;
     uint8_t initial_memory, inputs, outputs, timers;
-    uint8_t counters, slots[3], offsets[3];
+    uint8_t counters, slots[4], offsets[4];
 } TzResource;
 
 typedef enum {

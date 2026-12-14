@@ -8,6 +8,7 @@ HERE = Path(__file__).resolve().parent
 RUNTIME = HERE.parents[1]
 sys.path.insert(0, str(RUNTIME.parent / "tools"))
 from tizi_resource import assemble
+from tizi_ucode import compile_st
 
 
 def array(data):
@@ -16,35 +17,49 @@ def array(data):
 
 def compare(native, tmp, compiler="arm-none-eabi-gcc", emulator="qemu-system-arm"):
     inputs = [0, 2, 1, 1, 1, 0, 0, 0, 1, 0, 1, 0, 3, 0, 1, 1] * 8
+    inputs[16:24] = [8, 2, 2, 0, 3, 4, 12, 1]
+    inputs[32:48] = range(16)
+    inputs[48:64] = [16, 17, 49, 51, 35, 16, 18, 50, 48, 17, 17, 33, 0, 63, 16, 32]
     first = 2**32 - 35
     trace = "".join(f"{(first + i*10) % 2**32} {v}\n" for i, v in enumerate(inputs))
-    lines = [f"static const uint8_t inputs[] = {array(inputs)};",
+    lines = [f"static const uint8_t inputs[] FIXTURE = {array(inputs)};",
              f"static const uint32_t first_ms = {first}u;"]
     cases = []
-    for k, path in enumerate(sorted((RUNTIME / "examples").glob("*.tzil"))):
-        blob = assemble(path.read_text())
+    paths = sorted((RUNTIME / "examples").glob("*.tzil"))
+    paths.extend(HERE.parent / name for name in ("bistable.st", "functions.st", "mux.st", "repeated.st", "real.st", "math.st"))
+    for k, path in enumerate(paths):
+        source = path.read_text()
+        blob = compile_st(source, di=8, do=8)[0] if path.suffix == ".st" else assemble(source)
         resource = tmp / path.with_suffix(".tzr").name
         resource.write_bytes(blob)
-        result = subprocess.run([native, resource], input=trace, text=True, capture_output=True,
+        result = subprocess.run([native, resource, "--state-crc"], input=trace, text=True, capture_output=True,
                                 check=True, timeout=5)
-        expected = bytes(map(int, result.stdout.split()))
+        expected, state_crc = zip(*(map(int, row.split()) for row in result.stdout.splitlines()))
         assert len(expected) == len(inputs)
-        lines.append(f"static const uint8_t image{k}[] = {array(blob)};")
-        cases.append(f"{{image{k},sizeof image{k},{array(expected)}}}")
+        lines.append(f"static const uint8_t image{k}[] FIXTURE = {array(blob)};")
+        cases.append(f"{{image{k},sizeof image{k},{array(expected)},{array(state_crc)}}}")
     lines.append("static const struct { const uint8_t *image; size_t size;"
-                 " uint8_t expected[sizeof inputs]; } cases[] = {" + ",".join(cases) + "};")
+                 " uint8_t expected[sizeof inputs]; uint32_t state_crc[sizeof inputs]; } cases[] FIXTURE = {" + ",".join(cases) + "};")
     (tmp / "cases.h").write_text("\n".join(lines))
+    print(f"{len(cases)} resources, {len(inputs)} scans each")
+    for math_enabled in (False, True):
+        run_cortex(tmp, compiler, emulator, math_enabled)
+
+
+def run_cortex(tmp, compiler, emulator, math_enabled):
     elf = tmp / "trace.elf"
-    subprocess.run([compiler, "-mcpu=cortex-m0", "-mthumb", "-Os", "-std=c11",
+    options = [] if math_enabled else ["-DTZ_RESOURCE_NO_MATH"]
+    libraries = ["-lm"] if math_enabled else []
+    subprocess.run([compiler, *options, "-mcpu=cortex-m0", "-mthumb", "-Os", "-std=c11",
                     "-ffreestanding", "-ffunction-sections", "-Wl,--gc-sections", "-nostdlib",
                     "-I", RUNTIME / "include", "-I", tmp, "-T", HERE / "trace.ld",
                     HERE / "trace.c", RUNTIME / "core/resource.c", RUNTIME / "app/libutil.c",
-                    "-lgcc", "-o", elf], check=True)
+                    *libraries, "-lgcc", "-o", elf], check=True)
     emu = subprocess.run([emulator, "-M", "microbit", "-nographic",
                           "-semihosting-config", "enable=on,target=native", "-kernel", elf],
                          check=True, timeout=10, capture_output=True, text=True)
     assert "verified all outputs" in emu.stderr, emu
-    print(f"{len(cases)} resources, {len(inputs)} scans each")
+    print("Full VM" if math_enabled else "Compact VM (v7 rejected)")
     print(emu.stderr.replace("\0", ""), end="")
 
 

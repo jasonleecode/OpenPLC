@@ -71,17 +71,145 @@ class CompilerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "DI:"):
             compile_st(source("motor := run;", "unused AT %IX0.4 : BOOL;"))
 
+    def test_bistable_allocation(self):
+        declarations = " ".join(f"hold{i} : SR;" for i in range(8))
+        image, meta = compile_st(source("hold7(S1 := run, R := motor); motor := hold7.Q1;", declarations))
+        self.assertEqual(meta["symbols"]["HOLD7.Q1"], ("BOOL", "M7"))
+        self.assertEqual(image, assemble(
+            "LD Q0\nNOT\nAND M7\nOR I0\nST M7\nLD M7\nST Q0\nEND"))
+        self.assertEqual(meta["state_bytes"], 4)
+
+    def test_repeated_trigger(self):
+        image, _ = compile_st(source("rise(CLK := run); motor := rise.Q; rise(CLK := motor);",
+                                     "rise : R_TRIG;"))
+        self.assertEqual(image[5], 3)
+        self.assertEqual(image, assemble(
+            "LD I0\nR_TRIG E0\nST M0\nLD M0\nST Q0\nLD Q0\nR_TRIG E0\nST M0\nEND"))
+
+    def test_functions(self):
+        positional, _ = compile_st(source(
+            "a := LIMIT(-5, ABS(SEL(run, -7, MAX(1, 2, MIN(a, 8)))), 20);", "a : DINT;"))
+        named, _ = compile_st(source("""
+            a := LIMIT(MX := DINT#20, MN := -5, IN := ABS(IN := SEL(
+                IN1 := MAX(IN3 := MIN(IN2 := 8, IN1 := a), IN1 := 1, IN2 := 2),
+                G := run, IN0 := -7)));
+        """, "a : DINT;"))
+        self.assertEqual(named, positional)
+        self.assertEqual(named[5], 4)
+        image, _ = compile_st(source("a := ABS(-a); motor := run;", "a : INT;"))
+        self.assertEqual(image, assemble("LD INT:0\nSUB W0\nABS\nST W0\nLD I0\nST Q0\nEND"))
+        image, _ = compile_st(source("motor := LIMIT(run, MIN(run, motor), MAX(motor, run));"))
+        self.assertEqual(image, assemble(
+            "LD Q0\nOR I0\nST M0\nLD I0\nAND Q0\nAND M0\nOR I0\nST Q0\nEND"))
+        image, _ = compile_st(source(
+            "motor := run; motor := ABS(DINT#-100000) = MAX(50000, DINT#100000);"))
+        self.assertEqual(image, assemble(
+            "LD I0\nST Q0\nLD DINT:50000\nMAX DINT:100000\nST D0\nLD DINT:-100000\nABS\nEQ D0\nST Q0\nEND"))
+
+    def test_function_diagnostics(self):
+        for call, detail in [
+            ("SEL(0, a, b)", "BOOL for G"), ("SEL(run, a)", "SEL requires"),
+            ("SEL(run, a, b)", "expected INT, got DINT"), ("LIMIT(1, a, T#2ms)", "expected INT"),
+            ("ABS(run)", "ABS requires"), ("ABS(T#2ms)", "ABS requires"),
+            ("ABS(1, 2)", "ABS requires"), ("MIN()", "at least two"), ("MAX(1)", "at least two"),
+            ("MIN(IN1 := 1, IN3 := 2)", "MIN requires"), ("MIN(IN1 := 1, IN1 := 2)", "duplicate"),
+            ("LIMIT(0, IN := a, MX := 8)", "cannot mix"), ("MAX(a, INT#40000)", "out of range"),
+            ("SQRT(a)", "expected INT"), ("LN(a)", "unsupported function"),
+            ("MUX(1)", "1..255"), ("MUX(a, 1, run)", "expected BOOL"),
+            ("MUX(run, 1, 2)", "INT or DINT"), ("MUX(T#1ms, 1, 2)", "INT or DINT"),
+            ("MUX(-1, a, 2)", "K=-1 outside 0..1"), ("MUX(DINT#2, 1, 2)", "K=2 outside"),
+            ("MUX(IN0 := 0, IN2 := 1, K := a)", "MUX requires"),
+            ("MUX(a, " + ",".join(["1"] * 256) + ")", "1..255"),
+        ]:
+            with self.subTest(call=call), self.assertRaisesRegex(ValueError, rf"project.st:\d+:\d+ LD #31.*{detail}"):
+                compile_st(source(f"(* TIZI_LD 31 *) a := {call};", "a : INT; b : DINT;"))
+
+    def test_mux(self):
+        positional, _ = compile_st(source("a := MUX(k, 10, 20, ABS(a)); motor := MUX(k, TRUE, FALSE, run);",
+                                          "k : DINT; a : INT;"))
+        named, _ = compile_st(source("""
+            a := MUX(IN2 := ABS(a), IN0 := 10, K := k, IN1 := 20);
+            motor := MUX(IN2 := run, IN1 := FALSE, IN0 := TRUE, K := k);
+        """, "k : DINT; a : INT;"))
+        self.assertEqual(named, positional)
+        self.assertEqual(positional[5], 5)
+        self.assertEqual(positional, assemble(
+            "LD W0\nABS\nST W1\nLD D0\nMUX INT:10 INT:20 W1\nST W0\nLD D0\nMUX TRUE FALSE I0\nST Q0\nEND"))
+
+    def test_repeated_blocks(self):
+        image, meta = compile_st(source("""
+            timer(IN := run, PT := T#1s);
+            c(CU := run, R := motor, PV := 2);
+            IF run THEN
+                timer(IN := run, PT := T#20ms);
+                c(CU := motor, R := run, PV := 1);
+            END_IF;
+        """, "timer : TON; c : CTU;"))
+        self.assertEqual(image[5], 5)
+        self.assertEqual(meta["presets"], {})
+        self.assertEqual(meta["symbols"]["TIMER.PT"], ("TIME", "MS1"))
+        self.assertEqual(meta["symbols"]["C.PV"], ("INT", "W0"))
+        self.assertEqual(meta["symbols"]["TIMER.ET"], ("TIME", "MS0"))
+
+    def test_real_math(self):
+        image, info = compile_st(source("motor := run; x := EXP(COS(IN := SIN(SQRT(x))));", "x : REAL;"))
+        self.assertEqual(image, assemble("LD I0\nST Q0\nLD F0\nSQRT\nSIN\nCOS\nEXP\nST F0\nEND"))
+        self.assertEqual(image[5], 7)
+        self.assertEqual(info["state_bytes"], 10)
+        for op in ("SQRT", "SIN", "COS", "EXP"):
+            for expr, detail in ((f"{op}(run)", "expected REAL"), (f"{op}(DINT#3)", "expected REAL"),
+                                 (f"{op}()", "requires IN"), (f"{op}(x, x)", "requires IN"),
+                                 (f"{op}(G := x)", "requires IN")):
+                with self.subTest(expr=expr), self.assertRaisesRegex(ValueError, "LD #17.*" + detail):
+                    compile_st(source(f"(* TIZI_LD 17 *) x := {expr};", "x : REAL;"))
+
+    def test_real(self):
+        image, info = compile_st(source("""
+            scaled := DINT_TO_REAL(IN := raw) * REAL#1.25E-2 + bias;
+            result := REAL_TO_INT(IN := scaled);
+            raw := TRUNC(IN := -scaled);
+            motor := ABS(scaled) >= 1;
+        """, "bias : REAL := -1.5; scaled : REAL; raw : DINT; result : INT;"))
+        self.assertEqual(image[5], 6)
+        self.assertEqual(image[20:24], bytes.fromhex("0000c0bf"))
+        self.assertEqual(info["symbols"]["SCALED"], ("REAL", "F1"))
+        self.assertEqual(info["instructions"][0]["start"], 0)
+        self.assertEqual(len(image), info["instructions"][-1]["end"] + 25 + 4 * (image[14] >> 4))
+        variables = " ".join(f"v{i} : REAL;" for i in range(8))
+        image, _ = compile_st(source("v7 := SEL(run, -1.0, 1.0);", variables))
+        self.assertEqual(image[14], 128)
+        with self.assertRaisesRegex(ValueError, "state bytes"):
+            compile_st(source("v7 := v0;", variables), state_limit=37)
+        with self.assertRaisesRegex(ValueError, "image bytes"):
+            compile_st(source("v7 := v0;", variables), image_limit=40)
+
     def test_diagnostics(self):
         for body, decl, detail in [
             ("run := TRUE;", "", "inputs are read-only"),
             ("motor := run;", "alias AT %QX0.0 : BOOL;", "duplicate address"),
             ("motor := run;", "x AT %MW0 : INT;", "unsupported AT"),
-            ("motor := run;", "x : REAL;", "unsupported type"),
+            ("motor := run;", "x : LREAL;", "unsupported type"),
+            ("motor := run;", "x : REAL := 1.0E40;", "out of range"),
+            ("x := REAL#-1.0E-50;", "x : REAL;", "out of range"),
+            ("x := 0.5 + INT#2;", "x : REAL;", "expected REAL"),
+            ("x := REAL_TO_INT(n);", "x : INT; n : DINT;", "expected REAL"),
+            ("x := TRUNC(2.5);", "x : REAL;", "integer result"),
+            ("motor := run;", " ".join(f"f{i} : REAL;" for i in range(9)), "capacity"),
             ("motor := 2;", "", "expected BOOL"),
             ("cnt := 32768;", "cnt : INT;", "range"),
             ("motor := run;", " ".join(f"b{i} : BOOL;" for i in range(9)), "capacity"),
             ("(* TIZI_LD 17 *) motor := bad;", "", "17.*unknown variable"),
-            ("edge(CLK := run); edge(CLK := run);", "edge : R_TRIG;", "duplicate instance"),
+            ("latch(S := run, R := run);", "latch : SR;", "SR requires"),
+            ("latch(S := run);", "latch : RS;", "RS requires"),
+            ("latch(S1 := run, R := 1);", "latch : SR;", "expected BOOL"),
+            ("latch(S := run, R1 := 1);", "latch : RS;", "expected BOOL"),
+            ("motor := latch.Q;", "latch : RS;", "unsupported port"),
+            ("rise(CLK := 1);", "rise : R_TRIG;", "expected BOOL"),
+            ("c(CU := run, R := FALSE, PV := -1);", "c : CTU;", "PV must"),
+            ("c(CD := run, LD := TRUE, PV := 32768);", "c : CTD;", "PV must"),
+            ("c(CU := run, R := FALSE, PV := n);", "c : CTU; n : INT;", "PV must"),
+            ("c(CU := run, CD := run, R := FALSE, PV := 1);", "c : CTUD;", "CTUD requires"),
+            ("c(CU := run, R := 1, PV := 2);", "c : CTU;", "expected BOOL"),
             ("WHILE run DO motor := run; END_WHILE;", "", "WHILE"),
         ]:
             with self.subTest(body=body, decl=decl), self.assertRaisesRegex(

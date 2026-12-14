@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Math_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="InvalidInput" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="SampleRoot" class="Local" type="REAL"/>
+      <var name="Wave" class="Local" type="REAL"/>
+      <var name="Growth" class="Local" type="REAL"/>
+    </variables>
+    <code><![CDATA[SampleRoot := SQRT(SEL(InvalidInput, 0.25, -1.0));
+Wave := SIN(SampleRoot);
+Growth := EXP(COS(Wave));]]></code>
+  </pou>
+</TiZiProject>

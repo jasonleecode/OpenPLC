@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Mux_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="LowBit" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="HighBit" class="Local" type="BOOL" address="%IX0.1"/>
+      <var name="SkipCalls" class="Local" type="BOOL" address="%IX0.2"/>
+      <var name="BadIndex" class="Local" type="BOOL" address="%IX0.3"/>
+      <var name="Picked" class="Local" type="BOOL" address="%QX0.0"/>
+      <var name="Channel" class="Local" type="INT"/>
+      <var name="Result" class="Local" type="INT"/>
+      <var name="Delay" class="Local" type="TON"/>
+      <var name="CountUp" class="Local" type="CTU"/>
+    </variables>
+    <code><![CDATA[Channel := SEL(LowBit, 0, 1) + SEL(HighBit, 0, 2);
+IF BadIndex THEN Channel := -1; END_IF;
+IF NOT SkipCalls THEN
+    Delay(IN := TRUE, PT := T#30ms);
+    CountUp(CU := LowBit, R := FALSE, PV := 3);
+    IF HighBit THEN
+        Delay(IN := TRUE, PT := T#10ms);
+        CountUp(CU := NOT LowBit, R := FALSE, PV := 1);
+    END_IF;
+END_IF;
+Result := MUX(Channel, 10, 20, 30, 40);
+Picked := MUX(Channel, FALSE, TRUE, TRUE, FALSE);]]></code>
+  </pou>
+</TiZiProject>

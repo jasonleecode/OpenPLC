@@ -1,3 +1,6 @@
+extern "C" {
+#include "../../../runtime/include/tizi_resource.h"
+}
 #include "DeviceDebugSession.h"
 #include "PlcProtocol.h"
 #include "SerialTransport.h"
@@ -39,6 +42,8 @@ void DeviceDebugSession::disconnectDevice()
     delete m_transport;
     m_transport = nullptr;
     m_connected = m_symbolic = false;
+    m_ucodeActive = m_mismatch = false;
+    m_ucode = {};
     m_capabilities = 0;
     m_startAfterReset = false;
     m_readIndex = -1;
@@ -67,11 +72,12 @@ void DeviceDebugSession::fail(const QString& error)
         if (m_generation==generation && m_protocol == failed) disconnectDevice();
     });
 }
-bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expectedBuild)
+bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expectedBuild, const UcodeDebug& ucode)
 {
     disconnectDevice();
     m_uri = uri;
     m_expectedBuild = expectedBuild;
+    m_ucode = ucode;
     const QUrl url(uri);
     const auto scheme = url.scheme().toLower();
     if (scheme == "tcp" && !url.host().isEmpty() && url.port(6699) > 0 && url.port(6699) <= 65535) {
@@ -112,10 +118,12 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
         "legacy") m_protocol->enableV2(QUrlQuery(url).queryItemValue("token").toUtf8());
     connect(m_protocol, &PlcProtocol::commandResponse, this, &DeviceDebugSession::response);
     connect(m_protocol, &PlcProtocol::commandFailed, this, [this](uint8_t cmd, const QString& error){
+        if (cmd == TZ_UCODE_FAULT && (error.startsWith("Runtime error 1:") || error.startsWith("Runtime error 2:")))
+            return; // Reset or a failed worker can leave no instruction record.
         if (error.startsWith("Runtime error 9:")) {
             m_readIndex = -1;
             m_symbolic = false;
-            m_capabilities = 2;
+            m_capabilities = (m_capabilities & TZ_DEBUG_UCODE_FAULT) | 2;
             m_values.clear();
             emit valuesChanged({});
             emit capabilitiesChanged(false, false, true);
@@ -179,6 +187,23 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
             fail("Invalid debug symbol count");
             return;
         }
+        if ((m_capabilities & TZ_DEBUG_UCODE) || !m_ucode.digest().isEmpty()) {
+            m_ucodeActive = m_protocol->isV2() && (m_capabilities & TZ_DEBUG_UCODE) &&
+                            m_count == 0 && data.mid(4, 32) == m_ucode.digest();
+            m_mismatch = !m_ucodeActive;
+            m_symbolic = m_ucodeActive;
+            m_capabilities = m_ucodeActive ? (m_capabilities & (TZ_DEBUG_UCODE_FAULT | 3)) : 0;
+            m_connected = true;
+            emit connectionChanged(true);
+            emit capabilitiesChanged(false, m_capabilities & 1, m_capabilities & 2);
+            if (m_mismatch) {
+                emit valuesChanged({});
+                emit logMessage(tr("No matching UCODE build. Monitoring is disabled. Build and download the current project."));
+            }
+            m_poll.start();
+            poll();
+            return;
+        }
         if (!m_expectedBuild.isEmpty() && data.mid(4, 32) != m_expectedBuild) {
             fail("Program identity mismatch. Build and download the current project.");
             return;
@@ -187,6 +212,36 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         m_index = 0;
         m_symbols.clear();
         nextSymbol();
+        return;
+    }
+    if (cmd == TZ_UCODE_FAULT) {
+        const bool mux = data.size() >= 35 && quint8(data[32]) == TZ_VM_MUX_RANGE;
+        if (!m_ucodeActive || data.size() != (mux ? 40 : 35) || data.left(32) != m_ucode.digest() ||
+            (mux && !data[39])) {
+            fail(tr("UCODE snapshot does not match the current build."));
+            return;
+        }
+        const auto pc = qFromLittleEndian<quint16>(data.constData() + 33);
+        const auto index = mux ? qFromLittleEndian<qint32>(data.constData() + 35) : 0;
+        emit errorOccurred(m_ucode.faultMessage(quint8(data[32]), pc, index, mux ? quint8(data[39]) : 0));
+        return;
+    }
+    if (cmd == TZ_UCODE_SNAPSHOT) {
+        m_readIndex = -1;
+        if (!m_ucodeActive || !m_symbolic) return;
+        if (data.size() != int(TZ_UCODE_HEADER) + m_ucode.stateSize() ||
+            data.mid(17, 32) != m_ucode.digest()) {
+            m_values.clear();
+            emit valuesChanged({});
+            fail(tr("UCODE snapshot does not match the current build."));
+            return;
+        }
+        const auto* bytes = reinterpret_cast<const uint8_t*>(data.constData());
+        m_snapshotTick = tz_u64(bytes);
+        m_snapshotNs = tz_u64(bytes + 8);
+        m_values = m_ucode.values({QByteArrayView(data).sliced(TZ_UCODE_HEADER),
+            bytes[49], bytes[16], bytes[49], bytes[50], bytes[51], m_snapshotTick != 0});
+        emit valuesChanged(m_values);
         return;
     }
     if (cmd == 0x26) {
@@ -216,10 +271,12 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
             fail("Invalid status response");
             return;
         }
-        if (m_protocol->isV2() && data[0] == TZ_ERROR && m_lastState != TZ_ERROR) emit errorOccurred(QString(
-                                                                                                         "PLC execution fault %1; reset or download to recover").arg(qFromLittleEndian<quint16>(
-                                                                                                                                                                         data.constData() +
-                                                                                                                                                                         29)));
+        if (m_protocol->isV2() && data[0] == TZ_ERROR && m_lastState != TZ_ERROR) {
+            emit errorOccurred(QString("PLC execution fault %1; reset or download to recover")
+                               .arg(qFromLittleEndian<quint16>(data.constData() + 29)));
+            if (m_ucodeActive && (m_capabilities & TZ_DEBUG_UCODE_FAULT))
+                m_protocol->requestCommand(TZ_UCODE_FAULT);
+        }
         m_lastState = quint8(data[0]);
         emit runStateChanged(
             data[0] == TZ_ERROR ? "Fault" : data[0] == TZ_EMPTY ? "Empty" : data[0] == 1 ? "Running" : data[0] ==
@@ -352,11 +409,16 @@ void DeviceDebugSession::poll()
     if (!m_connected || !m_protocol) return;
     m_protocol->sendGetStatus();
     if (!m_symbolic) {
-        m_protocol->sendReadIo();
+        if (!m_ucodeActive) m_protocol->sendReadIo();
         return;
     }
     if (m_readIndex >= 0) return;
     m_values.clear();
+    if (m_ucodeActive) {
+        m_readIndex = 0;
+        m_protocol->requestCommand(TZ_UCODE_SNAPSHOT);
+        return;
+    }
     if (m_symbols.isEmpty()) {
         emit valuesChanged({});
         return;
@@ -384,6 +446,10 @@ void DeviceDebugSession::control(const QString& command)
 {
     if (!m_connected || !m_protocol) {
         emit errorOccurred("Target is disconnected");
+        return;
+    }
+    if (m_mismatch && command != "stop") {
+        emit errorOccurred(tr("Program identity mismatch. Download the current build first."));
         return;
     }
     if (command == "start" || command == "stop" || command == "pause") {
@@ -508,6 +574,10 @@ QVariant DeviceDebugSession::decode(const Symbol& s, const QByteArray& b)const
 }
 void DeviceDebugSession::writeVariable(const QString& name, const QVariant& value, bool force)
 {
+    if (readOnly()) {
+        emit errorOccurred(tr("UCODE variables are read-only."));
+        return;
+    }
     if (!m_symbolic || !m_connected) {
         emit errorOccurred("Symbolic debugging is unavailable");
         return;
@@ -526,7 +596,7 @@ void DeviceDebugSession::writeVariable(const QString& name, const QVariant& valu
 }
 void DeviceDebugSession::releaseVariable(const QString& name)
 {
-    if (!m_symbolic || !m_connected) return;
+    if (readOnly() || !m_symbolic || !m_connected) return;
     for (int i = 0; i < m_symbols.size(); i++) if (m_symbols[i].name == name) {
             m_protocol->requestCommand(0x24, indexBytes(i));
             return;

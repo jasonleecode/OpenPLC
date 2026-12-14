@@ -1,4 +1,5 @@
 #include <QtTest>
+#include "ucode_mux_scans.h"
 #include <QtEndian>
 #include <QProcess>
 #include <QTcpServer>
@@ -49,12 +50,152 @@ public:
 class ProtocolTest : public QObject {
     Q_OBJECT
 private slots:
+    void ucodeSession_data()
+    {
+        QTest::addColumn<QString>("fixture");
+        QTest::newRow("fault") << QString("fault");
+        QTest::newRow("bistable ST") << QString("bistable_st");
+        QTest::newRow("bistable LD") << QString("bistable_ld");
+        QTest::newRow("math ST") << QString("math_st");
+        QTest::newRow("math LD") << QString("math_ld");
+        QTest::newRow("REAL ST") << QString("real_st");
+        QTest::newRow("REAL LD") << QString("real_ld");
+        QTest::newRow("functions ST") << QString("functions_st");
+        QTest::newRow("functions LD") << QString("functions_ld");
+        QTest::newRow("mux ST") << QString("mux_st");
+        QTest::newRow("mux LD") << QString("mux_ld");
+    }
+
+    void ucodeSession()
+    {
+        QFETCH(QString, fixture);
+        const auto binary = qEnvironmentVariable("TIZI_RUNTIME_BIN");
+        const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+        if (binary.isEmpty() || dir.isEmpty()) QSKIP("Requires Runtime and editor UCODE fixtures");
+        const QString base = dir + "/" + fixture;
+        QFile image(base + ".tzr"), map(base + ".map.json");
+        QVERIFY(image.open(QIODevice::ReadOnly));
+        QVERIFY(map.open(QIODevice::ReadOnly));
+        UcodeDebug debug;
+        QVERIFY(debug.load(image.readAll(), QJsonDocument::fromJson(map.readAll()).object()));
+        QTemporaryDir store;
+        QStringList muxInputs;
+        for (const auto& scan : MuxTest::scans) muxInputs << QString::number(scan.inputs);
+        muxInputs << "8";
+        QProcess server;
+        server.start(binary, {"--port", "0", "--store", store.path(),
+                              "--image", image.fileName(), "--mode", "UCODE",
+                              "--inputs", fixture.startsWith("mux_") ? muxInputs.join(",")
+                                                                      : QString("0,0,1,1,0,0,3,3,0,2,0")});
+        QVERIFY(server.waitForStarted());
+        QVERIFY(server.waitForReadyRead(5000));
+        const auto line = QString::fromUtf8(server.readAllStandardOutput());
+        const auto address = QRegularExpression("127.0.0.1:(\\d+)").match(line);
+        QVERIFY2(address.hasMatch(), qPrintable(line));
+        QStringList errors;
+        QMap<QString, QVariant> values;
+        DeviceDebugSession session;
+        connect(&session, &DeviceDebugSession::errorOccurred, this, [&](const QString& text) { errors << text; });
+        connect(&session, &DeviceDebugSession::valuesChanged, this, [&](const auto& vars) {
+            values.clear();
+            for (const auto& v : vars) values[v.name.section('.', 1)] = v.value;
+        });
+        QVERIFY(session.connectTo("tcp://" + address.captured(), {}, debug));
+        QTRY_VERIFY(session.symbolsAvailable());
+        if (fixture == "fault") {
+            session.control("step");
+            QTRY_COMPARE(session.snapshotTick(), 1u);
+            session.control("step");
+            QTRY_VERIFY(errors.join("\n").contains("UCODE PC="));
+            QVERIFY(errors.join("\n").contains("project.st:"));
+            QVERIFY(!session.symbolsAvailable());
+            QVERIFY(values.isEmpty());
+        } else if (fixture.startsWith("mux_")) {
+            quint64 tick = 0;
+            for (const auto& scan : MuxTest::scans) {
+                session.control("step");
+                ++tick;
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                MuxTest::check(values, scan, fixture == "mux_ld");
+            }
+            QVERIFY(errors.isEmpty());
+            if (fixture == "mux_st") {
+                session.control("step");
+                QTRY_VERIFY(errors.join("\n").contains("K=-1"));
+                QVERIFY(errors.join("\n").contains("0..3"));
+                QVERIFY(errors.join("\n").contains("project.st:"));
+                QVERIFY(values.isEmpty());
+            }
+        } else if (fixture.startsWith("math_")) {
+            for (quint64 tick = 1; tick <= 2; ++tick) {
+                session.control("step");
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QCOMPARE(values.value("SAMPLEROOT").toFloat(), 0.5f);
+                QCOMPARE(values.value("WAVE").toFloat(), 0.47942555f);
+                QCOMPARE(values.value("GROWTH").toFloat(), 2.4284666f);
+            }
+            QVERIFY(errors.isEmpty());
+            session.control("step");
+            QTRY_VERIFY(errors.join("\n").contains("SQRT"));
+            QVERIFY(errors.join("\n").contains("project.st:"));
+            if (fixture == "math_ld") QVERIFY(errors.join("\n").contains("LD #11"));
+            QVERIFY(values.isEmpty());
+        } else if (fixture.startsWith("real_")) {
+            quint64 tick = 0;
+            for (int expected : {4, 4, 2, 2, 4}) {
+                session.control("step");
+                ++tick;
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QCOMPARE(values.value("RESULT").toInt(), expected);
+                QCOMPARE(values.value("SCALED").toFloat(), expected == 4 ? 3.5f : 2.5f);
+            }
+            QVERIFY(errors.isEmpty());
+        } else if (fixture.startsWith("functions_")) {
+            quint64 tick = 0;
+            for (int expected : {10, 10, 7, 7, 10}) {
+                session.control("step");
+                ++tick;
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QCOMPARE(values.value("RESULT").toInt(), expected);
+            }
+            QVERIFY(errors.isEmpty());
+        } else {
+            const QStringList ports{"SETWINS.Q1", "RESETWINS.Q1", "RISING.Q", "FALLING.Q"};
+            const int expected[] = {8, 0, 7, 3, 11, 3, 5, 1, 9, 0, 0};
+            quint64 tick = 0;
+            for (int mask : expected) {
+                session.control("step");
+                ++tick;
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                for (int bit = 0; bit < 4; ++bit) {
+                    const QVariant value(bool(mask & (1 << bit)));
+                    QCOMPARE(values.value(ports[bit]), value);
+                    if (fixture == "bistable_ld")
+                        QCOMPARE(values.value(QString("TIZI_DEBUG_%1").arg(20 + bit)), value);
+                }
+            }
+            QVERIFY(errors.isEmpty());
+        }
+        session.control("reset");
+        QTRY_VERIFY(session.symbolsAvailable());
+        QTRY_COMPARE(session.snapshotTick(), 0u);
+        session.control("step");
+        QTRY_COMPARE(session.snapshotTick(), 1u);
+        if (fixture.startsWith("mux_")) MuxTest::check(values, MuxTest::scans[0], fixture == "mux_ld");
+        if (fixture.startsWith("bistable_")) QCOMPARE(values.value("FALLING.Q"), QVariant(true));
+        if (fixture.startsWith("math_")) QCOMPARE(values.value("GROWTH").toFloat(), 2.4284666f);
+        if (fixture.startsWith("real_")) QCOMPARE(values.value("SCALED").toFloat(), 3.5f);
+        if (fixture.startsWith("functions_")) QCOMPARE(values.value("RESULT").toInt(), 10);
+        session.disconnectDevice();
+        server.terminate();
+        QVERIFY(server.waitForFinished(3000));
+    }
     void productionRuntime_data(){QTest::addColumn<QString>("mode");QTest::newRow("UCODE")<<QString("UCODE");QTest::newRow("NCC")<<QString("NCC");QTest::newRow("XCODE")<<QString("XCODE");}
     void productionRuntime(){
         QFETCH(QString,mode);
         const auto binary=qEnvironmentVariable("TIZI_RUNTIME_BIN"),image=qEnvironmentVariable(qPrintable("TIZI_RUNTIME_"+mode));
         if(binary.isEmpty() || image.isEmpty())QSKIP("Set TIZI_RUNTIME_BIN and TIZI_RUNTIME_UCODE/NCC/XCODE for real runtime integration");
-        QTemporaryDir dir;QProcess server;server.start(binary,{"--port","0","--store",dir.path(),"--inputs","1"});
+        QTemporaryDir dir;QProcess server;server.start(binary,{"--port","0","--store",dir.path(),"--inputs",mode == "UCODE" ? "1,0,0,3,0" : "1"});
         QVERIFY(server.waitForStarted());QVERIFY(server.waitForReadyRead(5000));const auto line=QString::fromUtf8(server.readAllStandardOutput());
         auto match=QRegularExpression("127.0.0.1:(\\d+)").match(line);QVERIFY2(match.hasMatch(),qPrintable(line));const int port=match.captured(1).toInt();
         struct Stop {QProcess& p;~Stop(){p.terminate();if(!p.waitForFinished(3000)){p.kill();p.waitForFinished();}}} stop{server};
@@ -70,15 +211,81 @@ private slots:
                 QVERIFY(f.seek(0));
                 QCOMPARE(installed.readAll(), f.readAll());
                 QSignalSpy replies(&protocol, &PlcProtocol::commandResponse);
-                for (int expected : {1, 1, 3}) {
+                const int inputs[] = {1, 0, 0, 3, 0};
+                const int expected[] = {1, 1, 3, 0, 0};
+                for (int i = 0; i < 3; ++i) {
                     replies.clear();
                     protocol.requestCommand(0x25, QByteArray(1, 1));
                     QTRY_COMPARE(replies.size(), 1);
                     replies.clear();
                     protocol.requestCommand(0x12);
                     QTRY_COMPARE(replies.size(), 1);
-                    QCOMPARE(replies.first().at(1).toByteArray(), QByteArray(1, 1) + char(expected));
+                    QCOMPARE(replies.first().at(1).toByteArray(), QByteArray(1, char(inputs[i])) + char(expected[i]));
                 }
+                protocol.closeSession();
+                transport.close();
+                QTest::qWait(30);
+                QFile mapFile(image.chopped(4) + ".map.json");
+                QVERIFY(mapFile.open(QIODevice::ReadOnly));
+                const auto mapping = QJsonDocument::fromJson(mapFile.readAll()).object();
+                UcodeDebug debug;
+                QVERIFY(f.seek(0));
+                QVERIFY(debug.load(f.readAll(), mapping));
+                const auto uri = QString("tcp://127.0.0.1:%1").arg(port);
+                DeviceDebugSession session;
+                QSignalSpy errors(&session, &DeviceDebugSession::errorOccurred);
+                QMap<QString, QVariant> values;
+                connect(&session, &DeviceDebugSession::valuesChanged, this, [&](const auto& vars) {
+                    values.clear();
+                    for (const auto& v : vars) values[v.name.section('.', 1)] = v.value;
+                });
+                // A different, valid resource must not supply symbols for this device.
+                const QString other = QFileInfo(image).dir().filePath(image.endsWith("/ld.tzr") ? "st" : "ld");
+                QFile otherImage(other + ".tzr"), otherMap(other + ".map.json");
+                QVERIFY(otherImage.open(QIODevice::ReadOnly));
+                QVERIFY(otherMap.open(QIODevice::ReadOnly));
+                UcodeDebug wrongBuild;
+                QVERIFY(wrongBuild.load(otherImage.readAll(), QJsonDocument::fromJson(otherMap.readAll()).object()));
+                QVERIFY(session.connectTo(uri, {}, wrongBuild));
+                QTRY_VERIFY(session.isConnected());
+                QVERIFY(session.programMismatch());
+                QVERIFY(values.isEmpty());
+                session.control("start");
+                QCOMPARE(errors.size(), 1);
+                errors.clear();
+                session.disconnectDevice();
+                QTest::qWait(30);
+                QVERIFY(session.connectTo(uri, {}, debug));
+                QTRY_VERIFY(session.symbolsAvailable());
+                QVERIFY(session.readOnly());
+                QTRY_COMPARE(session.snapshotTick(), 3u);
+                QCOMPARE(session.snapshotTimeNs(), 30000000u);
+                QCOMPARE(values.value("HOLD"), QVariant(true));
+                session.control("reset");
+                QTRY_COMPARE(session.snapshotTick(), 0u);
+                QCOMPARE(values.value("HOLD"), QVariant(false));
+                for (int tick = 1; tick <= 5; ++tick) {
+                    session.control("step");
+                    QTRY_COMPARE(session.snapshotTick(), quint64(tick));
+                    QCOMPARE(session.snapshotTimeNs(), quint64(tick) * 10000000);
+                    QCOMPARE(values.value("START"), QVariant(bool(inputs[tick - 1] & 1)));
+                    QCOMPARE(values.value("STOP"), QVariant(bool(inputs[tick - 1] & 2)));
+                    QCOMPARE(values.value("MOTOR"), QVariant(bool(expected[tick - 1] & 1)));
+                    QCOMPARE(values.value("HOLD"), QVariant(tick <= 3));
+                    QCOMPARE(values.value("DELAYED"), QVariant(tick == 3));
+                    QCOMPARE(values.value("DELAY.Q"), QVariant(tick == 3));
+                    QCOMPARE(values.value("DELAY.ET").toLongLong(), tick <= 3 ? (tick - 1) * 10000000 : 0);
+                    QCOMPARE(values.value("DELAY.PT").toLongLong(), 20000000);
+                    if (!mapping["probes"].toObject().isEmpty()) {
+                        QCOMPARE(values.value("TIZI_DEBUG_3"), QVariant(tick > 1 && tick <= 4));
+                        QCOMPARE(values.value("TIZI_DEBUG_9"), QVariant(tick == 3));
+                    }
+                }
+                QVERIFY(errors.isEmpty());
+                session.writeVariable("MAIN_INSTANCE.HOLD", false, true);
+                QCOMPARE(errors.size(), 1);
+                session.disconnectDevice();
+                QVERIFY(values.isEmpty());
                 return;
             }
             QByteArray wrong(32,0);qToLittleEndian<quint32>(0xdeadbeef,wrong.data());qToLittleEndian<quint32>(2,wrong.data()+4);

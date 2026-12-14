@@ -1477,6 +1477,16 @@ void PlcOpenViewer::initEmpty(const QString& lang)
     trackEditorItem(rail);
 }
 
+bool PlcOpenViewer::selectElement(int localId)
+{
+    auto* item = m_items.value(localId);
+    if (!item || item->scene() != this) return false;
+    clearSelection();
+    item->setSelected(true);
+    item->ensureVisible();
+    return true;
+}
+
 void PlcOpenViewer::setOnlineValues(const QMap<QString,QVariant>& values) {m_onlineValues=values;update();}
 void PlcOpenViewer::paintOnline(QPainter* painter) const {
     if(m_onlineValues.isEmpty())return;

@@ -1,5 +1,6 @@
 /* Drive the production VM with deterministic time and input samples. */
 #include "tizi_resource.h"
+#include "tizi_wire.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,7 +43,9 @@ int main(int argc, char **argv)
         if (di > 255) return 1;
         uint8_t previous = out;
         if (!tz_resource_scan(&vm, ms, (uint8_t)di, &out)) return previous == out ? 3 : 4;
-        printf("%u\n", out);
+        if (argc == 3 && !strcmp(argv[2], "--state-crc"))
+            printf("%u %" PRIu32 "\n", out, tz_crc(state, vm.state_size));
+        else printf("%u\n", out);
     }
     return 0;
 }

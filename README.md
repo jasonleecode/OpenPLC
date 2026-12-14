@@ -32,9 +32,9 @@ OpenPLC-X 是基于 IEC 61131-3 的开源 PLC 开发平台。TiZi 编辑器支�
 
 UCODE（Universal Code）是 TiZi 的跨平台 PLC 字节码。Resource 是存放字节码、扫描周期和状态区需求的资源文件（`.tzr`）。
 
-Linux 驱动已支持从编辑器构建单个 ST 或 LD 程序。可按[编辑器操作说明](docs/ucode-editor.md)在 SmartSim 中单步运行自保持样例，再将同一份镜像下载到 Linux Runtime。底层虚拟机支持布尔逻辑、INT、DINT、TIME、条件分支、边沿、计数器和定时器。镜像上限为 4096 字节。
+Linux 驱动已支持从编辑器构建单个 ST 或 LD 程序。可按[编辑器操作说明](docs/ucode-editor.md)在 SmartSim 中单步运行自保持样例，再将同一份镜像下载到 Linux Runtime，核对程序身份并监视变量和梯形图通断。底层虚拟机支持布尔逻辑、INT、DINT、[REAL 单精度运算与数值转换](docs/ucode-real.md)、TIME、条件分支、边沿、双稳态、计数器和定时器。支持[选择与数学函数](docs/ucode-functions.md) SEL、MIN、MAX、LIMIT 和 ABS。另支持[MUX 多路选择和功能块重复调用](docs/ucode-mux.md)，以及[浮点数学函数 SQRT、SIN、COS 和 EXP](docs/ucode-math.md)。镜像上限为 4096 字节。可使用[标准功能块样例](docs/ucode-blocks.md)查看 ET、CV 和预置值，从 PLC 日志定位除零、溢出对应的源码。
 
-[五个样例](runtime/examples/)在 x86-64 与 QEMU Cortex-M0 上各执行了 128 次扫描，同一份镜像的 640 次输出对照全部一致。LPC824 当前仅支持 NCC，UCODE 的真机时序和内存预算仍待验证。详见 [Resource 格式](docs/runtime-resource-v1.md)和[指令集与跨架构测试](docs/runtime-resource-r4.md)。
+[六个汇编样例](runtime/examples/)、[双稳态 ST 程序](runtime/tests/bistable.st)、[选择与数学函数](runtime/tests/functions.st)、[多路选择](runtime/tests/mux.st)、[重复调用](runtime/tests/repeated.st)、[浮点运算](runtime/tests/real.st)和[数学函数](runtime/tests/math.st)在 x86-64 与 QEMU Cortex-M0 上各执行了 128 次扫描。1536 次输出与状态区 CRC 对照全部一致。LPC824 当前仅支持 NCC，UCODE 的真机时序和内存预算仍待验证。详见 [Resource 格式](docs/runtime-resource-v1.md)和[指令集与跨架构测试](docs/runtime-resource-r4.md)。
 
 [UCODE 路线图](docs/ucode-roadmap.md)列出了编译器、在线调试及 LPC824、RISC-V 验证的后续工作。
 
@@ -50,7 +50,7 @@ Linux 驱动已支持从编辑器构建单个 ST 或 LD 程序。可按[编辑�
 
 ### 在 Linux 上试跑 UCODE 模式
 
-只需 Python 3、CMake 和 C 编译器。下面的独立构建关闭 XCODE，无需 Qt、WAMR 或 PLC 硬件。
+需要 Python 3、CMake、C 编译器和 OpenSSL 开发包（Debian/Ubuntu 使用 `libssl-dev`）。下面的独立构建关闭 XCODE，无需 Qt、WAMR 或 PLC 硬件。
 
 ```bash
 build_dir=$(mktemp -d)

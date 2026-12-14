@@ -15,10 +15,17 @@
 - [ ] R4d 在目标 MCU 上测完整固件的峰值 RAM 和最坏扫描时间，结合实际工程确定最终指令集。
 - [ ] R5 接入编辑器统一 IR。先实现 ST、LD 到资源的生成、容量诊断和源位置映射，再扩展 FBD、IL、SFC，逐周期对照 NCC/XCODE。
   - [x] R5a Linux 驱动的单程序 ST / LD 编译、镜像和状态区预算、指令到生成 ST 及部分 LD 节点的映射、Runtime v2 下载。见[操作和测试](../docs/ucode-editor.md)。
-  - [ ] R5b 增加源码跳转、完整连线映射、多 POU 和更多语言，逐周期对比 NCC/XCODE。详见[路线图](../docs/ucode-roadmap.md)。
+  - [x] R5b 双击编译诊断定位原始 ST、LD 图元和变量声明。工程变化后拒绝使用旧位置。
+  - [ ] R5c 增加完整连线映射、多 POU 和更多语言，逐周期对比 NCC/XCODE。详见[路线图](../docs/ucode-roadmap.md)。
 - [ ] R6 让 SmartSim 和设备共用同一份资源。固定输入、逻辑时钟和镜像哈希，核对变量、实例、输出及调试行为。
   - [x] R6a SmartSim 直接加载 Build 产物，共用 C 虚拟机并验证虚拟输入、五次扫描、暂停、复位、只读变量和 LD 通断。通过 TCP 检查 Linux Runtime 保存的原始镜像。
-  - [ ] R6b Linux Runtime 支持 UCODE 构建身份和只读快照，重放可变输入，核对跨后端实例状态和故障位置。
+  - [x] R6b Linux Runtime 回读 UCODE 镜像摘要和只读快照，按五次输入重放并核对 Hold、TON.Q、输出和 LD 监视点。
+  - [x] R6c 对照定时器与计数器状态，支持除零和溢出的指令及源码定位。见[标准功能块和故障定位](../docs/ucode-blocks.md)。
+  - [x] R6d 逐拍对照双稳态和触发器的 ST、LD 工程。验证首次调用、同一扫描多次调用、跳过和复位。见[双稳态与边沿触发](../docs/ucode-blocks.md#双稳态与边沿触发)。
+  - [x] R6e 验证[选择与数学函数](../docs/ucode-functions.md)在 SmartSim 和 Linux Runtime 的结果，核对 ABS 最小负数溢出的故障记录。
+  - [x] R6f 验证[MUX 和功能块重复调用](../docs/ucode-mux.md)，对照不同调用点的预置值与内部状态，检查动态索引越界定位和复位恢复。
+  - [x] R6g 对照[REAL 运算与转换](../docs/ucode-real.md)的 ST、LD 工程和在线监视，验证舍入、截断、溢出、正负零除法与复位。
+  - [x] R6h 对照 [SQRT、SIN、COS、EXP](../docs/ucode-math.md)，验证负数开方和指数溢出的定位与恢复，记录 Cortex-M0 完整与精简 VM 开销。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
 
 ## 既有任务与复核基线

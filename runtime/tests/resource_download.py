@@ -1,5 +1,6 @@
 """Exercise the assembler, Runtime v2 transport, isolated worker and cold reload."""
 from pathlib import Path
+import hashlib
 import struct
 import sys
 import tempfile
@@ -16,12 +17,23 @@ MODE = 8
 
 def check_program(client):
     assert struct.unpack_from("<I", client.status(), 25)[0] == 10
-    client.call(0x20, status=2)  # no symbolic debug table in this profile
+    digest = hashlib.sha256(assemble((ROOT / "runtime/examples/latch.tzil").read_text())).digest()
+    assert client.call(0x20) == bytes([1, 0x33, 0, 0]) + digest
+    client.call(0x34, b"x", status=1)
+    client.call(0x22, bytes(3), status=1)
     client.call(0x25, b"\0")
     assert client.call(0x12) == bytes([1, 0])
-    for expected in (1, 1, 3):
+    assert client.call(0x34) == bytes(17) + digest + bytes([1, 0, 0]) + bytes(8)
+    for tick, expected in enumerate((1, 1, 3), 1):
         client.call(0x25, b"\1")
         assert client.call(0x12) == bytes([1, expected])
+        snap = client.call(0x34)
+        assert len(snap) == 60 and snap[:17] == struct.pack("<QQB", tick, tick * 10000000, expected)
+        assert snap[17:49] == digest
+        assert snap[49:54] == bytes([1, int(tick > 1), int(tick > 1), expected, 1])
+    client.call(0x11, b"\2")
+    snap = client.call(0x34)
+    assert snap[16] == 0 and snap[52] == 3
     client.call(0x11, b"\0")
     assert client.call(0x12) == bytes([1, 0])
 
@@ -59,6 +71,25 @@ def run(binary, root):
         c.call(0x25, b"\0")
         c.call(0x25, b"\1")
         assert c.call(0x12)[1] == 1
+        blocks = assemble((ROOT / "runtime/examples/blocks.tzil").read_text())
+        c.download(blocks, MODE)
+        for expected, elapsed in ((0, 0), (12, 10), (12, 10)):
+            c.call(0x25, b"\1")
+            snap = c.call(0x34)
+            assert snap[16] == expected and snap[17:49] == hashlib.sha256(blocks).digest()
+            # Q/M, timer flags, one start time, two edge masks, then CV0 and MS0.
+            assert struct.unpack_from("<HI", snap, 52 + 10) == (1, elapsed)
+        c.call(0x25, b"\0")
+        assert c.call(0x34)[52:] == bytes(16)
+        for index in (-1, 2, 2147483647, -2147483648):
+            mux = assemble(f"LD I0\nST Q0\nLD DINT:{index}\nMUX INT:1 INT:2\nEND")
+            c.download(mux, MODE)
+            c.call(0x25, b"\1", status=9)
+            assert c.status()[0] == 3 and c.call(0x12)[1] == 0
+            c.call(0x34, status=9)
+            assert c.call(0x35) == hashlib.sha256(mux).digest() + struct.pack("<BHiB", 3, 10, index, 2)
+            c.call(0x25, b"\0")
+            c.call(0x35, status=1)
         # First scan succeeds. Second scan must enter Fault and clear outputs.
         fault = assemble("LD D0\nADD DINT:1\nST D0\nLD DINT:2\nSUB D0\n"
                          "ST D1\nLD I0\nST Q0\nLD DINT:10\nDIV D1\nEND")
@@ -66,10 +97,40 @@ def run(binary, root):
         c.call(0x25, b"\1")
         assert c.call(0x12)[1] == 1
         c.call(0x25, b"\1", status=9)
+        c.call(0x34, status=9)
+        assert c.call(0x35) == hashlib.sha256(fault).digest() + struct.pack("<BH", 1, len(fault)-27)
         assert c.status()[0] == 3 and c.call(0x12)[1] == 0
         c.call(0x25, b"\0")
+        c.call(0x35, status=1)
         c.call(0x25, b"\1")
         assert c.call(0x12)[1] == 1
+        overflow = assemble("LD INT:32767\nADD INT:1\nEND")
+        c.download(overflow, MODE)
+        c.call(0x25, b"\1", status=9)
+        assert c.call(0x35) == hashlib.sha256(overflow).digest() + struct.pack("<BH", 2, 4)
+        for value, op, code in (("-1", "SQRT", 4), ("89", "EXP", 2)):
+            math = assemble(f"LD I0\nST Q0\nLD REAL:{value}\n{op}\nEND")
+            c.download(math, MODE)
+            c.call(0x25, b"\1", status=9)
+            assert c.status()[0] == 3 and c.call(0x12)[1] == 0
+            c.call(0x34, status=9)
+            assert c.call(0x35) == hashlib.sha256(math).digest() + struct.pack("<BH", code, 10)
+            c.call(0x25, b"\0")
+            c.call(0x35, status=1)
+        for operation, code in (("DIV REAL:-0.0", 1), ("MUL REAL:2", 2), ("REAL_TO_DINT", 2)):
+            real = assemble(f"LD REAL:3E38\nST F0\n{operation}\nEND")
+            c.download(real, MODE)
+            c.call(0x25, b"\1", status=9)
+            # Fault PC excludes the four-byte F0 initializer.
+            assert c.call(0x35) == hashlib.sha256(real).digest() + struct.pack("<BH", code, 8)
+            c.call(0x25, b"\0")
+        for kind, value, pc in (("INT", -32768, 4), ("DINT", -2147483648, 6)):
+            overflow = assemble(f"LD {kind}:{value}\nABS\nEND")
+            c.download(overflow, MODE)
+            c.call(0x25, b"\1", status=9)
+            assert c.call(0x35) == hashlib.sha256(overflow).digest() + struct.pack("<BH", 2, pc)
+            c.call(0x25, b"\0")
+            assert c.call(0x12)[1] == 0
         c.download(image, MODE)
         check_program(c)
         for bad in (image[:-1] + bytes([image[-1] ^ 1]), assemble("LD I4\nEND")):

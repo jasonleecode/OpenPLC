@@ -2,6 +2,9 @@
 #include "host.h"
 #include "tizi_abi.h"
 #include "tizi_resource.h"
+#ifdef TIZI_WITH_UCODE
+#include <openssl/sha.h>
+#endif
 #ifdef TIZI_WITH_XCODE
 #include "app/xcode_runner.h"
 #endif
@@ -75,6 +78,7 @@ static void worker(int fd, const char*path, uint8_t mode)
     const UserLogic_t*u = NULL;
 #ifdef TIZI_WITH_UCODE
     TzResource vm = {0};
+    uint8_t digest[SHA256_DIGEST_LENGTH], prior_q = 0, prior_m = 0;
     uint8_t resource[TZ_RESOURCE_MAX_IMAGE + 1], state[TZ_RESOURCE_MAX_STATE];
 #endif
 #ifdef TIZI_WITH_XCODE
@@ -105,6 +109,8 @@ static void worker(int fd, const char*path, uint8_t mode)
         fclose(file);
         if (!complete || tz_resource_load(&vm, resource, length, 4, 4, state, sizeof state) != TZ_RES_OK)
             goto done;
+        if (!SHA256(resource, length, digest)) goto done;
+        prior_m = vm.initial_memory;
         reply.ms = vm.period_ms;
     }
 #endif
@@ -153,7 +159,17 @@ static void worker(int fd, const char*path, uint8_t mode)
                 reply.ok = 1;
             }
 #ifdef TIZI_WITH_UCODE
-            else if (mode == TZ_MODE_UCODE) reply.ok = tz_resource_scan(&vm, clock_ms, inputs, &outputs);
+            else if (mode == TZ_MODE_UCODE) {
+                prior_q = state[0];
+                prior_m = state[1];
+                reply.ok = tz_resource_scan(&vm, clock_ms, inputs, &outputs);
+                if (!reply.ok && vm.fault) {
+                    // The RPC completed. Keep this worker for fault inspection and reset.
+                    reply.ok = 1;
+                    reply.index = vm.fault;
+                    outputs = 0;
+                }
+            }
 #endif
 #ifdef TIZI_WITH_XCODE
             else reply.ok = xcode_runner_loop(clock_ms);
@@ -170,6 +186,8 @@ static void worker(int fd, const char*path, uint8_t mode)
 #ifdef TIZI_WITH_UCODE
             else if (mode == TZ_MODE_UCODE) {
                 tz_resource_reset(&vm);
+                inputs = prior_q = 0;
+                prior_m = vm.initial_memory;
                 reply.ok = 1;
             }
 #endif
@@ -178,6 +196,35 @@ static void worker(int fd, const char*path, uint8_t mode)
 #endif
         }
         else if (q.op == 3) {
+#ifdef TIZI_WITH_UCODE
+            if (mode == TZ_MODE_UCODE && q.inputs == 0x20) {
+                reply.data[0] = 1;
+                reply.data[1] = TZ_DEBUG_UCODE | TZ_DEBUG_UCODE_FAULT | 3; /* step and reset, no writes */
+                tz_p16(reply.data + 2, 0);
+                memcpy(reply.data + 4, digest, sizeof digest);
+                reply.length = 36;
+                reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_FAULT && vm.fault) {
+                memcpy(reply.data, digest, sizeof digest);
+                reply.data[32] = vm.fault;
+                tz_p16(reply.data + 33, vm.fault_pc);
+                reply.length = 35;
+                if (vm.fault == TZ_VM_MUX_RANGE) {
+                    tz_p32(reply.data + 35, (uint32_t)vm.fault_index);
+                    reply.data[39] = vm.fault_count;
+                    reply.length = 40;
+                }
+                reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_SNAPSHOT) {
+                memcpy(reply.data, digest, sizeof digest);
+                reply.data[32] = inputs;
+                reply.data[33] = prior_q;
+                reply.data[34] = prior_m;
+                memcpy(reply.data + 35, state, vm.state_size);
+                reply.length = 35 + vm.state_size;
+                reply.ok = 1;
+            } else
+#endif
             reply.ok = module_debug(mode, u, q.inputs, q.index, reply.data, &reply.length);
         }
         if (send(fd, &reply, sizeof reply, MSG_NOSIGNAL) != (ssize_t)sizeof reply) break;
@@ -233,6 +280,11 @@ static uint8_t supported_modes(void)
 #endif
     return modes;
 }
+static void rewind_inputs(TzHost*h)
+{
+    h->input_index = 0;
+    if (h->input_count) h->inputs = h->input_sequence[0];
+}
 bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
 {
     if (mode != 1 && mode != 2 && mode != TZ_MODE_UCODE) return false;
@@ -262,6 +314,7 @@ bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
     h->worker = candidate.worker;
     h->rpc = candidate.rpc;
     h->mode = mode;
+    rewind_inputs(h);
     h->period = (uint32_t)reply.ms;
     snprintf(h->loaded, sizeof h->loaded, "%s", path);
     return true;
@@ -286,7 +339,9 @@ static bool engine_reset(void*ctx)
         0
     };
     r.op = 2;
-    return rpc(h, &r);
+    if (!rpc(h, &r)) return false;
+    rewind_inputs(h);
+    return true;
 }
 static bool engine_scan(void*ctx, uint64_t ms)
 {
@@ -296,8 +351,11 @@ static bool engine_scan(void*ctx, uint64_t ms)
     };
     r.op = 1;
     r.ms = ms;
+    // Consume one virtual input per successful scan, then hold the last mask.
+    if (h->input_count) h->inputs = h->input_sequence[h->input_index];
     r.inputs = h->inputs;
-    if (!rpc(h, &r)) return false;
+    if (!rpc(h, &r) || r.index) return false;
+    if (h->input_index + 1 < h->input_count) ++h->input_index;
     h->outputs = r.outputs;
     return true;
 }
@@ -416,6 +474,7 @@ static bool commit_upload(void*ctx, uint32_t expected)
     h->worker = candidate.worker;
     h->rpc = candidate.rpc;
     h->mode = candidate.mode;
+    rewind_inputs(h);
     h->period = candidate.period;
     snprintf(h->loaded, sizeof h->loaded, "%s", target);
     return true;

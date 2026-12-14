@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Real_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="ChooseLow" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Scaled" class="Local" type="REAL"/>
+      <var name="Result" class="Local" type="DINT"/>
+    </variables>
+    <code><![CDATA[Scaled := ABS(SEL(ChooseLow, -3.5, 2.5));
+Result := REAL_TO_DINT(Scaled);]]></code>
+  </pou>
+</TiZiProject>

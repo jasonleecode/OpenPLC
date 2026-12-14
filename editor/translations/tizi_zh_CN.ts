@@ -724,6 +724,25 @@
     </message>
 </context>
 <context>
+    <name>DeviceDebugSession</name>
+    <message>
+        <source>No matching UCODE build. Monitoring is disabled. Build and download the current project.</source>
+        <translation>没有匹配的 UCODE 构建产物，已禁用监视。请构建并下载当前工程。</translation>
+    </message>
+    <message>
+        <source>UCODE snapshot does not match the current build.</source>
+        <translation>UCODE 快照与当前构建不匹配。</translation>
+    </message>
+    <message>
+        <source>Program identity mismatch. Download the current build first.</source>
+        <translation>程序标识不匹配，请先下载当前构建产物。</translation>
+    </message>
+    <message>
+        <source>UCODE variables are read-only.</source>
+        <translation>UCODE 变量为只读。</translation>
+    </message>
+</context>
+<context>
     <name>DownloadDialog</name>
     <message>
         <source>Download Program to PLC</source>
@@ -2452,6 +2471,14 @@ Reopen Project Settings to use the new driver.</source>
         <source>UCODE image: %1/%2 bytes, state: %3/%4 bytes, cycle: %5 ms</source>
         <translation>UCODE 镜像：%1/%2 字节，状态区：%3/%4 字节，周期：%5 ms</translation>
     </message>
+    <message>
+        <source>Double-click a UCODE diagnostic to locate its source.</source>
+        <translation>双击 UCODE 诊断信息可定位到对应的源代码或图元。</translation>
+    </message>
+    <message>
+        <source>Source changed. Rebuild to refresh diagnostics.</source>
+        <translation>源文件已改变，请重新构建以刷新诊断信息。</translation>
+    </message>
 </context>
 <context>
     <name>PlcOpenViewer</name>
@@ -3039,6 +3066,29 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>UCODE scan failed. Outputs cleared. Reset before running again.</source>
         <translation>UCODE 扫描失败，输出已清零。请复位后重新运行。</translation>
+    </message>
+</context>
+<context>
+    <name>UcodeDebug</name>
+    <message>
+        <source>UCODE execution fault</source>
+        <translation>UCODE 执行故障</translation>
+    </message>
+    <message>
+        <source>Division by zero</source>
+        <translation>除数为零</translation>
+    </message>
+    <message>
+        <source>Arithmetic overflow</source>
+        <translation>算术溢出</translation>
+    </message>
+    <message>
+        <source>SQRT input is negative</source>
+        <translation>SQRT 的输入为负数</translation>
+    </message>
+    <message>
+        <source>MUX index K=%1 outside 0..%2</source>
+        <translation>MUX 索引 K=%1 超出范围 0..%2</translation>
     </message>
 </context>
 <context>

@@ -1,6 +1,18 @@
 /* Standalone Cortex-M0 trace checker. Only for the QEMU micro:bit machine. */
 #include "tizi_resource.h"
+#include "tizi_wire.h"
+#define FIXTURE __attribute__((section(".fixtures")))
 #include "cases.h"
+
+extern const uint8_t code_end[];
+#ifndef TZ_RESOURCE_NO_MATH
+/* Freestanding single-threaded test image. Newlib libm expects errno storage. */
+int *__errno(void)
+{
+    static int error;
+    return &error;
+}
+#endif
 
 extern volatile uint32_t stack_low[], stack_high[];
 static TzResource vm;
@@ -44,19 +56,28 @@ static unsigned high_water(void)
 void run_cases(void)
 {
     for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
-        if (tz_resource_load(&vm, cases[k].image, cases[k].size, 8, 8, state, sizeof state) != TZ_RES_OK)
-            finish(1);
+        TzResourceResult result = tz_resource_load(&vm, cases[k].image, cases[k].size, 8, 8, state, sizeof state);
+#ifdef TZ_RESOURCE_NO_MATH
+        if (cases[k].image[5] == 7) {
+            if (result != TZ_RES_VERSION) finish(4);
+            continue;
+        }
+#endif
+        if (result != TZ_RES_OK) finish(1);
         for (unsigned i = 0; i < sizeof inputs; ++i) {
             uint8_t out;
-            if (!tz_resource_scan(&vm, first_ms + i * 10u, inputs[i], &out) || out != cases[k].expected[i])
+            if (!tz_resource_scan(&vm, first_ms + i * 10u, inputs[i], &out) || out != cases[k].expected[i] ||
+                tz_crc(state, vm.state_size) != cases[k].state_crc[i])
                 finish(2);
         }
     }
     unsigned peak = high_water();
-    host(4, "Cortex-M0: verified all outputs, stack watermark (B) = ");
+    host(4, "Cortex-M0: verified all outputs and state CRCs, stack watermark (B) = ");
     report(peak);
     host(4, "VM descriptor (B) = ");
     report(sizeof vm);
+    host(4, "Flash including harness, excluding fixtures (B) = ");
+    report((uintptr_t)code_end);
     finish(0);
 }
 

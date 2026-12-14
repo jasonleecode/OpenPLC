@@ -468,8 +468,8 @@ static QString conversionCall(const Elem& block, QString source, const QString& 
                               const GraphCompiler::Context& context)
 {
     source=source.toUpper();
-    if (source=="#INTEGER") source=GraphCompiler::integerProbeType(value);
-    if (source=="#REAL") source="LREAL";
+    if (source=="#INTEGER") source=g_graphLocations ? QStringLiteral("DINT") : GraphCompiler::integerProbeType(value);
+    if (source=="#REAL") source=g_graphLocations ? "REAL" : "LREAL";
     source=context.underlyingTypes.value(source,source);
     if (source=="TIME_OF_DAY") source="TOD";
     if (source=="DATE_AND_TIME") source="DT";
@@ -610,6 +610,8 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
                         inputType = def.inputs.value("IN1", def.inputs.value("IN0"));
                     if (inputType == generic) types << signalType(c.refId, c.refPort);
                 }
+                // UCODE uses single precision for untyped real constants.
+                if (g_graphLocations) types.replaceInStrings(QRegularExpression("^#REAL$"), "REAL");
                 type = GraphCompiler::unifiedType(types);
                 if (type.isEmpty()) throw QString("Block %1: cannot infer %2 result type").arg(id).arg(generic);
             }
@@ -1577,6 +1579,7 @@ static QStringList convertPou(const QDomElement& pouEl)
     QDomElement stEl = fc(body, "ST");
     if (!stEl.isNull()) {
         QString code = cdata(stEl);
+        if (g_graphLocations) out << "  (* TIZI_ST_BODY *)";
         for (const QString& ln : code.split('\n'))
             out << "  " + ln;
         for (const QString& ln : actionResult.lines)
@@ -1747,6 +1750,7 @@ static QStringList convertNativePou(const QDomElement& pouEl)
             out << ln;
     } else {
         const QString code = pouEl.firstChildElement("code").text();
+        if (g_graphLocations) out << "  (* TIZI_ST_BODY *)";
         for (const QString& ln : code.split('\n'))
             out << "  " + ln;
     }

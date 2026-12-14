@@ -32,6 +32,11 @@ def run(probe, path):
               [0, 6, 6, 3, 3, 2, 2, 0, 6, 6, 2, 2, 3], start=start)
     trace(assemble("LD I0\nTOF T0 0\nST Q0\nLD I0\nTP T1 0\nST Q1\nEND"),
           [0, 1, 1, 0, 0], [0, 3, 1, 1, 0])
+    # CTUD saturates at both limits. Edges during reset/load are consumed.
+    trace(assemble(sample("blocks")), [0,1,1,0,3,0,1,0,1,0,2,0,2,0,2,12,9,1,6,2],
+          [2,0,12,0,0,0,1,1,1,1,0,0,2,2,2,2,1,13,2,2])
+    trace(assemble("LD I0\nTON T0 0\nST Q0\nLD I0\nTON_ET T1 0 MS0\nST Q1\nEND"),
+          [1,1,0,1], [1,3,0,1])
     nested = """LD I0
 IF
     LD I1
@@ -84,6 +89,77 @@ END"""
                  "LD DINT:65536\nMUL DINT:65536", "LD TIME:2147483647\nADD TIME:1"):
         trace(assemble("LD I0\nST Q0\n" + expr + "\nEND"), [1], [], 3)
 
+    # Mixed slot, literal and CV operands. LIMIT follows matiec even for MN > MX.
+    functions = assemble("""LD I0
+CTU C0 I1 2
+LD INT:-32767
+ABS
+MIN CV0
+MAX INT:0
+LIMIT INT:0 INT:1
+EQ INT:1
+ST Q0
+LD TIME:50
+MIN TIME:30
+MAX TIME:-20
+SEL I0 TIME:-15
+LIMIT TIME:-10 TIME:20
+EQ TIME:-10
+ST Q1
+LD DINT:-2147483647
+ABS
+EQ DINT:2147483647
+ST Q2
+LD I0
+SEL I1 I2
+ST Q3
+LD CV0
+LIMIT INT:0 INT:-2
+EQ INT:-2
+ST Q4
+END""")
+    assert functions[5] == 4
+    trace(functions, [0, 1, 0, 2, 6, 3], [4, 31, 21, 4, 12, 6])
+    for kind, value in (("INT", -32768), ("DINT", -2147483648)):
+        trace(assemble(f"LD {kind}:{value}\nABS\nEND"), [0], [], 3)
+
+    # MUX evaluates its index once. Check both extremes and a full u8 table.
+    trace(assemble("LD DINT:254\nMUX " + "FALSE " * 254 + "TRUE\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD INT:0\nMUX INT:3\nEQ INT:3\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD I0\nCTU C0 I1 1\nLD CV0\nMUX CV0 INT:3\nEQ INT:3\nST Q0\nEND"),
+          [0, 1, 0, 2], [0, 1, 1, 0])
+    for index in ("INT:-1", "DINT:2", "DINT:2147483647", "DINT:-2147483648"):
+        for choices in ("I0 I1", "TIME:0 TIME:1"):
+            trace(assemble(f"LD {index}\nMUX {choices}\nEND"), [1], [], 3)
+    # Changing PT while a completed timer remains latched must not rewrite ET.
+    trace(assemble("LD I0\nTON_ET T0 10 MS0\nLD I0\nTON_ET T0 100 MS0\n"
+                   "LD MS0\nEQ TIME:10\nST Q0\nEND"), [1,1,1,0], [0,1,1,0])
+
+    for value, rounded, truncated in ((0.5, 0, 0), (-0.5, 0, 0), (1.5, 2, 1), (-1.5, -2, -1),
+                                      (2.5, 2, 2), (-2.5, -2, -2), (-32768.5, -32768, -32768)):
+        for kind in ("INT", "DINT"):
+            for op, expected in (("REAL_TO_", rounded), ("TRUNC_", truncated)):
+                trace(assemble(f"LD REAL:{value}\n{op}{kind}\nEQ {kind}:{expected}\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD DINT:16777217\nDINT_TO_REAL\nEQ REAL:16777216\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD REAL:-2147483648\nREAL_TO_DINT\nEQ DINT:-2147483648\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD INT:-32768\nINT_TO_DINT\nDINT_TO_INT\nEQ INT:-32768\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD REAL:-0.0\nEQ REAL:0\nST Q0\nLD REAL:1E-45\nGT REAL:0\nST Q1\nEND"), [0], [3])
+    trace(assemble("LD REAL:-1.5\nST F7\nLD F7\nSEL I0 REAL:0.75\nLE REAL:0\nST Q0\nEND"), [1,0], [0,1])
+    for op in ("LD REAL:1\nDIV REAL:0", "LD REAL:1\nDIV REAL:-0.0", "LD REAL:3E38\nMUL REAL:2",
+               "LD REAL:32767.5\nREAL_TO_INT", "LD REAL:-32769\nTRUNC_INT", "LD DINT:32768\nDINT_TO_INT",
+               "LD REAL:2147483648\nREAL_TO_DINT", "LD REAL:-2147483904\nTRUNC_DINT"):
+        trace(assemble(op + "\nEND"), [0], [], 3)
+
+    for value, op, expected in (("4", "SQRT", "2"), ("-0.0", "SQRT", "0"), ("0", "COS", "1"),
+                                ("-0.0", "SIN", "0"), ("0", "EXP", "1"), ("-104", "EXP", "0"),
+                                ("-103", "EXP", "1E-45"), ("-3E38", "EXP", "0")):
+        trace(assemble(f"LD REAL:{value}\n{op}\nEQ REAL:{expected}\nST Q0\nEND"), [0], [1])
+    # Adjacent binary32 inputs on either side of the overflow boundary.
+    trace(assemble("LD REAL:88.72283172607422\nEXP\nGT REAL:3.4E38\nST Q0\nEND"), [0], [1])
+    for op in ("LD REAL:88.72283935546875\nEXP", "LD REAL:3E38\nEXP", "LD REAL:-1E-45\nSQRT"):
+        trace(assemble(op + "\nEND"), [0], [], 3)
+    trace(assemble("LD I0\nIF\nLD REAL:-1\nSQRT\nEND_IF\nLD I0\nST Q0\nEND"), [0,1], [0], 3)
+
     # All banks at maximum, with the last slot in each bank used.
     maximum = assemble(arithmetic[:-3] + """LD I0
 R_TRIG E7
@@ -94,11 +170,26 @@ END""")
     assert maximum[16] == 134
     trace(maximum, [1], [191])
 
-    for invalid in ("LD W0\nADD D0", "LD D0\nST Q0", "LD INT:32768",
+    for invalid in ("LD W0\nCOS", "LD I0\nSQRT", "LD MS0\nEXP", "LD F0\nSIN F1",
+                    "LD REAL:NAN", "LD REAL:1E39", "LD REAL:1E-50", "LD F8", "LD F0\nST D0",
+                    "LD D0\nREAL_TO_INT", "LD F0\nADD TIME:0", "LD F0\nMUX F1 F2",
+                    "LD F7\nLD D7\nLD MS7\nLD W7\nLD I0\nTON T7 0",
+                    "LD I0\nMUX I0 I1", "LD MS0\nMUX W0 W1", "LD W0\nMUX",
+                    "LD D0\nMUX INT:1 DINT:2", "LD W0\nMUX TRUE W1", "LD W0\nMUX " + "I0 " * 256,
+                    "LD I0\nTON_ET T0 1 MS0\nTON_ET T0 1 MS1",
+                    "LD I0\nCTUD C0 E0 I1 I2 I3 1\nCTUD C0 E1 I1 I2 I3 2",
+                    "LD TIME:0\nABS", "LD I0\nABS", "LD I0\nSEL I1 W0",
+                    "LD INT:0\nLIMIT DINT:1 INT:2", "LD DINT:0\nSEL I1 INT:0",
+                    "LD W0\nMIN D0", "LD I0\nMAX I1", "LD W0\nADD D0", "LD D0\nST Q0", "LD INT:32768",
                     "LD TIME:1\nDIV TIME:1", "LD I0\nIF", "LD I0\nELSE",
                     "LD I0\nIF\nELSE\nELSE\nEND_IF", "LD I0\nIF\nEND_IF\nST Q0",
                     "LD I0\nR_TRIG E0\nF_TRIG E0", "LD I0\nTOF T0 2\nTP T0 3",
                     "LD I0\nCTU C0 I1 2\nCTD C0 I1 3", "LD I0\nCTU C0 I1 32768",
+                    "LD I0\nTON_ET T0 1 MS0\nLD TIME:0\nST MS0",
+                    "LD TIME:0\nST MS0\nLD I0\nTP_ET T0 1 MS0",
+                    "LD CV0\nST CV0", "LD CV8", "LD DINT:2\nADD CV0",
+                    "LD I0\nCTUD C0 E0 I1 I2 I3 1\nR_TRIG E0",
+                    "LD I0\nTON_ET T0 1 MS0\nTP_ET T1 1 MS0",
                     "LD I0\nIF\n" * 9 + "END_IF\n" * 9):
         try:
             assemble(invalid + "\nEND")
@@ -111,11 +202,85 @@ END""")
         body[offset] = value
         trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
 
+    real = assemble("LD REAL:1.0\nST F0\nLD F0\nABS\nEND")
+    assert real[5] == 6 and real[14] == 16
+    # Reseal prefixes ending inside the initialization table or instruction stream.
+    for length in range(20, len(real) - 4):
+        body = bytearray(real[:length])
+        struct.pack_into("<I", body, 8, length + 4)
+        trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
+    mixed = assemble("LD I0\nTON T7 10\nST Q0\nLD REAL:1.0\nST F7\nLD F7\nGE REAL:1\nST Q1\nEND")
+    assert mixed[14] == 0x88
+    trace(mixed, [1, 1, 0], [2, 3, 2])
+    for offset, value in ((5, 5), (14, 144), (25, 161), (29, 127), (29, 255),
+                          (31, 33), (33, 40), (34, 52), (34, 61)):
+        reject(real, offset, value)
+    for code, op in enumerate(("SQRT", "SIN", "COS", "EXP"), 61):
+        math = assemble(f"LD REAL:0\n{op}\nEND")
+        assert math[5] == 7 and math[26] == code
+        reject(math, 5, 6)
+        reject(math, 26, 65)
+        reject(math, 21, 136)  # DINT literal cannot feed a REAL function.
+    reject(assemble("LD REAL:0\nEND"), 5, 5)
+    reject(assemble("LD W0\nINT_TO_DINT\nEND"), 5, 5)
+    for bits in (0x7fc00000, 0x7f800000, 0xff800000):
+        for offset in (20, 26):
+            body = bytearray(real[:-4])
+            struct.pack_into("<I", body, offset, bits)
+            trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
+
     for offset, value in ((5, 1), (18, 9), (19, 144), (21, 24), (23, 128),
                           (30, 136), (37, 0), (37, 16), (37, 255)):
         reject(assemble(sample("branch")), offset, value)
     for offset, value in ((23, 8), (29, 0), (35, 2), (36, 12), (38, 128)):
         reject(assemble(sample("pulses")), offset, value)
+    # Repeated trigger calls update the same bit immediately, even within a scan.
+    edges = assemble("LD I0\nR_TRIG E7\nST Q0\nLD I1\nR_TRIG E7\nST Q1\nEND")
+    assert edges[5] == 3
+    trace(edges, [0,1,1,3,3,2,0,2], [0,1,1,1,0,2,0,2])
+    reject(edges, 5, 2)
+    reject(edges, 28, 14)  # R_TRIG and F_TRIG cannot alias
+    reject(edges, 29, 8)
+    reject(assemble("LD I0\nR_TRIG E0\nCTUD C0 E1 I1 I2 I3 2\nEND"), 26, 0)
+    for program in ("LD W0\nMIN W0", "LD D0\nMAX D0", "LD W0\nABS", "LD D0\nABS",
+                    "LD I0\nSEL I0 I0", "LD W0\nSEL I0 W0", "LD W0\nLIMIT W0 W0"):
+        blob = assemble(program + "\nEND")
+        reject(blob, 5, 3)
+        reject(blob, 5, 8)
+    reject(assemble("LD W0\nABS\nEND"), 22, 47)
+    reject(assemble("LD D0\nABS\nEND"), 22, 46)
+    reject(assemble("LD I0\nSEL I1 I0\nEND"), 23, 2)
+    reject(assemble("LD I0\nSEL I1 I0\nEND"), 24, 24)
+    reject(assemble("LD W0\nSEL I0 W0\nEND"), 23, 1)
+    reject(assemble("LD W0\nSEL I0 W0\nEND"), 24, 128)
+    reject(assemble("LD W0\nLIMIT W0 W0\nEND"), 24, 128)
+    reject(assemble("LD W0\nLIMIT W0 W0\nLD D0\nEND"), 23, 8)
+    reject(assemble("LD W0\nLIMIT W0 W0\nLD D0\nEND"), 24, 8)
+    mux = assemble("LD W0\nMUX INT:2 W0\nEND")
+    for offset, value in ((5, 4), (23, 0), (23, 255), (27, 128), (27, 8), (27, 16)):
+        reject(mux, offset, value)
+    bits = assemble("LD W0\nMUX I0 TRUE\nEND")
+    for offset, value in ((5, 4), (23, 0), (24, 1), (25, 26), (25, 255)):
+        reject(bits, offset, value)
+    reject(assemble("LD W0\nMUX MS0\nEND"), 21, 16)
+    timers = assemble("LD I0\nTON_ET T0 1 MS1\nTON_ET T0 2 MS1\nEND")
+    for offset, value in ((5, 4), (29, 21), (35, 0)):
+        reject(timers, offset, value)
+    counters = assemble("LD I0\nCTUD C0 E1 I1 I2 I3 1\nCTUD C0 E1 I1 I2 I3 2\nEND")
+    for offset, value in ((5, 4), (32, 0), (32, 9)):
+        reject(counters, offset, value)
+    reject(assemble("LD I0\nCTU C0 I1 1\nCTU C0 I1 2\nEND"), 27, 16)
+    blocks = assemble(sample("blocks"))
+    assert blocks[5] == 3
+    for offset, value in ((5, 2), (23, 1), (24, 8), (25, 24), (26, 24), (27, 24),
+                          (29, 128), (33, 25), (33, 152), (48, 1)):
+        reject(blocks, offset, value)
+    reject(assemble("LD I0\nTON_ET T0 1 MS0\nLD TIME:0\nST MS1\nEND"), 36, 16)
+    reject(assemble("LD TIME:0\nST MS1\nLD I0\nTON_ET T0 1 MS0\nEND"), 27, 16)
+    reject(assemble("LD CV0\nEND"), 5, 2)
+    reject(assemble("LD CV0\nST W0\nEND"), 23, 24)
+    reject(assemble("LD I0\nTON_ET T0 1 MS0\nTP_ET T1 1 MS1\nEND"), 35, 0)
+    reject(assemble("LD I0\nCTUD C0 E0 I1 I2 I3 2\nR_TRIG E1\nEND"), 31, 0)
     reject(assemble("LD INT:1\nST W0\nEND"), 25, 128)
     reject(assemble("LD I0\nIF\nLD I1\nEND_IF\nEND"), 25, 9)
     reject(assemble("LD I0\nTON T0 0\nEND"), 22, 11)  # extended op in classic profile
