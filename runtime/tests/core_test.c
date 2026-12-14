@@ -146,7 +146,7 @@ int main(void)
     assert(a.status == 0 && a.session);
     q.session = a.session;
     q.length = 9;
-    q.data[0] = TZ_MODE_RESOURCE;
+    q.data[0] = TZ_MODE_UCODE;
     tz_p32(q.data + 1, 43);
     send(TZ_DOWNLOAD_BEGIN);
     assert(a.status == TZ_UNSUPPORTED && runtime.state == TZ_STOPPED && !writes);

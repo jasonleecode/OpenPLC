@@ -1,3 +1,6 @@
+extern "C" {
+#include "../../../runtime/include/tizi_resource.h"
+}
 #include "PlcProtocol.h"
 #include "IPlcTransport.h"
 #include <QTimer>
@@ -90,6 +93,8 @@ void PlcProtocol::receiveV2(const TzMessage& a)
             return;
         }
         m_session = a.session;
+        m_diCount=a.data[11];
+        m_doCount=a.data[12];
         m_nativeFormat=a.data[15];
         m_snapshotCapacity = tz_u32(a.data + 7);
         if (m_snapshotCapacity < 2 || m_snapshotCapacity > 1024 * 1024) {
@@ -158,6 +163,14 @@ void PlcProtocol::armTimeout(int ms)
 // ─────────────────────────────────────────────────────────────────────────────
 // 公开接口
 // ─────────────────────────────────────────────────────────────────────────────
+bool PlcProtocol::validUcode(const QByteArray& data, quint8 di, quint8 dout)
+{
+    TzResource vm{};
+    uint8_t state[TZ_RESOURCE_MAX_STATE];
+    return tz_resource_load(&vm, reinterpret_cast<const uint8_t*>(data.constData()),
+                            size_t(data.size()), di, dout, state, sizeof state) == TZ_RES_OK;
+}
+
 void PlcProtocol::downloadBinary(const QByteArray& bin)
 {
     if (m_dlStep != DlStep::Idle || m_pendingCommand >= 0) {
@@ -190,12 +203,18 @@ void PlcProtocol::downloadBinary(const QByteArray& bin)
 void PlcProtocol::beginErase()
 {
     const bool xcode = m_binData.size() >= 4 && qFromLittleEndian<quint32>(m_binData.constData()) == XCODE_WASM_MAGIC;
-    if (!(m_capFlags & (xcode ? 2 : 1))) {
+    const bool ucode = m_binData.startsWith(TZ_RESOURCE_MAGIC);
+    const quint8 mode = ucode ? TZ_MODE_UCODE : xcode ? 2 : 1;
+    if (ucode && (!m_v2 || !validUcode(m_binData, m_diCount, m_doCount))) {
+        fail(tr("UCODE requires Runtime v2, a valid resource and compatible I/O."));
+        return;
+    }
+    if (!(m_capFlags & mode)) {
         fail("Target does not support this image mode");
         return;
     }
     if (m_v2) {
-        if(!xcode && ((m_nativeFormat==1 && !m_binData.startsWith("\177ELF")) ||
+        if(!xcode && !ucode && ((m_nativeFormat==1 && !m_binData.startsWith("\177ELF")) ||
                       (m_nativeFormat==2 && (m_binData.size()<24 || qFromLittleEndian<quint32>(m_binData.constData())!=USER_LOGIC_MAGIC || qFromLittleEndian<quint32>(m_binData.constData()+4)!=2)) ||
                       (m_nativeFormat!=1 && m_nativeFormat!=2))){fail("NCC image format does not match this runtime platform; no erase performed");return;}
         if (quint64(m_binData.size()) > m_flashSize) {
@@ -203,7 +222,7 @@ void PlcProtocol::beginErase()
             return;
         }
         QByteArray begin(9, 0);
-        begin[0] = xcode ? 2 : 1;
+        begin[0] = mode;
         qToLittleEndian<quint32>(m_binData.size(), begin.data() + 1);
         qToLittleEndian<quint32>(tz_crc(reinterpret_cast<const uint8_t*>(m_binData.constData()),
                                         m_binData.size()), begin.data() + 5);

@@ -4,13 +4,17 @@
 
 ---
 
+## UCODE 模式
+
+在 Project Settings 选择 Linux 和 UCODE，即可将单个 ST 或 LD 程序编译为 `.tzr`。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
+
 ## 功能特性
 
 - **多语言编辑器**：梯形图（LD）图形编辑、ST/IL 文本编辑（含语法高亮）、FBD/SFC 图形编辑（支持边界见 docs）
 - **PLCopen XML 兼容**：可直接打开 Beremiz 导出的 `.xml` 项目文件
-- **完整编译流水线**：PLCopen → ST → matiec iec2c → C 代码 → NCC/XCODE 目标产物
-- **双模式编译**：NCC（原生机器码）/ XCODE（WebAssembly 字节码）
-- **SmartSim 双后端仿真**：NCC 原生执行，XCODE 通过 WAMR 执行字节码；支持 20 种标量、多资源/实例监视、扫描内强制、暂停/单步、条件暂停、趋势和 LD/FBD/SFC 在线显示；真实 Serial/TCP 调试、程序身份校验及设备升级要求见 [Debug 说明](../docs/editor-debug.md)。XCODE 依赖本机 WASI-SDK 和 WAMR，见 [工具说明](tools/README.md)
+- **NCC 和 XCODE 编译流程**：PLCopen → ST → matiec iec2c → C 代码 → NCC/XCODE 目标产物
+- **编译模式**：UCODE（通用字节码）/ NCC（原生机器码）/ XCODE（WebAssembly 字节码）
+- **SmartSim 的 NCC 和 XCODE 仿真**：NCC 原生执行，XCODE 通过 WAMR 执行字节码；支持 20 种标量、多资源/实例监视、扫描内强制、暂停/单步、条件暂停、趋势和 LD/FBD/SFC 在线显示；真实 Serial/TCP 调试、程序身份校验及设备升级要求见 [Debug 说明](../docs/editor-debug.md)。XCODE 依赖本机 WASI-SDK 和 WAMR，见 [工具说明](tools/README.md)
 - **Driver 架构**：通过 `driver.json` 描述目标硬件，一个文件配置编译器、链接脚本、模板
 - **下载支持**：通过串口 / TCP 将编译产物下载到 PLC 设备的 B 区
 - **Undo/Redo**：图形编辑器支持完整的撤销/重做历史
@@ -85,7 +89,7 @@ CMake 调用 `lrelease` 并将生成的 QM 文件嵌入程序。Qt 安装目录�
 
 ## 编译流水线
 
-项目编译分 5 步（Build 按钮触发）：
+点击 Build 后，UCODE 在前两步完成后直接调用 `tools/tizi_ucode.py`，生成 `plc_program.tzr` 和 `plc_program.map.json`。NCC 和 XCODE 继续执行第 3～5 步。
 
 ```
 1. StGenerator::fromXml()   PLCopen XML → IEC 61131-3 ST 文本
@@ -116,8 +120,9 @@ include/             平台专用头文件 (嵌入式平台)
 ```json
 {
   "name": "Linux x86_64",
-  "mode": ["NCC", "XCODE"],        // 硬件支持的模式（字符串=单一，数组=多选）
+  "mode": ["UCODE", "NCC", "XCODE"],
   "compiler": {
+    "ucode": {"max_image_bytes": 4096, "max_state_bytes": 134, "di_count": 4, "do_count": 4},
     "ncc": {
       "cc": "gcc",
       "cflags": ["-w"],

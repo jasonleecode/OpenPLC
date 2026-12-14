@@ -1,3 +1,9 @@
+#ifndef Q_MOC_RUN
+extern "C" {
+#include "../../runtime/include/tizi_resource.h"
+}
+#endif
+#include <QCryptographicHash>
 #include <QtTest>
 #include <QTreeWidget>
 #include <QTextBrowser>
@@ -55,6 +61,7 @@
 #include <QTabBar>
 #include <QtEndian>
 #include "../src/comm/DownloadDialog.h"
+#include "../src/comm/PlcProtocol.h"
 #include "../src/comm/DeviceDebugSession.h"
 #include "../src/utils/UndoStack.h"
 #include "../src/core/compiler/StGenerator.h"
@@ -148,6 +155,7 @@ private slots:
     void sfcEditing();
     void xcodeBuild();
     void runtimeBuild();
+    void ucodeBuild();
     void smartSimBackends();
     void smartSimConnection();
     void debugReliability();
@@ -2455,4 +2463,150 @@ void EditorPersistenceTest::runtimeBuild(){
         artifacts[mode]=w.m_lastBuildOutput;
     }
     write(dir+"/artifacts.json",QJsonDocument(artifacts).toJson());
+}
+
+void EditorPersistenceTest::ucodeBuild()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    for (const QString lang : QStringList{"st", "ld"}) {
+        const QString path = tmp.filePath(lang + ".tizi");
+        QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_latch_" + lang + ".tizi", path));
+        MainWindow w;
+        QVERIFY(w.m_projectManager->openProject(path));
+        QScopedPointer<QWidget> props(w.createProjectPropertiesWidget());
+        auto *mode = props->findChild<QComboBox*>("projectBuildMode");
+        QVERIFY(mode);
+        QCOMPARE(mode->itemText(0), QString("UCODE"));
+        QCOMPARE(mode->currentText(), QString("UCODE"));
+        w.openPouTab(w.m_project->pous.first());
+        w.m_monitorEnabled = true;
+        w.buildProject();
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+        ProjectModel saved;
+        QVERIFY(saved.loadFromFile(path));
+        QCOMPARE(saved.mode, QString("UCODE"));
+        QCOMPARE(saved.pous.first()->graphicalXml, w.m_project->pous.first()->graphicalXml);
+        const auto data = read(w.m_lastBuildOutput);
+        const auto map = QJsonDocument::fromJson(read(QFileInfo(w.m_lastBuildOutput).absolutePath()
+                                                       + "/plc_program.map.json")).object();
+        QCOMPARE(map["sha256"].toString().toLatin1(), QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+        QCOMPARE(map["period_ms"].toInt(), 10);
+        bool timerNode = false;
+        for (auto position : map["instructions"].toArray()) {
+            QVERIFY(position.toObject()["line"].toInt() > 0);
+            timerNode |= position.toObject()["node"].toInt() == 8;
+        }
+        QCOMPARE(timerNode, lang == "ld");
+        DownloadDialog dialog;
+        QVERIFY(dialog.validateBinary(w.m_lastBuildOutput, data));
+        auto corrupt = data;
+        corrupt[20] = char(corrupt.at(20) ^ 1);
+        chooseMessage(QMessageBox::Ok);
+        QVERIFY(!dialog.validateBinary(w.m_lastBuildOutput, corrupt));
+        dialog.setBinaryPath(w.m_lastBuildOutput, QByteArray(64, '0'));
+        chooseMessage(QMessageBox::Ok);
+        QVERIFY(!dialog.validateBinary(w.m_lastBuildOutput, data));
+        dialog.setBinaryPath(w.m_lastBuildOutput, map["sha256"].toString().toLatin1());
+        dialog.setTargetUri("tcp://127.0.0.1:6699?protocol=legacy");
+        chooseMessage(QMessageBox::Ok);
+        QVERIFY(!dialog.validateBinary(w.m_lastBuildOutput, data));
+        dialog.setTargetUri("tcp://127.0.0.1:6699");
+        dialog.setAllowedModes(3);
+        chooseMessage(QMessageBox::Ok);
+        QVERIFY(!dialog.validateBinary(w.m_lastBuildOutput, data));
+        QVERIFY(!PlcProtocol::validUcode(data, 1, 4));
+
+        TzResource vm{};
+        uint8_t state[TZ_RESOURCE_MAX_STATE], out = 0;
+        QCOMPARE(tz_resource_load(&vm, reinterpret_cast<const uint8_t*>(data.constData()), data.size(),
+                                  4, 4, state, sizeof(state)), TZ_RES_OK);
+        QCOMPARE(int(vm.state_size), map["state_bytes"].toInt());
+        const uint8_t inputs[] = {1, 0, 0, 3, 0}, expected[] = {1, 1, 3, 0, 0};
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(tz_resource_scan(&vm, (i+1)*vm.period_ms, inputs[i], &out));
+            QCOMPARE(out, expected[i]);
+        }
+        const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+        if (!dir.isEmpty()) write(dir + "/" + lang + ".tzr", data);
+
+        w.openSmartSim();
+        w.downloadProject();
+        auto* sim = w.m_smartSimWindow;
+        QVERIFY2(sim && sim->programReady(), qPrintable(w.m_plcLogEdit->toPlainText()));
+        QCOMPARE(sim->debugSymbols()["sha256"], map["sha256"]);
+        auto variable = [&w](const QString& name) -> int {
+            for (const auto& value : w.m_lastDebugValues)
+                if (value.name.endsWith("." + name)) return value.value.toBool();
+            return -1;
+        };
+        auto toggle = [sim](int index) {
+            for (auto* label : sim->findChildren<QLabel*>())
+                if (label->property("simDiIndex").isValid() && label->property("simDiIndex").toInt() == index) {
+                    QTest::mouseClick(label, Qt::LeftButton);
+                    return;
+                }
+            QFAIL("missing input LED");
+        };
+        int previous = 0;
+        for (int i = 0; i < 5; ++i) {
+            for (int bit = 0; bit < 2; ++bit)
+                if ((previous ^ inputs[i]) & (1 << bit)) toggle(bit);
+            previous = inputs[i];
+            QCOMPARE(variable("START"), inputs[i] & 1);
+            QVERIFY(sim->stepProgram());
+            QCOMPARE(variable("HOLD"), expected[i] & 1);
+            QCOMPARE(variable("MOTOR"), expected[i] & 1);
+            QCOMPARE(variable("DELAYED"), expected[i] >> 1);
+            if (lang == "ld") {
+                QCOMPARE(variable("TIZI_DEBUG_2"), inputs[i] & 1);
+                QCOMPARE(variable("TIZI_DEBUG_3"), i ? expected[i-1] & 1 : 0);
+                QCOMPARE(variable("TIZI_DEBUG_4"), expected[i] & 1);
+                QCOMPARE(variable("TIZI_DEBUG_8_Q"), expected[i] >> 1);
+                QCOMPARE(variable("TIZI_DEBUG_9"), expected[i] >> 1);
+                auto* scene = w.m_sceneMap.value(w.m_project->pous.first());
+                QVERIFY(scene);
+                const auto area = scene->itemsBoundingRect().adjusted(-20, -20, 20, 25).toAlignedRect();
+                QImage frame(area.size(), QImage::Format_RGB32);
+                frame.fill(Qt::white);
+                QPainter painter(&frame);
+                scene->render(&painter, QRectF(frame.rect()), QRectF(area));
+                painter.end();
+                if (!dir.isEmpty()) QVERIFY(frame.save(dir + QString("/ld-scan-%1.png").arg(i+1)));
+                // The Q1 coil outline follows the delayed output.
+                auto* coil = item<CoilItem>(*scene, 9);
+                QVERIFY(coil);
+                const auto bounds = coil->sceneBoundingRect().adjusted(-5, -5, 5, 5).toAlignedRect()
+                                    .translated(-area.topLeft()).intersected(frame.rect());
+                int green = 0;
+                for (int y = bounds.top(); y <= bounds.bottom(); ++y)
+                    for (int x = bounds.left(); x <= bounds.right(); ++x)
+                        if (frame.pixelColor(x,y) == QColor("#16a34a")) ++green;
+                QCOMPARE(green > 20, bool(expected[i] & 2));
+            }
+        }
+        toggle(0);
+        QVERIFY(sim->runProgram());
+        QTRY_COMPARE(variable("DELAYED"), 1);
+        sim->pauseProgram();
+        toggle(1);
+        QTest::qWait(40);
+        QCOMPARE(variable("MOTOR"), 0);
+        QCOMPARE(variable("HOLD"), 1);
+        QVERIFY(sim->resetProgram());
+        QCOMPARE(variable("MOTOR"), 0);
+        w.downloadProject();
+        QVERIFY(sim->programReady());
+        QCOMPARE(variable("START"), 0);
+        QCOMPARE(variable("DELAYED"), 0);
+        w.m_project->pous.first()->variables[0].address = "%IX0.4";
+        w.m_project->markDirty();
+        QVERIFY(!sim->stepProgram());
+        QVERIFY(w.m_lastDebugValues.isEmpty());
+        w.buildProject();
+        QVERIFY(w.m_lastBuildOutput.isEmpty());
+        w.downloadProject();
+        QVERIFY(!sim->programReady());
+        QVERIFY2(w.m_consoleEdit->toPlainText().contains("DI:"), qPrintable(w.m_consoleEdit->toPlainText()));
+    }
 }

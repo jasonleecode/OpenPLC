@@ -786,10 +786,6 @@
         <translation>选择二进制文件</translation>
     </message>
     <message>
-        <source>PLC Download Images (*.bin *.xcode.bin *.so);;All Files (*)</source>
-        <translation>PLC 下载镜像 (*.bin *.xcode.bin *.so);;所有文件 (*)</translation>
-    </message>
-    <message>
         <source>(no ports found)</source>
         <translation>（未找到端口）</translation>
     </message>
@@ -820,10 +816,6 @@
     <message>
         <source>Abort</source>
         <translation>中止</translation>
-    </message>
-    <message>
-        <source>Unsupported download file. Select an NCC .so host module, ARM .bin image, or .xcode.bin bytecode image.</source>
-        <translation>不支持此下载文件。请选择 NCC 主机模块 .so、ARM 镜像 .bin 或字节码镜像 .xcode.bin。</translation>
     </message>
     <message>
         <source>Selected target does not support this image mode.</source>
@@ -900,6 +892,22 @@ Runtime is stopped; use Run to start.</source>
     <message>
         <source>[%1] FAILED: %2</source>
         <translation>[%1] 失败：%2</translation>
+    </message>
+    <message>
+        <source>PLC Download Images (*.tzr *.bin *.xcode.bin *.so);;All Files (*)</source>
+        <translation>PLC 下载镜像 (*.tzr *.bin *.xcode.bin *.so);;所有文件 (*)</translation>
+    </message>
+    <message>
+        <source>Unsupported download file. Select a UCODE .tzr, NCC .so or .bin, or XCODE .xcode.bin file.</source>
+        <translation>不支持此下载文件。请选择 UCODE .tzr、NCC .so 或 .bin、XCODE .xcode.bin 文件。</translation>
+    </message>
+    <message>
+        <source>UCODE requires Runtime v2 and a valid .tzr file.</source>
+        <translation>UCODE 需要 Runtime v2 和有效的 .tzr 文件。</translation>
+    </message>
+    <message>
+        <source>Build output changed. Rebuild before downloading.</source>
+        <translation>构建产物已改变，请重新构建后再下载。</translation>
     </message>
 </context>
 <context>
@@ -2412,6 +2420,38 @@ Reopen Project Settings to use the new driver.</source>
         <source>Invalid condition value</source>
         <translation>条件值无效</translation>
     </message>
+    <message>
+        <source>[ 1/3 ] Generating IEC 61131-3 ST ...</source>
+        <translation>[ 1/3 ] 正在生成 IEC 61131-3 ST ...</translation>
+    </message>
+    <message>
+        <source>UCODE currently supports one ST or LD program.</source>
+        <translation>UCODE 目前仅支持单个 ST 或 LD 程序。</translation>
+    </message>
+    <message>
+        <source>[ 2/3 ] Validating ST (iec2iec) ...</source>
+        <translation>[ 2/3 ] 正在校验 ST (iec2iec) ...</translation>
+    </message>
+    <message>
+        <source>Invalid UCODE driver limits.</source>
+        <translation>UCODE 驱动容量配置无效。</translation>
+    </message>
+    <message>
+        <source>[ 3/3 ] Compiling ST to UCODE ...</source>
+        <translation>[ 3/3 ] 正在将 ST 编译为 UCODE ...</translation>
+    </message>
+    <message>
+        <source>UCODE compilation failed: %1</source>
+        <translation>UCODE 编译失败：%1</translation>
+    </message>
+    <message>
+        <source>UCODE resource failed validation.</source>
+        <translation>UCODE 资源校验失败。</translation>
+    </message>
+    <message>
+        <source>UCODE image: %1/%2 bytes, state: %3/%4 bytes, cycle: %5 ms</source>
+        <translation>UCODE 镜像：%1/%2 字节，状态区：%3/%4 字节，周期：%5 ms</translation>
+    </message>
 </context>
 <context>
     <name>PlcOpenViewer</name>
@@ -2546,6 +2586,13 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>Add Wire Bends</source>
         <translation>添加连线折点</translation>
+    </message>
+</context>
+<context>
+    <name>PlcProtocol</name>
+    <message>
+        <source>UCODE requires Runtime v2, a valid resource and compatible I/O.</source>
+        <translation>UCODE 需要 Runtime v2、有效的资源及兼容的 I/O。</translation>
     </message>
 </context>
 <context>
@@ -2984,6 +3031,14 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>Disconnected</source>
         <translation>未连接</translation>
+    </message>
+    <message>
+        <source>Build the current UCODE project before downloading to SmartSim.</source>
+        <translation>请先构建当前 UCODE 工程，再下载到 SmartSim。</translation>
+    </message>
+    <message>
+        <source>UCODE scan failed. Outputs cleared. Reset before running again.</source>
+        <translation>UCODE 扫描失败，输出已清零。请复位后重新运行。</translation>
     </message>
 </context>
 <context>

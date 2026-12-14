@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble TiZi resource instructions (experimental, not general IEC IL)."""
+"""Assemble TiZi UCODE instructions (.tzil) into a Resource file (.tzr)."""
 import argparse
 from pathlib import Path
 import re

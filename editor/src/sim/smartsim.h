@@ -6,6 +6,7 @@
 #include <QVariant>
 #include <QVector>
 #include <QWidget>
+#include <memory>
 
 #include "simdebugsession.h"
 
@@ -25,7 +26,7 @@ public:
     bool programReady() const { return m_programLoaded && m_runtimeReady && m_debugValid; }
 
 public slots:
-    bool downloadProgram();
+    bool downloadProgram(const QByteArray& image = {}, const QJsonObject& mapping = {});
     bool runProgram();
     void stopProgram();
     bool resetProgram();
@@ -62,6 +63,11 @@ private:
     QWidget* createDigitalPanel(const QString& title, bool output);
     QWidget* createAnalogPanel(const QString& title, bool output);
 
+    struct UcodeSimulation;
+    std::unique_ptr<UcodeSimulation> m_ucode;
+    bool loadUcode(const QByteArray& image, const QJsonObject& mapping);
+    bool scanUcode();
+    void publishUcode();
     bool ensureSimulator();
     QByteArray fingerprint() const;
     bool checkProgram();

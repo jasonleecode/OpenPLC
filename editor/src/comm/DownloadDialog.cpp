@@ -1,4 +1,5 @@
 #include <QUrl>
+#include <QCryptographicHash>
 #include <QUrlQuery>
 #include "DownloadDialog.h"
 #include "IPlcTransport.h"
@@ -33,8 +34,10 @@ DownloadDialog::DownloadDialog(QWidget* parent)
     setupUi();
 }
 
-void DownloadDialog::setBinaryPath(const QString& path)
+void DownloadDialog::setBinaryPath(const QString& path, const QByteArray& expectedSha256)
 {
+    m_buildPath = path;
+    m_expectedSha256 = expectedSha256;
     m_binPathEdit->setText(path);
 }
 
@@ -166,7 +169,7 @@ void DownloadDialog::onBrowse()
 {
     QString path = QFileDialog::getOpenFileName(
         this, tr("Select Binary File"), QString(),
-        tr("PLC Download Images (*.bin *.xcode.bin *.so);;All Files (*)"));
+        tr("PLC Download Images (*.tzr *.bin *.xcode.bin *.so);;All Files (*)"));
     if (!path.isEmpty())
         m_binPathEdit->setText(path);
 }
@@ -298,6 +301,8 @@ DownloadDialog::inferBinaryKind(const QString& path, const QByteArray& data) con
     const QString suffix = QFileInfo(path).fileName().toLower();
     const quint32 magic = readLe32(data, 0);
 
+    if (suffix.endsWith(".tzr") || data.startsWith("TZRS"))
+        return BinaryKind::UcodeImage;
     if (suffix.endsWith(".xcode.bin") || magic == PlcProtocol::XCODE_WASM_MAGIC)
         return BinaryKind::XcodeImage;
     if (suffix.endsWith(".bin") || data.startsWith("\177ELF") || magic == PlcProtocol::USER_LOGIC_MAGIC)
@@ -307,14 +312,20 @@ DownloadDialog::inferBinaryKind(const QString& path, const QByteArray& data) con
 
 bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
 {
+    if (path == m_buildPath && !m_expectedSha256.isEmpty() &&
+        QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex() != m_expectedSha256) {
+        QMessageBox::critical(this, tr("Download"), tr("Build output changed. Rebuild before downloading."));
+        return false;
+    }
     const BinaryKind kind = inferBinaryKind(path, data);
     if (kind == BinaryKind::Unknown) {
         QMessageBox::critical(this, tr("Download"),
-            tr("Unsupported download file. Select an NCC .so host module, ARM .bin image, or .xcode.bin bytecode image."));
+            tr("Unsupported download file. Select a UCODE .tzr, NCC .so or .bin, or XCODE .xcode.bin file."));
         return false;
     }
 
-    if (!(m_allowedModes & (kind==BinaryKind::XcodeImage ? 2 : 1))) {
+    const int mode = kind == BinaryKind::UcodeImage ? TZ_MODE_UCODE : kind == BinaryKind::XcodeImage ? 2 : 1;
+    if (!(m_allowedModes & mode)) {
         QMessageBox::critical(this,tr("Download"),tr("Selected target does not support this image mode.")); return false;
     }
     if (quint64(data.size()) > m_imageLimit) {
@@ -326,6 +337,11 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
         return false;
     }
 
+    if (kind == BinaryKind::UcodeImage) {
+        if (!m_legacy && PlcProtocol::validUcode(data)) return true;
+        QMessageBox::critical(this, tr("Download"), tr("UCODE requires Runtime v2 and a valid .tzr file."));
+        return false;
+    }
     if (kind == BinaryKind::NccImage) {
         const quint32 magic = readLe32(data, 0);
         if(!m_legacy && data.startsWith("\177ELF") && data.size()>=64)return true;

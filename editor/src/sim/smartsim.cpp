@@ -1,3 +1,7 @@
+extern "C" {
+#include "../../../runtime/include/tizi_resource.h"
+}
+#include <QtEndian>
 #include "../app/UiLanguage.h"
 #include "smartsim.h"
 
@@ -84,6 +88,113 @@ QString moduleStyle()
 }
 }
 
+struct SmartSimWidget::UcodeSimulation {
+    QByteArray image;
+    TzResource vm{};
+    uint8_t state[TZ_RESOURCE_MAX_STATE]{};
+    uint8_t inputs = 0, outputs = 0;
+    bool fault = false;
+    QString prefix;
+    QJsonObject symbols, probes;
+    uint8_t oldMemory = 0, oldOutputs = 0, sampledInputs = 0;
+
+    bool bit(const QString& address, bool before) const {
+        const int index = address.right(1).toInt();
+        if (index < 0 || index > 7) return false;
+        const auto bank = address.left(1);
+        // Q in the logic image survives pause even though the physical outputs are off.
+        const auto bits = bank == "I" ? sampledInputs
+                        : bank == "Q" ? (before ? oldOutputs : state[0])
+                                      : (before ? oldMemory : state[1]);
+        return bits & (1 << index);
+    }
+};
+
+bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mapping)
+{
+    auto sim = std::make_unique<UcodeSimulation>();
+    sim->image = image;
+    if (mapping["sha256"].toString().toLatin1() != QCryptographicHash::hash(image, QCryptographicHash::Sha256).toHex() ||
+        tz_resource_load(&sim->vm, reinterpret_cast<const uint8_t*>(sim->image.constData()), image.size(),
+                         8, 8, sim->state, sizeof(sim->state)) != TZ_RES_OK) {
+        appendLog(tr("Build the current UCODE project before downloading to SmartSim."));
+        return false;
+    }
+    sim->symbols = mapping["symbols"].toObject();
+    sim->probes = mapping["probes"].toObject();
+    sim->prefix = mapping["instance"].toString() + ".";
+    m_symbols = {{"instances", QJsonArray{QJsonObject{{"path", mapping["instance"]}, {"pou", mapping["program"]}}}},
+                 {"sha256", mapping["sha256"]}};
+    m_cycleMs = sim->vm.period_ms;
+    m_ucode = std::move(sim);
+    return true;
+}
+
+bool SmartSimWidget::scanUcode()
+{
+    if (!m_ucode || m_ucode->fault || !m_debugValid) return false;
+    if (m_project->isDirty()) {
+        checkProgram();
+        return false;
+    }
+    QElapsedTimer elapsed;
+    elapsed.start();
+    auto& sim = *m_ucode;
+    sim.oldMemory = sim.state[1];
+    sim.oldOutputs = sim.state[0];
+    sim.sampledInputs = sim.inputs;
+    if (!tz_resource_scan(&sim.vm, quint32((m_tick + 1) * m_cycleMs), sim.inputs, &sim.outputs)) {
+        sim.fault = true;
+        sim.outputs = 0;
+        setRunState(RunState::Stopped);
+        appendLog(tr("UCODE scan failed. Outputs cleared. Reset before running again."));
+        publishUcode();
+        return false;
+    }
+    ++m_tick;
+    m_scanTimeUs = int(elapsed.nsecsElapsed() / 1000);
+    updateStatusLabels();
+    publishUcode();
+    return true;
+}
+
+void SmartSimWidget::publishUcode()
+{
+    const auto& sim = *m_ucode;
+    QVector<SimDebugValue> values;
+    for (auto it = sim.symbols.begin(); it != sim.symbols.end(); ++it) {
+        const auto spec = it.value().toArray();
+        const auto type = spec.at(0).toString(), addr = spec.at(1).toString();
+        if (addr.isEmpty()) continue;
+        const int index = addr.back().digitValue();
+        if (index < 0 || index >= 8) continue;
+        const auto bank = addr.chopped(1);
+        QVariant value;
+        if (bank == "I" || bank == "Q" || bank == "M") {
+            const auto bits = bank == "I" ? sim.inputs : bank == "Q" ? sim.outputs : sim.state[1];
+            value = bool(bits & (1 << index));
+        } else if (bank == "W" || bank == "D" || bank == "MS") {
+            const int slot = bank == "W" ? 0 : bank == "D" ? 1 : 2;
+            const int offset = sim.vm.offsets[slot];
+            if (offset + (index + 1) * (slot == 0 ? 2 : 4) > sim.vm.state_size) continue;
+            const auto* base = sim.state + offset;
+            const auto number = slot == 0 ? qFromLittleEndian<qint16>(base + 2*index)
+                                          : qFromLittleEndian<qint32>(base + 4*index);
+            value = slot == 2 ? qint64(number) * 1000000 : qint64(number);
+        } else continue; // Function block instances expose individual output ports.
+        values.append({sim.prefix + it.key(), type, value, false});
+    }
+    if (m_tick && !sim.fault) {
+        for (auto it = sim.probes.begin(); it != sim.probes.end(); ++it) {
+            const auto probe = it.value().toObject();
+            const bool value = probe.contains("constant") ? probe["constant"].toBool()
+                : sim.bit(probe["address"].toString(), probe["before"].toBool()) != probe["inverted"].toBool();
+            values.append({sim.prefix + it.key(), "BOOL", value, false});
+        }
+    }
+    handleRuntimeVariables(values);
+}
+
 SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
     : QWidget(parent)
     , m_project(project)
@@ -102,9 +213,9 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
         "QProgressBar::chunk { background: #2f7dba; border-radius: 3px; }");
 
     m_scanTimer = new QTimer(this);
-    m_scanTimer->setInterval(m_cycleMs);
+    m_scanTimer->setTimerType(Qt::PreciseTimer);
     connect(m_scanTimer, &QTimer::timeout, this, [this] {
-        requestVariables();
+        if (m_ucode) scanUcode();
     });
 
     m_pollTimer = new QTimer(this);
@@ -177,7 +288,7 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
         m_stepButton->setText(tr("Step"));
         m_programText->setText(m_programName.isEmpty() ? tr("Program: <none>") : tr("Program: %1").arg(m_programName));
         if (!m_loadedMode.isEmpty())
-            m_runtimeText->setText(m_loadedMode == "XCODE" ? "XCODE / WASM" : tr("NCC / Native"));
+            m_runtimeText->setText(m_ucode ? "UCODE" : m_loadedMode == "XCODE" ? "XCODE / WASM" : tr("NCC / Native"));
         updateStatusLabels();
     });
     appendLog(tr("SmartSim panel ready."));
@@ -189,7 +300,7 @@ SmartSimWidget::~SmartSimWidget()
     emit simulationConnectionChanged(false);
 }
 
-bool SmartSimWidget::downloadProgram()
+bool SmartSimWidget::downloadProgram(const QByteArray& image, const QJsonObject& mapping)
 {
     if (!m_project || m_project->filePath.isEmpty()) {
         appendLog(tr("project must be saved before downloading to SmartSim."));
@@ -197,7 +308,12 @@ bool SmartSimWidget::downloadProgram()
     }
 
     stopRuntime();
-    m_programLoaded = false;
+    m_programLoaded = m_debugValid = m_runtimeReady = false;
+    m_ucode.reset();
+    m_symbols = {};
+    m_cycleMs = 10;
+    handleRuntimeVariables({});
+    emit debugValidityChanged(false, {});
     m_simBinary.clear();
     m_programName.clear();
     if (m_programText)
@@ -208,11 +324,12 @@ bool SmartSimWidget::downloadProgram()
     updateStatusLabels();
 
     appendLog(tr("downloading project to SmartSim..."));
-    if (!buildSimulator())
+    const bool loaded = m_project->mode == "UCODE" ? loadUcode(image, mapping) : buildSimulator();
+    if (!loaded)
         return false;
 
     m_loadedMode=m_project->mode;
-    m_runtimeText->setText(m_loadedMode=="XCODE" ? "XCODE / WASM" : tr("NCC / Native"));
+    m_runtimeText->setText(m_ucode ? "UCODE" : m_loadedMode=="XCODE" ? "XCODE / WASM" : tr("NCC / Native"));
     m_programLoaded = true;m_loadedFingerprint=fingerprint();
     if (m_programText) {
         QString programName = m_project->projectName.trimmed();
@@ -222,7 +339,13 @@ bool SmartSimWidget::downloadProgram()
         m_programText->setText(tr("Program: %1").arg(programName));
     }
     appendLog(tr("program downloaded to SmartSim."));
-    if (!startRuntimeProcess()) {m_programLoaded=false;return false;}
+    if (m_ucode) {
+        m_runtimeReady = m_debugValid = true;
+        emit simulationConnectionChanged(true);
+        emit debugValidityChanged(true, {});
+        m_pollTimer->start();
+        publishUcode();
+    } else if (!startRuntimeProcess()) {m_programLoaded=false;return false;}
 
     setRunState(RunState::Stopped);
     requestVariables();
@@ -234,6 +357,12 @@ bool SmartSimWidget::runProgram()
     if (!ensureSimulator())
         return false;
 
+    if (m_ucode) {
+        if (m_ucode->fault) return false;
+        setRunState(RunState::Running);
+        m_scanTimer->start(m_cycleMs);
+        return true;
+    }
     m_debugSession->requestCommand(QJsonObject{{"cmd", "start"}, {"intervalMs", m_cycleMs}});
     m_pollTimer->start();
     appendLog(tr("Start requested."));
@@ -242,34 +371,60 @@ bool SmartSimWidget::runProgram()
 
 void SmartSimWidget::stopProgram() {
     if(!m_runtimeReady)return;
+    if (m_ucode) {
+        m_ucode->outputs = 0;
+        setRunState(RunState::Stopped);
+        publishUcode();
+        return;
+    }
     m_debugSession->requestCommand({{"cmd","stop"}});requestVariables();
 }
 void SmartSimWidget::pauseProgram() {
     if(!m_runtimeReady)return;
+    if (m_ucode) {
+        m_ucode->outputs = 0;
+        setRunState(RunState::Paused);
+        publishUcode();
+        return;
+    }
     m_debugSession->requestCommand({{"cmd","pause"}});requestVariables();
 }
 bool SmartSimWidget::resetProgram() {
     if(!ensureSimulator())return false;
+    if (m_ucode) {
+        tz_resource_reset(&m_ucode->vm);
+        m_ucode->fault = false;
+        m_ucode->outputs = 0;
+        m_tick = m_scanTimeUs = 0;
+        setRunState(RunState::Stopped);
+        publishUcode();
+        return true;
+    }
     m_debugSession->requestCommand({{"cmd","reset"}});requestVariables();return true;
 }
 bool SmartSimWidget::stepProgram() {
     if(!ensureSimulator())return false;
+    if (m_ucode) {
+        if (m_state == RunState::Running || !scanUcode()) return false;
+        setRunState(RunState::Paused);
+        return true;
+    }
     m_debugSession->requestCommand({{"cmd","step"}});requestVariables();return true;
 }
 void SmartSimWidget::writeVariable(const QString& name,const QVariant& value) {
-    if(!ensureSimulator())return;
+    if(m_ucode || !ensureSimulator())return;
     m_debugSession->writeVariable(name,value);requestVariables();
 }
 void SmartSimWidget::setTraceVariables(const QStringList& names) {
-    if(ensureSimulator())m_debugSession->setTraceVariables(names);
+    if(!m_ucode && ensureSimulator())m_debugSession->setTraceVariables(names);
 }
 void SmartSimWidget::setPauseCondition(const QString& name,const QString& op,const QVariant& value) {
-    if(ensureSimulator())m_debugSession->requestCommand({{"cmd","setCondition"},{"name",name},{"op",op},{"value",QJsonValue::fromVariant(value)}});
+    if(!m_ucode && ensureSimulator())m_debugSession->requestCommand({{"cmd","setCondition"},{"name",name},{"op",op},{"value",QJsonValue::fromVariant(value)}});
 }
 
 void SmartSimWidget::forceVariable(const QString& name, const QVariant& value)
 {
-    if (!m_debugSession || name.isEmpty() || !ensureSimulator())
+    if (m_ucode || !m_debugSession || name.isEmpty() || !ensureSimulator())
         return;
 
     m_debugSession->forceVariable(name, value);
@@ -279,7 +434,7 @@ void SmartSimWidget::forceVariable(const QString& name, const QVariant& value)
 
 void SmartSimWidget::releaseVariable(const QString& name)
 {
-    if (!m_debugSession || name.isEmpty() || !ensureSimulator())
+    if (m_ucode || !m_debugSession || name.isEmpty() || !ensureSimulator())
         return;
 
     m_debugSession->releaseVariable(name);
@@ -487,7 +642,9 @@ QByteArray SmartSimWidget::fingerprint() const {
 bool SmartSimWidget::checkProgram() {
     const bool valid=m_programLoaded && m_project && !m_project->isDirty() && !m_loadedFingerprint.isEmpty() && fingerprint()==m_loadedFingerprint;
     if(!valid && m_debugValid) {
-        m_debugValid=false;handleRuntimeVariables({});emit traceUpdated({});m_debugSession->requestCommand({{"cmd","stop"}});
+        m_debugValid=false;handleRuntimeVariables({});emit traceUpdated({});
+        if (m_ucode) setRunState(RunState::Stopped);
+        else m_debugSession->requestCommand({{"cmd","stop"}});
         emit debugValidityChanged(false, tr("Program changed. Save and download before debugging."));
         appendLog(tr("Program changed. Save and download before debugging."));
     }
@@ -496,6 +653,7 @@ bool SmartSimWidget::checkProgram() {
 
 bool SmartSimWidget::ensureSimulator()
 {
+    if (m_ucode) return checkProgram() && m_debugValid;
     if(m_project && !m_loadedMode.isEmpty() && m_loadedMode!=m_project->mode) {
         appendLog(tr("Project mode changed. Download again to switch simulation backend.")); return false;
     }
@@ -778,6 +936,7 @@ void SmartSimWidget::sendCommand(const QJsonObject& command)
 
 void SmartSimWidget::requestVariables()
 {
+    if (m_ucode) { checkProgram(); return; }
     if (!m_process || m_process->state() != QProcess::Running)
         return;
     if(checkProgram())m_debugSession->requestStatusAndValues();
@@ -850,6 +1009,12 @@ void SmartSimWidget::handleRuntimeVariables(const QVector<SimDebugValue>& vars)
     setAnalog(m_aiVars, m_aiBars);
     setAnalog(m_aoVars, m_aoBars);
 
+    if (m_ucode && m_debugValid) {
+        for (int i = 0; i < 8; ++i) {
+            m_diLeds[i]->setStyleSheet(ledStyle(m_ucode->inputs & (1 << i), "#22c55e"));
+            m_doLeds[i]->setStyleSheet(ledStyle(m_ucode->outputs & (1 << i), "#38bdf8"));
+        }
+    }
     emit debugValuesChanged(vars);
 }
 
@@ -927,6 +1092,13 @@ bool SmartSimWidget::eventFilter(QObject* watched, QEvent* event)
 
 void SmartSimWidget::toggleDigitalInput(int index)
 {
+    if (m_ucode) {
+        if (index >= 0 && index < m_ucode->vm.inputs && ensureSimulator()) {
+            m_ucode->inputs ^= uint8_t(1 << index);
+            publishUcode();
+        }
+        return;
+    }
     if (index < 0 || index >= m_diVars.size())
         return;
 

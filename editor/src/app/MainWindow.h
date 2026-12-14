@@ -80,7 +80,7 @@ private:
     void openRecentProject(const QString& path);
     void saveProject();
     void saveProjectAs();
-    void buildProject();     // 编译：生成 C 代码
+    void buildProject();     // 编译当前模式的下载镜像
     void downloadProject();  // 下载：打开下载对话框
     void connectToPlc();     // 连接/断开 PLC
 
@@ -210,6 +210,8 @@ private:
     QMetaObject::Connection m_undoConn;
     QMetaObject::Connection m_redoConn;
     QString  m_currentTheme;         // 当前主题 QRC 路径
+    QByteArray currentUcodeImage() const;
+    QJsonObject m_lastUcodeMap;
     QByteArray m_lastBuildIdentity;
     QString  m_lastBuildOutput;      // 最近一次成功构建出的可下载产物
     QActionGroup* m_plcControls = nullptr;

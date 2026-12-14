@@ -77,7 +77,7 @@ int main(int argc, char**argv)
         const char *arg=argv[i];
         if(!strcmp(arg,"--autostart")){autostart=true;continue;}
         if(!strcmp(arg,"--continue-on-disconnect")){stop_disconnect=false;continue;}
-        if(!strcmp(arg,"--help")){puts("tizi-runtime [--bind IPv4 --port N] [--serial PATH --baud 115200] [--store DIR] [--image FILE --mode NCC|XCODE|RESOURCE] [--watchdog-ms 200] [--inputs BITMASK] [--autostart] [--continue-on-disconnect]");return 0;}
+        if(!strcmp(arg,"--help")){puts("tizi-runtime [--bind IPv4 --port N] [--serial PATH --baud 115200] [--store DIR] [--image FILE --mode UCODE|NCC|XCODE] [--watchdog-ms 200] [--inputs BITMASK] [--autostart] [--continue-on-disconnect]");return 0;}
         if(i+1>=argc){fprintf(stderr,"Missing value for %s\n",arg);return 2;}
         const char *value=argv[++i];
         if(!strcmp(arg,"--bind"))bind_address=value;
@@ -85,9 +85,9 @@ int main(int argc, char**argv)
         else if(!strcmp(arg,"--store"))store=value;
         else if(!strcmp(arg,"--image"))image=value;
         else if (!strcmp(arg, "--mode")) {
-            if (!strcmp(value, "NCC")) mode = 1;
+            if (!strcmp(value, "UCODE") || !strcmp(value, "RESOURCE")) mode = TZ_MODE_UCODE;
+            else if (!strcmp(value, "NCC")) mode = 1;
             else if (!strcmp(value, "XCODE")) mode = 2;
-            else if (!strcmp(value, "RESOURCE")) mode = TZ_MODE_RESOURCE;
             else { fprintf(stderr, "Invalid mode\n"); return 2; }
         }
         else {
@@ -138,7 +138,7 @@ int main(int argc, char**argv)
             if (n == 4) {
                 uint8_t m = !memcmp(magic, "\177ELF", 4) ? 1 :
                             tz_u32(magic) == 0x57415300 ? 2 :
-                            !memcmp(magic, TZ_RESOURCE_MAGIC, 4) ? TZ_MODE_RESOURCE : 0;
+                            !memcmp(magic, TZ_RESOURCE_MAGIC, 4) ? TZ_MODE_UCODE : 0;
                 if (m && !tz_host_load(&host, path, m)) fprintf(stderr, "Stored image rejected; awaiting download\n");
             }
         }

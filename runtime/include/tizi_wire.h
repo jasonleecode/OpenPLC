@@ -10,7 +10,8 @@
 #define TZ_ENCODED_MAX (TZ_RAW_MAX * 2u + 2u)
 #define TZ_REPLY 1u
 /* Bit 2 is reserved for the wide verify flag in CAPABILITIES. */
-#define TZ_MODE_RESOURCE 0x08u
+#define TZ_MODE_UCODE 0x08u
+#define TZ_MODE_RESOURCE TZ_MODE_UCODE /* Compatibility with older clients. */
 enum {
     TZ_STOPPED, TZ_RUNNING, TZ_PAUSED, TZ_ERROR, TZ_EMPTY, TZ_DOWNLOADING
 };

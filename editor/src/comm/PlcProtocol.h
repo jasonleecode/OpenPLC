@@ -55,6 +55,7 @@ public:
 
     // ── 高层操作 ──────────────────────────────────────────────
     // 下载二进制到 Flash B 区，自动完成 PING/ERASE/WRITE/VERIFY/RESET
+    static bool validUcode(const QByteArray& data, quint8 di=8, quint8 dout=8);
     void downloadBinary(const QByteArray& bin);
     void abort();
 
@@ -83,6 +84,7 @@ signals:
 private:
     bool m_v2 = false;
     uint8_t m_nativeFormat=0;
+    uint8_t m_diCount=0, m_doCount=0;
     QByteArray m_token, m_wireRequest, m_deferredPayload;
     uint8_t m_wireCommand = 0, m_deferredCommand = 0;
     uint32_t m_session = 0, m_sequence = 0, m_snapshotCapacity = 0;

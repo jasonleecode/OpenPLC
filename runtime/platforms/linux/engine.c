@@ -55,7 +55,7 @@ uint64_t tz_host_now(void*unused)
 static bool module_debug(uint8_t mode, const UserLogic_t*u, uint8_t op, uint16_t index, uint8_t*b, uint16_t*n)
 {
     if (mode == 1) return u->debug && u->debug(op, index, b, n);
-    if (mode == TZ_MODE_RESOURCE) return false; /* v1 has no symbol table */
+    if (mode == TZ_MODE_UCODE) return false; /* v1 has no symbol table */
 #ifdef TIZI_WITH_XCODE
     return xcode_debug_request(op, index, b, n);
 #else
@@ -73,7 +73,7 @@ static void worker(int fd, const char*path, uint8_t mode)
     signal(SIGPIPE, SIG_DFL);
     void*module = NULL;
     const UserLogic_t*u = NULL;
-#ifdef TIZI_WITH_RESOURCE
+#ifdef TIZI_WITH_UCODE
     TzResource vm = {0};
     uint8_t resource[TZ_RESOURCE_MAX_IMAGE + 1], state[TZ_RESOURCE_MAX_STATE];
 #endif
@@ -96,8 +96,8 @@ static void worker(int fd, const char*path, uint8_t mode)
         u->setup(&api);
         reply.ms = period();
     }
-#ifdef TIZI_WITH_RESOURCE
-    else if (mode == TZ_MODE_RESOURCE) {
+#ifdef TIZI_WITH_UCODE
+    else if (mode == TZ_MODE_UCODE) {
         FILE *file = fopen(path, "rb");
         if (!file) goto done;
         size_t length = fread(resource, 1, sizeof resource, file);
@@ -135,7 +135,7 @@ static void worker(int fd, const char*path, uint8_t mode)
     }
     if (!reply.ms || reply.ms > 65535) goto done;
     uint16_t n = 0;
-    if (mode != TZ_MODE_RESOURCE && (!module_debug(mode, u, 0x20, 0, reply.data, &n) || n != 36)) goto done;
+    if (mode != TZ_MODE_UCODE && (!module_debug(mode, u, 0x20, 0, reply.data, &n) || n != 36)) goto done;
     reply.ok = 1;
     reply.length = n;
     if (send(fd, &reply, sizeof reply, MSG_NOSIGNAL) != (ssize_t)sizeof reply) goto done;
@@ -152,8 +152,8 @@ static void worker(int fd, const char*path, uint8_t mode)
                 u->loop();
                 reply.ok = 1;
             }
-#ifdef TIZI_WITH_RESOURCE
-            else if (mode == TZ_MODE_RESOURCE) reply.ok = tz_resource_scan(&vm, clock_ms, inputs, &outputs);
+#ifdef TIZI_WITH_UCODE
+            else if (mode == TZ_MODE_UCODE) reply.ok = tz_resource_scan(&vm, clock_ms, inputs, &outputs);
 #endif
 #ifdef TIZI_WITH_XCODE
             else reply.ok = xcode_runner_loop(clock_ms);
@@ -167,8 +167,8 @@ static void worker(int fd, const char*path, uint8_t mode)
                 u->setup(&api);
                 reply.ok = 1;
             }
-#ifdef TIZI_WITH_RESOURCE
-            else if (mode == TZ_MODE_RESOURCE) {
+#ifdef TIZI_WITH_UCODE
+            else if (mode == TZ_MODE_UCODE) {
                 tz_resource_reset(&vm);
                 reply.ok = 1;
             }
@@ -225,8 +225,8 @@ static bool rpc(TzHost*h, Rpc*r)
 static uint8_t supported_modes(void)
 {
     uint8_t modes = 1;
-#ifdef TIZI_WITH_RESOURCE
-    modes |= TZ_MODE_RESOURCE;
+#ifdef TIZI_WITH_UCODE
+    modes |= TZ_MODE_UCODE;
 #endif
 #ifdef TIZI_WITH_XCODE
     modes |= 2;
@@ -235,7 +235,7 @@ static uint8_t supported_modes(void)
 }
 bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
 {
-    if (mode != 1 && mode != 2 && mode != TZ_MODE_RESOURCE) return false;
+    if (mode != 1 && mode != 2 && mode != TZ_MODE_UCODE) return false;
     if (!(supported_modes() & mode)) return false;
     char resolved[PATH_MAX];
     if(!realpath(path,resolved))return false;

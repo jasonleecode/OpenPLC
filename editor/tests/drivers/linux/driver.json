@@ -1,13 +1,20 @@
 {
   "name": "Linux x86_64",
-  "description": "Linux desktop / server target. 支持 NCC（GCC 原生）和 XCODE（WASM/WAMR）两种模式。",
+  "description": "Linux desktop / server target. UCODE, NCC (GCC) and XCODE (WASM/WAMR).",
   "mode": [
+    "UCODE",
     "NCC",
     "XCODE"
   ],
   "target_type": "Linux",
   "arch": "x86_64",
   "compiler": {
+    "ucode": {
+      "max_image_bytes": 4096,
+      "max_state_bytes": 134,
+      "di_count": 4,
+      "do_count": 4
+    },
     "ncc": {
       "cc": "gcc",
       "cflags": [

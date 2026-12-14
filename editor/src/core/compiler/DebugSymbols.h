@@ -23,7 +23,8 @@ inline QByteArray fingerprint(const ProjectModel* project)
     const auto key = QCryptographicHash::hash(source + settings, QCryptographicHash::Sha256);
     static QByteArray previousKey, previousHash;
     if (key == previousKey) return previousHash;
-    const auto st = StGenerator::fromXml(QString::fromUtf8(source), true);
+    const bool ucode = project->mode == "UCODE";
+    const auto st = StGenerator::fromXml(QString::fromUtf8(source), !ucode, ucode);
     if (st.isEmpty()) return {};
     previousKey = key;
     previousHash = QCryptographicHash::hash(st.toUtf8() + settings, QCryptographicHash::Sha256);

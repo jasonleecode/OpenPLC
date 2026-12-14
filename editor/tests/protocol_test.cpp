@@ -49,11 +49,11 @@ public:
 class ProtocolTest : public QObject {
     Q_OBJECT
 private slots:
-    void productionRuntime_data(){QTest::addColumn<QString>("mode");QTest::newRow("NCC")<<QString("NCC");QTest::newRow("XCODE")<<QString("XCODE");}
+    void productionRuntime_data(){QTest::addColumn<QString>("mode");QTest::newRow("UCODE")<<QString("UCODE");QTest::newRow("NCC")<<QString("NCC");QTest::newRow("XCODE")<<QString("XCODE");}
     void productionRuntime(){
         QFETCH(QString,mode);
         const auto binary=qEnvironmentVariable("TIZI_RUNTIME_BIN"),image=qEnvironmentVariable(qPrintable("TIZI_RUNTIME_"+mode));
-        if(binary.isEmpty() || image.isEmpty())QSKIP("Set TIZI_RUNTIME_BIN and TIZI_RUNTIME_NCC/XCODE for real runtime integration");
+        if(binary.isEmpty() || image.isEmpty())QSKIP("Set TIZI_RUNTIME_BIN and TIZI_RUNTIME_UCODE/NCC/XCODE for real runtime integration");
         QTemporaryDir dir;QProcess server;server.start(binary,{"--port","0","--store",dir.path(),"--inputs","1"});
         QVERIFY(server.waitForStarted());QVERIFY(server.waitForReadyRead(5000));const auto line=QString::fromUtf8(server.readAllStandardOutput());
         auto match=QRegularExpression("127.0.0.1:(\\d+)").match(line);QVERIFY2(match.hasMatch(),qPrintable(line));const int port=match.captured(1).toInt();
@@ -64,6 +64,23 @@ private slots:
             QFile f(image);QVERIFY(f.open(QFile::ReadOnly));protocol.downloadBinary(f.readAll());
             QTRY_VERIFY_WITH_TIMEOUT(completed.count()+failed.count()>0,15000);
             QVERIFY2(failed.isEmpty(),failed.isEmpty()?"":qPrintable(failed.first().first().toString()));QCOMPARE(completed.count(),1);
+            if (mode == "UCODE") {
+                QFile installed(dir.filePath("program.bin"));
+                QVERIFY(installed.open(QIODevice::ReadOnly));
+                QVERIFY(f.seek(0));
+                QCOMPARE(installed.readAll(), f.readAll());
+                QSignalSpy replies(&protocol, &PlcProtocol::commandResponse);
+                for (int expected : {1, 1, 3}) {
+                    replies.clear();
+                    protocol.requestCommand(0x25, QByteArray(1, 1));
+                    QTRY_COMPARE(replies.size(), 1);
+                    replies.clear();
+                    protocol.requestCommand(0x12);
+                    QTRY_COMPARE(replies.size(), 1);
+                    QCOMPARE(replies.first().at(1).toByteArray(), QByteArray(1, 1) + char(expected));
+                }
+                return;
+            }
             QByteArray wrong(32,0);qToLittleEndian<quint32>(0xdeadbeef,wrong.data());qToLittleEndian<quint32>(2,wrong.data()+4);
             protocol.downloadBinary(wrong);QTRY_COMPARE(failed.count(),1);QVERIFY(failed.first().first().toString().contains("no erase performed"));
 

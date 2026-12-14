@@ -1,6 +1,8 @@
 # 当前待办与优先级
 
-## 跨平台 Resource 与轻量 PLC 虚拟机（2026-12-14）
+## 首要方向 · UCODE 模式（2026-12-14）
+
+后续编译器、SmartSim 和跨平台运行时开发以 UCODE 为主。优先打通 ST 和 LD 到 UCODE 的编译，让仿真和设备加载同一份 `.tzr`。NCC 和 XCODE 继续维护，用于现有项目和逐周期结果对照。
 
 设计依据见 [OpenPCS 调研和 TiZi 候选方案](../docs/infoteam-openpcs-resource-and-ucode.md)。[R1～R3 的格式、运行命令与验收记录](../docs/runtime-resource-v1.md)已整理。首轮用独立样例验证新路径，保留现有 NCC、XCODE 和 LPC824 分区。
 
@@ -12,8 +14,14 @@
 - [x] R4c 测量样例镜像和运行状态，使用 x86 与 QEMU Cortex-M0 对照 5 份相同镜像的 640 次扫描输出。
 - [ ] R4d 在目标 MCU 上测完整固件的峰值 RAM 和最坏扫描时间，结合实际工程确定最终指令集。
 - [ ] R5 接入编辑器统一 IR。先实现 ST、LD 到资源的生成、容量诊断和源位置映射，再扩展 FBD、IL、SFC，逐周期对照 NCC/XCODE。
+  - [x] R5a Linux 驱动的单程序 ST / LD 编译、镜像和状态区预算、指令到生成 ST 及部分 LD 节点的映射、Runtime v2 下载。见[操作和测试](../docs/ucode-editor.md)。
+  - [ ] R5b 增加源码跳转、完整连线映射、多 POU 和更多语言，逐周期对比 NCC/XCODE。详见[路线图](../docs/ucode-roadmap.md)。
 - [ ] R6 让 SmartSim 和设备共用同一份资源。固定输入、逻辑时钟和镜像哈希，核对变量、实例、输出及调试行为。
+  - [x] R6a SmartSim 直接加载 Build 产物，共用 C 虚拟机并验证虚拟输入、五次扫描、暂停、复位、只读变量和 LD 通断。通过 TCP 检查 Linux Runtime 保存的原始镜像。
+  - [ ] R6b Linux Runtime 支持 UCODE 构建身份和只读快照，重放可变输入，核对跨后端实例状态和故障位置。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
+
+## 既有任务与复核基线
 
 复核基线：2026-10-29 / 04f28a1；最近更新：2026-11-05。P0-01～07、P1-01、P1-04、P1-06、P1-07 和 P1-08 已完成；本轮已修复专项检查新增的四个 P0，并通过编译、保存往返及仿真回归。证据见 [保存回归](../docs/editor-persistence.md)、[类型语义修复](../docs/editor-type-semantics.md) 和 [画图/图转 ST 检查](../docs/editor-graph-audit.md)。历史问题见 [逐项复盘](architectural-review.md)。
 

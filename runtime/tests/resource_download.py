@@ -89,11 +89,12 @@ def run(binary, root):
             assert time.monotonic() < deadline
             time.sleep(.01)
         c.close()
-    with server(binary, root / "direct", image=store / "program.bin", mode="RESOURCE") as (_, port):
-        c = tcp(port)
-        c.hello()
-        check_program(c)
-        c.close()
+    for mode in ("UCODE", "RESOURCE"):  # Canonical name and legacy CLI alias
+        with server(binary, root / mode, image=store / "program.bin", mode=mode) as (_, port):
+            c = tcp(port)
+            c.hello()
+            check_program(c)
+            c.close()
 
 
 if __name__ == "__main__":

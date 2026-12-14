@@ -38,17 +38,20 @@ public:
     ~DownloadDialog() override;
     // 预填充 binary 路径（如果编译器输出已知路径可传入）
     void setTargetUri(const QString& uri);
-    void setBinaryPath(const QString& path);
+    void setBinaryPath(const QString& path, const QByteArray& expectedSha256 = {});
     void setImageLimit(quint64 bytes) { m_imageLimit = bytes; }
     void setAllowedModes(quint8 modes) { m_allowedModes = modes; }
 
 private:
     bool m_legacy=false;
     QByteArray m_token;
-    quint8 m_allowedModes = 3;
+    QString m_buildPath;
+    QByteArray m_expectedSha256;
+    quint8 m_allowedModes = 0xff;
     quint64 m_imageLimit = 64u * 1024u * 1024u; // capabilities checked before erase
     enum class BinaryKind {
         Unknown,
+        UcodeImage,
         NccImage,
         XcodeImage,
     };

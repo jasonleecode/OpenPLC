@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Latch_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="Start" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Stop" class="Local" type="BOOL" address="%IX0.1"/>
+      <var name="Motor" class="Local" type="BOOL" address="%QX0.0"/>
+      <var name="Delayed" class="Local" type="BOOL" address="%QX0.1"/>
+      <var name="Hold" class="Local" type="BOOL"/>
+      <var name="Delay" class="Local" type="TON"/>
+    </variables>
+    <code><![CDATA[Hold := (Start OR Hold) AND NOT Stop;
+Motor := Hold;
+Delay(IN := Hold, PT := T#20ms);
+Delayed := Delay.Q;]]></code>
+  </pou>
+</TiZiProject>

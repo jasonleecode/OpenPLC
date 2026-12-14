@@ -1,4 +1,4 @@
-# TiZi Resource 扩展指令与跨架构验证
+# TiZi UCODE 扩展指令与跨架构验证
 
 2026-12-14。基础资源格式及构建方法见 [Resource v1](runtime-resource-v1.md)。本轮保留累加器作为实验实现。指令集最终选型仍要看目标 MCU 的预算和真实工程。
 
@@ -65,7 +65,7 @@
 ## 4. 复现
 
 ```sh
-cmake -S runtime -B /tmp/tizi-resources-host -DCMAKE_BUILD_TYPE=Release -DTIZI_ENABLE_RESOURCE=ON
+cmake -S runtime -B /tmp/tizi-resources-host -DCMAKE_BUILD_TYPE=Release -DTIZI_ENABLE_UCODE=ON
 cmake --build /tmp/tizi-resources-host -j4
 ctest --test-dir /tmp/tizi-resources-host --output-on-failure
 /tmp/tizi-resources-host/tizi-resource-models
@@ -74,4 +74,4 @@ python3 tools/tizi_resource.py runtime/examples/branch.tzil -o /tmp/branch.tzr
 printf '10 1\n20 1\n30 1\n' | /tmp/tizi-resources-host/tizi-resource-trace /tmp/branch.tzr
 ```
 
-最后一条命令每行输入逻辑毫秒和 DI 位图，预期输出依次为 1、1、2。检测到 `arm-none-eabi-gcc` 和 `qemu-system-arm` 时 CMake 会注册 `resource_cortex_m0` 测试。完整网络测试需要允许本机 TCP。Qt 编辑器和 SmartSim 目前仍使用既有构建路径。
+最后一条命令每行输入逻辑毫秒和 DI 位图，预期输出依次为 1、1、2。检测到 `arm-none-eabi-gcc` 和 `qemu-system-arm` 时 CMake 会注册 `resource_cortex_m0` 测试。完整网络测试需要允许本机 TCP。[Qt 编辑器和 SmartSim](ucode-editor.md)已支持单程序 ST、LD 子集，复用同一份镜像。

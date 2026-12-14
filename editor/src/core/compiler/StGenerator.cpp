@@ -18,6 +18,7 @@ namespace {
 
 static QString g_lastError;
 static bool g_debug=false;
+static bool g_graphLocations=false;
 
 // ───────────────────────────────────────────────────────────────────────────
 // DOM 辅助
@@ -706,6 +707,8 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
     };
 
     for (int id : execution.nodes) {
+        if (g_graphLocations && !expressionOnly)
+            result.lines << QString("  (* TIZI_LD %1 *)").arg(id);
         consumer = id;
         Elem& el = elems[id];
         switch (el.kind) {
@@ -767,6 +770,7 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
             QString in = inputSignal(el, "FALSE");
             // Preserve incoming rung power before this coil writes its variable.
             // Negation/storage affects the assignment, not the downstream wire.
+            if (g_graphLocations) el.outSig[{}] = in;
             if (consumers.contains(id) || g_debug || el.edge != "none") {
                 const auto power = newBoolTemp();
                 result.lines << QString("  %1 := %2;").arg(power, in);
@@ -924,7 +928,7 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
                 el.outSig[{}] = temp;
             }
         }
-        if(g_debug && !expressionOnly) {
+        if((g_debug || g_graphLocations) && !expressionOnly) {
             auto capture=[&](QString port,QString value,QString type) {
                 if(value.isEmpty() || type.isEmpty() || type.startsWith("ANY"))return;
                 if(type=="HMI_BOOL")type="BOOL";
@@ -933,6 +937,12 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
                 if(type=="#REAL")type="LREAL";
                 const QString hint=QString("TIZI_DEBUG_%1").arg(id)+(port.isEmpty()?QString():"_"+port.toUpper());
                 if(context.variables.contains(hint))throw QString("Reserved debug variable name: ")+hint;
+                if (g_graphLocations) {
+                    // Keep the PC probes out of the device's eight M bits.
+                    if (type == "BOOL" && !value.contains("*)"))
+                        result.lines << QString("  (* TIZI_PROBE %1 %2 *)").arg(hint, value);
+                    return;
+                }
                 const auto name=context.allocate(hint,type);result.lines<<QString("  %1 := %2;").arg(name,value);
             };
             if(el.kind==Elem::Block)for(const auto& p:el.outSig.keys())capture(p,el.outSig[p],signalType(id,p));
@@ -2021,9 +2031,10 @@ QString StGenerator::fromFile(const QString& filePath)
     return fromXml(QString::fromUtf8(f.readAll()));
 }
 
-QString StGenerator::fromXml(const QString& xml,bool debug)
+QString StGenerator::fromXml(const QString& xml, bool debug, bool graphLocations)
 {
     g_debug=debug;
+    g_graphLocations=graphLocations;
     g_lastError.clear();
     try { return doConvert(xml); }
     catch (const QString& error) { g_lastError = error; return {}; }

@@ -3,11 +3,16 @@ cmake_minimum_required(VERSION 3.16)
 # 项目名称：TiZi
 # 版本：0.1.0
 # 语言：C++
-project(TiZi VERSION 0.1.0 LANGUAGES CXX)
+project(TiZi VERSION 0.1.0 LANGUAGES C CXX)
 
 # ==========================================
 # 1. 基础配置
 # ==========================================
+# Share the controller's exact UCODE verifier with Build and Download.
+add_library(tizi_resource STATIC ../runtime/core/resource.c)
+target_include_directories(tizi_resource PRIVATE ../runtime/include)
+set_target_properties(tizi_resource PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -167,6 +172,7 @@ endif()
 
 target_compile_definitions(TiZi PRIVATE
     LIBRARY_XML_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/conf/library.xml"
+    UCODE_TOOLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../tools"
     MATIEC_DIR="${TIZI_MATIEC_DIR}"
     SIM_RUNTIME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tools/sim_runtime"
     XCODE_RUNTIME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../runtime"
@@ -179,6 +185,7 @@ target_compile_definitions(TiZi PRIVATE
 # 5. 链接库
 # ==========================================
 target_link_libraries(TiZi PRIVATE
+    tizi_resource
     Qt6::Widgets
     Qt6::Core
     Qt6::Gui
@@ -201,6 +208,7 @@ endif()
 # ==========================================
 # 7. 安装部署 (可选)
 # ==========================================
+install(FILES ../tools/tizi_resource.py ../tools/tizi_ucode.py DESTINATION bin/ucode)
 install(TARGETS TiZi
     BUNDLE DESTINATION .
     LIBRARY DESTINATION lib
@@ -226,7 +234,7 @@ if(TIZI_BUILD_TESTS)
     target_link_libraries(TiZiPersistenceTests PRIVATE ${EDITOR_LIBRARIES} Qt6::Test)
     add_executable(TiZiProtocolTests tests/protocol_test.cpp src/comm/DeviceDebugSession.cpp src/comm/SerialTransport.cpp src/sim/simdebugsession.cpp src/comm/PlcProtocol.cpp src/comm/TcpTransport.cpp src/comm/IPlcTransport.h)
     target_compile_definitions(TiZiProtocolTests PRIVATE TIZI_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(TiZiProtocolTests PRIVATE Qt6::Core Qt6::Network Qt6::SerialPort Qt6::Test)
+    target_link_libraries(TiZiProtocolTests PRIVATE tizi_resource Qt6::Core Qt6::Network Qt6::SerialPort Qt6::Test)
     add_test(NAME editor_protocol COMMAND TiZiProtocolTests)
     set_tests_properties(editor_protocol PROPERTIES TIMEOUT 60)
     add_test(NAME editor_persistence COMMAND TiZiPersistenceTests)
@@ -238,6 +246,8 @@ if(TIZI_BUILD_TESTS)
     add_test(NAME editor_type_semantics COMMAND TiZiTypeSemanticsTests)
     set_tests_properties(editor_type_semantics PROPERTIES TIMEOUT 120)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME editor_ucode_compiler COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/ucode_compiler.py)
     add_executable(TiZiStgen tests/stgen_cli.cpp src/core/compiler/StGenerator.cpp)
     target_include_directories(TiZiStgen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(TiZiStgen PRIVATE Qt6::Core Qt6::Xml)

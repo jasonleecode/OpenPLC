@@ -1,6 +1,6 @@
-# TiZi Resource v1 实验实现
+# TiZi UCODE 模式与 Resource v1 文件格式
 
-2026-12-14。对应[调研方案](infoteam-openpcs-resource-and-ucode.md)和[待办 R1～R3](../todo/todo.md)。本轮验证一条最短路径，使用自定义的布尔累加器指令生成可下载文件，在 Linux Runtime 的独立工作进程中执行。格式仍处于实验阶段，与 infoteam 的 `.pcd` 文件不兼容。
+2026-12-14。对应[调研方案](infoteam-openpcs-resource-and-ucode.md)和[待办 R1～R3](../todo/todo.md)。UCODE 表示 TiZi 的通用字节码执行模式，Resource 表示承载 UCODE 的资源文件（`.tzr`）。Linux Runtime 在独立工作进程中执行文件内的字节码。格式仍处于实验阶段，与 infoteam 的 `.pcd` 文件不兼容。
 
 > 本页记录提交 `3a6a83c` 的基础指令和测量结果。当前执行内核还支持[扩展指令、数值类型和跨架构对照](runtime-resource-r4.md)。原布尔资源仍按后端 1 加载。
 
@@ -9,12 +9,12 @@
 在仓库根目录运行以下命令。新后端默认关闭，使用独立的构建目录不会改变原来的构建配置。仅验证此原型时，可在第一条命令末尾追加 `-DTIZI_ENABLE_XCODE=OFF` 以免依赖 WAMR。
 
 ```sh
-cmake -S runtime -B /tmp/tizi-resources-host -DTIZI_ENABLE_RESOURCE=ON
+cmake -S runtime -B /tmp/tizi-resources-host -DTIZI_ENABLE_UCODE=ON
 cmake --build /tmp/tizi-resources-host -j4
 ctest --test-dir /tmp/tizi-resources-host --output-on-failure
 python3 tools/tizi_resource.py runtime/examples/latch.tzil -o /tmp/latch.tzr
 /tmp/tizi-resources-host/tizi-runtime --store /tmp/tizi-resource-demo \
-    --image /tmp/latch.tzr --mode RESOURCE --inputs 1 --autostart
+    --image /tmp/latch.tzr --mode UCODE --inputs 1 --autostart
 ```
 
 最后一条命令在前台启动本地服务，按 Ctrl+C 结束。`--image` 只用于本次启动。CTest 中的 `resource_download` 会使用临时目录和本机 TCP 端口，验证通过协议安装、重启自动加载和拒绝错误镜像。对目标发起下载时，需先确认 HELLO 的模式位 `0x08`，再用同一个值作为 DOWNLOAD_BEGIN 的模式。旧版设备不支持该位。下载成功后设备保持停止，需显式运行或单步。
@@ -54,7 +54,7 @@ C 单元测试可逐扫描改变输入。Linux 示例的 `--inputs 1` 保持 I0 
 
 ## 指令与状态
 
-`.tzil` 是实验指令文本，每行一条指令，`#` 后为注释。它只用于验证后端，未实现完整 IEC IL 语法。位地址用 1 字节表示，I0～I7 编码 0～7，Q0～Q7 编码 8～15，M0～M7 编码 16～23。
+`.tzil` 是 UCODE 汇编文本，每行一条指令，`#` 后为注释。它只用于验证后端，未实现完整 IEC IL 语法。位地址用 1 字节表示，I0～I7 编码 0～7，Q0～Q7 编码 8～15，M0～M7 编码 16～23。
 
 | 操作码 | 指令 | 操作数和语义 |
 |---|---|---|
@@ -87,4 +87,4 @@ arm-none-eabi-gcc -std=c11 -mcpu=cortex-m0plus -mthumb -Os -ffreestanding \
 arm-none-eabi-size /tmp/tizi-resource.o
 ```
 
-当前仅提供实验汇编工具、C 执行内核和 Linux Runtime 接入。Qt 编辑器尚未生成或下载 `.tzr`，SmartSim 尚未加载该格式。v1 暂无符号表、在线修改和多任务。LPC824 分区和固件保持原样，尚未进行 ARM、RISC-V 真机验证。
+[Qt 编辑器和 SmartSim](ucode-editor.md)现可生成、下载和加载单程序 ST、LD 子集的 `.tzr`。符号表保存在 PC，v1 镜像不包含符号表，暂不支持在线修改和多任务。LPC824 分区和固件保持原样，尚未进行 ARM、RISC-V 真机验证。
