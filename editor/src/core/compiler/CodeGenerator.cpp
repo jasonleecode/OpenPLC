@@ -43,7 +43,11 @@ CodeGenerator::findPort(QGraphicsScene* scene, const QPointF& pt)
     };
 
     for (QGraphicsItem* gi : scene->items()) {
-        if (auto* ct = dynamic_cast<ContactItem*>(gi)) {
+        if (gi->data(1).toString() == "leftPowerRail") {
+            const auto bounds = gi->sceneBoundingRect();
+            tryPort(gi, 0, true, {bounds.right(), bounds.center().y()});
+        }
+        else if (auto* ct = dynamic_cast<ContactItem*>(gi)) {
             tryPort(gi, 0, false, ct->leftPort());
             tryPort(gi, 0, true,  ct->rightPort());
         }
@@ -74,8 +78,10 @@ void CodeGenerator::buildConnections(QGraphicsScene* scene, Ctx& ctx)
         auto* wire = dynamic_cast<WireItem*>(gi);
         if (!wire) continue;
 
-        PortRef a = findPort(scene, wire->startPos());
-        PortRef b = findPort(scene, wire->endPos());
+        const auto path = wire->path();
+        if (path.isEmpty()) continue;
+        PortRef a = findPort(scene, wire->mapToScene(path.pointAtPercent(0)));
+        PortRef b = findPort(scene, wire->mapToScene(path.pointAtPercent(1)));
 
         if (!a.valid() || !b.valid()) continue;
         if (a.isOutput == b.isOutput)  continue;  // 两端同类型，忽略
@@ -84,6 +90,7 @@ void CodeGenerator::buildConnections(QGraphicsScene* scene, Ctx& ctx)
         PortRef src = a.isOutput ? a : b;
         PortRef dst = a.isOutput ? b : a;
 
+        if (src.item->data(1).toString() == "leftPowerRail") ctx.sig[src] = "TRUE";
         ctx.conn[dst] = src;
     }
 }
@@ -118,8 +125,8 @@ void CodeGenerator::emitItem(QGraphicsItem* gi, Ctx& ctx)
         PortRef inPort  { gi, 0, false };
         PortRef outPort { gi, 0, true  };
 
-        QString inSig  = ctx.inputSig(inPort);  // 来自左侧的信号（无连线 = TRUE）
-        if (inSig == "FALSE") inSig = "TRUE";   // 左端无连线 = 接电源
+        if (!ctx.conn.contains(inPort)) ctx.body << "#error Missing contact input";
+        const auto inSig = ctx.inputSig(inPort);
         QString varName = ct->tagName().isEmpty() ? "TRUE" : ct->tagName();
 
         QString expr;
@@ -156,24 +163,30 @@ void CodeGenerator::emitItem(QGraphicsItem* gi, Ctx& ctx)
     // ── CoilItem ─────────────────────────────────────────────
     if (auto* co = dynamic_cast<CoilItem*>(gi)) {
         PortRef inPort { gi, 0, false };
-        QString inSig  = ctx.inputSig(inPort);
-        if (inSig == "FALSE") inSig = "TRUE";
-        QString var = co->tagName();
-
-        switch (co->coilType()) {
-        case CoilItem::Output:
-            ctx.body << QString("    %1 = %2;  // Output coil").arg(var, inSig);
-            break;
-        case CoilItem::SetCoil:
-            ctx.body << QString("    if (%1) %2 = true;  // Set coil").arg(inSig, var);
-            break;
-        case CoilItem::ResetCoil:
-            ctx.body << QString("    if (%1) %2 = false;  // Reset coil").arg(inSig, var);
-            break;
-        case CoilItem::Negated:
-            ctx.body << QString("    %1 = !%2;  // Negated coil").arg(var, inSig);
-            break;
+        if (!ctx.conn.contains(inPort)) ctx.body << "#error Missing coil input";
+        const auto power = ctx.newSig();
+        ctx.sig[{gi, 0, true}] = power;
+        ctx.body << QString("    bool %1 = %2;").arg(power, ctx.inputSig(inPort));
+        const auto& properties = co->properties();
+        QString value = power;
+        if (properties.edge != "none") {
+            if (properties.edge != "rising" && properties.edge != "falling")
+                ctx.body << "#error Unknown coil edge";
+            const auto previous = ctx.newSig();
+            value = ctx.newSig();
+            ctx.body << QString("    static bool %1 = false;").arg(previous)
+                     << QString("    bool %1 = %2 && %3;").arg(value,
+                            properties.edge == "rising" ? power : "!" + power,
+                            properties.edge == "rising" ? "!" + previous : previous)
+                     << QString("    %1 = %2;").arg(previous, power);
         }
+        if (properties.negated) value.prepend('!');
+        if (properties.storage == "none")
+            ctx.body << QString("    %1 = %2;").arg(properties.name, value);
+        else if (properties.storage == "set" || properties.storage == "reset")
+            ctx.body << QString("    if (%1) %2 = %3;").arg(value, properties.name,
+                        properties.storage == "set" ? "true" : "false");
+        else ctx.body << "#error Unknown coil storage";
         return;
     }
 

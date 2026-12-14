@@ -27,10 +27,14 @@ public:
 
     // 按端口名查索引（用于 PLCopen 导入连线），未找到返回 -1
     int inputPortIndex(const QString& name) const {
-        return m_inputs.indexOf(name);
+        for (int i = 0; i < m_inputs.size(); ++i)
+            if (m_inputs[i].compare(name, Qt::CaseInsensitive) == 0) return i;
+        return -1;
     }
     int outputPortIndex(const QString& name) const {
-        return m_outputs.indexOf(name);
+        for (int i = 0; i < m_outputs.size(); ++i)
+            if (m_outputs[i].compare(name, Qt::CaseInsensitive) == 0) return i;
+        return -1;
     }
 
     // 按索引查端口名（用于代码生成）
@@ -46,6 +50,7 @@ public:
     QString instanceName() const { return m_instanceName; }
 
     bool isFunction() const;
+    void setSharedInstance(bool shared);
     void setBlockType(const QString& t);
     void setInstanceName(const QString& n);
 
@@ -81,6 +86,7 @@ private:
     void rebuildPorts();
     int  boxHeight() const;
 
+    bool m_sharedInstance = false;
     QString     m_blockType;
     QString     m_instanceName;
     QStringList m_inputs;

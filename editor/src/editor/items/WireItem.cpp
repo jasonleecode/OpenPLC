@@ -30,9 +30,9 @@ void WireItem::paint(QPainter *painter,
 {
     const bool selected = option->state & QStyle::State_Selected;
     painter->setPen(QPen(
-        selected ? QColor("#0078D7") : QColor("#1A2E4A"),
+        selected ? QColor("#0078D7") : pen().color(),
         selected ? 2.5 : 2.0,
-        Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        pen().style(), Qt::RoundCap, Qt::RoundJoin));
     painter->setBrush(Qt::NoBrush);
     painter->drawPath(path());
 }

@@ -82,14 +82,117 @@ def fixtures():
     yield 'wrong_source_direction', inp(1, 'A') + out(2, 'A', 1, '') + out(3, 'Y', 2, ''), boolean, '', 'has no output'
 
 
+def review_cases(debug):
+    boolean = [('A', 'BOOL', 'TRUE'), ('Y', 'BOOL', 'FALSE')]
+    rail = '<leftPowerRail localId="1"><connectionPointOut/></leftPowerRail>'
+    contact = ('<contact localId="2"><variable>A</variable><connectionPointIn>'
+               '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/></contact>')
+    for reset, output in [(3, 4), (4, 3)]:
+        graph = rail + contact + coil(reset, 'A', 2, storage='reset') + coil(output, 'Y', 2)
+        yield f'coil_branch_{reset}', graph, boolean, 'CHECK(!V(A) && V(Y)); config_run__(1); CHECK(!V(Y));', ''
+    floating = contact.replace('<connection refLocalId="1"/>', '')
+    yield 'coil_open', rail + floating + coil(3, 'Y', 2), boolean, '', 'missing input connection'
+    yield 'coil_floating', coil(3, 'Y', 2).replace('<connection refLocalId="2"/>', ''), boolean, '', 'missing input connection'
+    yield 'floating_out', '<outVariable localId="1"><expression>Y</expression></outVariable>', boolean, '', 'missing input connection'
+    for edge in ['rising', 'falling']:
+        pulse = coil(3, 'Y', 2).replace('<coil', f'<coil edge="{edge}"')
+        rising = int(edge == 'rising')
+        checks = (f'CHECK(V(Y)=={rising} && V(Z)); config_run__(1); CHECK(!V(Y) && V(Z));'
+                  f'V(A)=0; config_run__(2); CHECK(V(Y)=={1-rising} && !V(Z));'
+                  f'config_run__(3); CHECK(!V(Y)); V(A)=1; config_run__(4); CHECK(V(Y)=={rising});')
+        yield 'coil_'+edge, rail + contact + pulse + coil(4, 'Z', 3), boolean + [('Z','BOOL','FALSE')], checks, ''
+        chart = ('<step localId="1" name="Start" initialStep="true"/>'
+                 + floating.replace('<contact', f'<contact edge="{edge}"') +
+                 '<transition localId="3"><connectionPointIn><connection refLocalId="1"/></connectionPointIn>'
+                 '<condition><connectionPointIn><connection refLocalId="2"/></connectionPointIn></condition></transition>'
+                 '<step localId="4" name="Active"><connectionPointIn><connection refLocalId="3"/></connectionPointIn></step>'
+                 '<actionBlock localId="5"><connectionPointIn><connection refLocalId="4"/></connectionPointIn>'
+                 '<action localId="0" qualifier="N"><inline><ST><p>Y := TRUE;</p></ST></inline></action></actionBlock>'
+                 '<transition localId="6"><connectionPointIn><connection refLocalId="4"/></connectionPointIn>'
+                 '<condition><inline><ST><p>TRUE</p></ST></inline></condition></transition>'
+                 '<jumpStep localId="7" targetName="Start"><connectionPointIn><connection refLocalId="6"/></connectionPointIn></jumpStep>')
+        checks = (f'CHECK(!V(Y)); config_run__(1); CHECK(!V(Y)); V(A)={rising}; config_run__(2); CHECK(V(Y));'
+                  'config_run__(3); V(Y)=0; config_run__(4); CHECK(!V(Y));'
+                  f'V(A)={1-rising}; config_run__(5); CHECK(!V(Y)); V(A)={rising}; config_run__(6); CHECK(V(Y));')
+        variables = [('A','BOOL', 'FALSE' if rising else 'TRUE'), boolean[1]]
+        yield 'sfc_'+edge, chart, variables, checks, ''
+        reentry = (f'V(A)={rising}; config_run__(1); CHECK(V(Y)); V(A)={1-rising}; config_run__(2);'
+                   f'V(Y)=0; V(A)={rising}; config_run__(3); CHECK(V(Y));')
+        yield 'sfc_reentry_'+edge, chart, variables, reentry, ''
+        fb = block(8, 'R_TRIG', [('CLK', 2, '')], ('Q',), instance='TriggerX')
+        delayed = chart.replace('<transition localId="3">', fb + '<transition localId="3">').replace(
+            '<condition><connectionPointIn><connection refLocalId="2"/>',
+            '<condition><connectionPointIn><connection refLocalId="8" formalParameter="Q"/>')
+        # A condition FB runs as a step action. Its Q is consumed on the next scan.
+        checks = (f'CHECK(!V(Y)); V(A)={rising}; config_run__(1); CHECK(!V(Y)); config_run__(2); CHECK(V(Y));'
+                  f'V(Y)=0; config_run__(3); config_run__(4); CHECK(!V(Y)); V(A)={1-rising}; config_run__(5);'
+                  f'V(A)={rising}; config_run__(6); CHECK(!V(Y)); config_run__(7); CHECK(V(Y));')
+        yield 'sfc_fb_'+edge, delayed, variables + [('TriggerX', 'R_TRIG', '')], checks, ''
+        for storage in ('set', 'reset', 'none'):
+            negated = storage == 'none'
+            combined = coil(3, 'Y', 2, storage=storage, negated=negated).replace('<coil', f'<coil edge="{edge}"')
+            value = int(storage == 'set')
+            checks = (f'CHECK(V(Y)=={1-value}); V(A)={rising}; config_run__(1); CHECK(V(Y)=={value} && V(Z)=={rising});'
+                      f'V(Y)={1-value}; config_run__(2); CHECK(V(Y)=={1-value});')
+            yield 'coil_'+edge+'_'+storage, rail + contact + combined + coil(4,'Z',3), [
+                variables[0], ('Y','BOOL','FALSE' if value else 'TRUE'), ('Z','BOOL','FALSE')], checks, ''
+        inverted = coil(3, 'Y', 2, storage='set').replace('<coil', f'<coil edge="{edge}"').replace('negated="false"', 'negated="1"')
+        # Negation applies to the pulse before storage. During the pulse Y
+        # stays cleared, then is latched on the next steady scan.
+        checks = (f'CHECK(V(Y)); V(Y)=0; V(A)={rising}; config_run__(1); CHECK(!V(Y));'
+                  'config_run__(2); CHECK(V(Y));')
+        yield 'coil_inverted_set_'+edge, rail + contact + inverted, variables, checks, ''
+    yield 'coil_invalid_edge', rail + contact + coil(3,'Y',2).replace('<coil','<coil edge="invalid"'), boolean, '', 'unsupported edge'
+    yield 'coil_unknown_start', floating + coil(3, 'Y', 2), boolean, '', 'missing input connection'
+    graph = inp(1, 'A') + block(2, 'NOT', [('IN', 1, '')]) + out(3, 'Y', 2)
+    for port in ['IN', 'OUT']:
+        pin = graph.replace(f'variable formalParameter="{port}"', f'variable negated="true" formalParameter="{port}"')
+        yield 'negated_pin_' + port, pin, boolean, 'CHECK(V(Y));', ''
+    graph = inp(1, 'A AND FALSE').replace('<inVariable', '<inVariable negated="true"') + out(2, 'Y', 1, '')
+    yield 'negated_expr', graph, boolean, 'CHECK(V(Y));', ''
+    check = 'CHECK(!V(Y));' + ('CHECK(!V(TIZI_DEBUG_1));' if debug else '')
+    yield 'negated_wire', graph.replace('A AND FALSE', 'A'), boolean, check, ''
+    check = 'CHECK(V(Y)==55);' + ('CHECK(V(TIZI_DEBUG_3)==55);' if debug else '')
+    yield 'integer_alias', continuation_graph(), [('A', 'INT', '55'), ('Y', 'INT', '0')], check, ''
+    graph = inp(1, 'A') + inp(2, 'A') + out(3, 'Y', 1, '').replace(
+        '</connectionPointIn>', '<connection refLocalId="2"/></connectionPointIn>')
+    yield 'numeric_parallel', graph, [('A', 'INT', '1'), ('Y', 'INT', '0')], '', 'multiple sources require BOOL'
+    yield 'bool_parallel', graph, boolean, 'CHECK(V(Y));', ''
+
+    ints = [('A', 'INT', '3'), ('Y', 'INT', '0')]
+    for name, expr, value in [
+            ('arithmetic', '(A + INT#1) * 2', 8),
+            ('selection', 'SEL(A > INT#0, INT#0, ABS(-A) + INT#1)', 4),
+            ('conversion', 'DINT_TO_INT(INT_TO_DINT(A) + DINT#7)', 10)]:
+        graph = inp(1, expr) + out(2, 'A', 1, '') + out(3, 'Y', 1, '')
+        check = f'CHECK(V(A)=={value} && V(Y)=={value});'
+        if debug: check += 'CHECK(V(TIZI_DEBUG_1)==V(Y));'
+        yield 'expr_'+name, graph, ints, check, ''
+    graph = continuation_graph().replace('>A</expression>', '>INT#2 &lt; A AND NOT (A = INT#0)</expression>')
+    check = 'CHECK(V(Y)); V(A)=0; config_run__(1); CHECK(!V(Y));'
+    if debug: check += 'CHECK(!V(TIZI_DEBUG_1) && !V(TIZI_DEBUG_3));'
+    yield 'expr_comparison', graph, [ints[0], boolean[1]], check, ''
+    graph = inp(1, '(A + 1)') + inp(2, 'MAX(A, INT#5)') + block(3, 'ADD', [('IN1',1,''),('IN2',2,'')]) + out(4,'Y',3)
+    yield 'expr_generic', graph, ints, 'CHECK(V(Y)==9);', ''
+    yield 'expr_unknown', inp(1, 'A + Missing') + out(2,'A',1,'') + out(3,'Y',1,''), ints, '', 'cannot infer shared signal'
+
+    def trigger(i):
+        return block(i, 'R_TRIG', [('CLK', 1, '')], ('Q',), instance='TriggerX')
+    graph = inp(1, 'A') + trigger(2) + out(4, 'Y', 2, 'Q')
+    yield 'missing_instance', graph, boolean, '', 'undeclared instance'
+    yield 'wrong_instance', graph, boolean + [('TriggerX', 'F_TRIG', '')], '', 'declared as F_TRIG'
+    yield 'reused_instance', graph + trigger(3), boolean + [('TriggerX', 'R_TRIG', '')], 'CHECK(V(Y)); config_run__(1); CHECK(!V(Y));', ''
+
+
 def project_xml(name, graph, variables, native):
+    lang = 'LD' if name.startswith('coil_') else 'SFC' if name.startswith('sfc_') else 'FBD'
     if native:
         root = ET.Element('TiZiProject')
         if name == 'user_function':
             f = ET.SubElement(root, 'pou', name='Twice', type='function', language='ST', returnType='DINT')
             vs = ET.SubElement(f, 'variables'); ET.SubElement(vs, 'var', name='N', type='DINT', **{'class': 'Input'})
             ET.SubElement(f, 'code').text = 'Twice := N * 2;'
-        p = ET.SubElement(root, 'pou', name='main', type='program', language='LD' if name.startswith('coil_') else 'FBD')
+        p = ET.SubElement(root, 'pou', name='main', type='program', language=lang)
         vs = ET.SubElement(p, 'variables')
         for n, t, i in variables: ET.SubElement(vs, 'var', name=n, type=t, init=i, **{'class': 'Local'})
         lang = p.get('language'); ET.SubElement(p, 'graphical').text = lang + '\n<' + lang + '>' + graph + '</' + lang + '>'
@@ -103,9 +206,13 @@ def project_xml(name, graph, variables, native):
         p = ET.SubElement(pous, 'pou', name='main', pouType='program')
         vs = ET.SubElement(ET.SubElement(p, 'interface'), 'localVars')
         for n, t, i in variables:
-            v = ET.SubElement(vs, 'variable', name=n); ET.SubElement(ET.SubElement(v, 'type'), t)
+            v = ET.SubElement(vs, 'variable', name=n)
+            typ = ET.SubElement(v, 'type')
+            if t in ('R_TRIG', 'F_TRIG'):
+                ET.SubElement(typ, 'derived', name=t)
+            else:
+                ET.SubElement(typ, t)
             if i: ET.SubElement(ET.SubElement(v, 'initialValue'), 'simpleValue', value=i)
-        lang = 'LD' if name.startswith('coil_') else 'FBD'
         ET.SubElement(p, 'body').append(ET.fromstring('<'+lang+'>'+graph+'</'+lang+'>'))
     return ET.ElementTree(root)
 
@@ -125,10 +232,12 @@ def main():
     work = args.output.resolve(); work.mkdir(parents=True, exist_ok=True)
     results = []
     for native in (True, False):
-        for name, graph, variables, assertion, error in fixtures():
-            case = name + ('_native' if native else '_plcopen'); d = work / case; d.mkdir(exist_ok=True)
+        cases = [(False, case) for case in fixtures()]
+        cases.extend((debug, case) for debug in (False, True) for case in review_cases(debug))
+        for debug, (name, graph, variables, assertion, error) in cases:
+            case = name + ('_debug' if debug else '') + ('_native' if native else '_plcopen'); d = work / case; d.mkdir(exist_ok=True)
             xml = d / 'project.tizi'; project_xml(name, graph, variables, native).write(xml, encoding='utf-8')
-            generated = run([args.stgen.resolve(), xml]); st = d / 'program.st'; st.write_text(generated.stdout)
+            generated = run([args.stgen.resolve(), *(['--debug'] if debug else []), xml]); st = d / 'program.st'; st.write_text(generated.stdout)
             rec = {'case': case, 'generator_exit': generated.returncode, 'generator_error': generated.stderr.strip()}
             if error:
                 rec['passes_expected_behavior'] = generated.returncode != 0 and not generated.stdout.strip() and error in generated.stderr and 'POU main' in generated.stderr

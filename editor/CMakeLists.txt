@@ -90,6 +90,8 @@ set(PROJECT_SOURCES
     src/editor/items/FunctionBlockItem.h
     src/editor/items/FunctionBlockItem.cpp
     src/editor/items/VarBoxItem.h
+    src/editor/items/ConnectorItem.cpp
+    src/editor/items/ConnectorItem.h
     
     # Core 层 — 数据模型
     src/core/models/VariableDecl.h
@@ -214,7 +216,7 @@ if(TIZI_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/audit_graph_compiler.py
         --stgen $<TARGET_FILE:TiZiStgen> --output ${CMAKE_CURRENT_BINARY_DIR}/graph-semantics
         --matiec ${TIZI_MATIEC_DIR})
-    set_tests_properties(editor_graph_semantics PROPERTIES TIMEOUT 120)
+    set_tests_properties(editor_graph_semantics PROPERTIES TIMEOUT 240)
     add_test(NAME editor_xcode COMMAND ${CMAKE_COMMAND} -E env
         "TIZI_TEST_BIN=$<TARGET_FILE:TiZiPersistenceTests>"
         ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_xcode_pipeline.py)

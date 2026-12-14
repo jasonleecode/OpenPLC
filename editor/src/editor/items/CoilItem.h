@@ -9,6 +9,7 @@ public:
         SetCoil,   // 置位线圈  -(S)-  保持 ON
         ResetCoil, // 复位线圈  -(R)-  保持 OFF
         Negated,   // 取反线圈  -(/)-  NOT output
+        Rising, Falling,
     };
 
     explicit CoilItem(CoilType type = Output, QGraphicsItem *parent = nullptr);
@@ -21,8 +22,14 @@ public:
     QPointF rightPort() const override;
 
     void     setTagName(const QString &name);
-    QString  tagName()  const { return m_tagName; }
-    CoilType coilType() const { return m_type;    }
+    QString  tagName()  const { return m_properties.name; }
+    CoilType coilType() const;
+    struct Properties {
+        QString name, edge, storage;
+        bool negated;
+    };
+    void setProperties(const Properties& properties);
+    const Properties& properties() const { return m_properties; }
 
     void editProperties() override;
 
@@ -33,6 +40,5 @@ public:
     static const int H = 40;
 
 private:
-    CoilType m_type;
-    QString  m_tagName;
+    Properties m_properties{"Y0", "none", "none", false};
 };

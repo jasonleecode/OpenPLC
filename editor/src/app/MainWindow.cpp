@@ -658,7 +658,7 @@ QIcon MainWindow::makeLdIcon(const QString& type, int sz)
         p.drawText(QRectF(bl+1, bt, br-bl-2, bb-bt),
                    Qt::AlignCenter, type == "pe" ? "P" : "N");
 
-    } else if (type == "set" || type == "rst") {
+    } else if (type == "set" || type == "rst" || type == "coilP" || type == "coilN") {
         const int al = bl - 2, ar = br + 2;
         p.drawLine(2, cy, al, cy);
         p.drawLine(ar, cy, sz-2, cy);
@@ -666,7 +666,7 @@ QIcon MainWindow::makeLdIcon(const QString& type, int sz)
         p.drawArc(ar-8, bt, 8, bb-bt+1, 90*16, -180*16);
         QFont f; f.setPixelSize(sz/3); f.setBold(true); p.setFont(f);
         p.drawText(QRectF(al+4, bt, ar-al-8, bb-bt),
-                   Qt::AlignCenter, type == "set" ? "S" : "R");
+                   Qt::AlignCenter, type == "coilP" ? "P" : type == "coilN" ? "N" : type == "set" ? "S" : "R");
 
     } else if (type == "zoom_in" || type == "zoom_out") {
         // 放大镜圆圈
@@ -866,6 +866,8 @@ void MainWindow::setupToolBar()
         { "coil",   "Output Coil  -( )-",               Mode_AddCoil,       false },
         { "set",    "Set Coil  -(S)-",                  Mode_AddCoil_S,     false },
         { "rst",    "Reset Coil  -(R)-",                Mode_AddCoil_R,     false },
+        { "coilP",  "上升沿线圈  -(P)-",                 Mode_AddCoil_P,     false },
+        { "coilN",  "下降沿线圈  -(N)-",                 Mode_AddCoil_N,     false },
         { "fb",     "Function Block",                   Mode_AddFuncBlock,  false },
         { "wire",   "连线：点击端口开始，点击空白添加直角折点，点击目标端口完成\nSpace 切换转向 · Backspace 回退 · Esc 取消", Mode_AddWire, false },
     };
@@ -885,6 +887,24 @@ void MainWindow::setupToolBar()
         connect(act, &QAction::triggered, [this, e](){
             if (m_scene) m_scene->setMode(e.mode);
         });
+    }
+
+    auto* variableMenu = new QMenu(tr("变量框"), this);
+    const QStringList roles{tr("输入变量 / 常量"), tr("输出变量"), tr("双向变量"), tr("连接器"), tr("延续点")};
+    for (int i = 0; i < roles.size(); ++i) {
+        const auto mode = static_cast<EditorMode>(Mode_AddInputVar + i);
+        auto* action = variableMenu->addAction(roles[i]);
+        action->setCheckable(true);
+        modeGroup->addAction(action);
+        m_ldModeActions[mode] = action;
+        connect(action, &QAction::triggered, this, [this, mode] { if (m_scene) m_scene->setMode(mode); });
+    }
+    m_variableInsertAction = tb->addAction(tr("变量与连接器"));
+    m_variableInsertAction->setMenu(variableMenu);
+    m_ldToolActions << m_variableInsertAction;
+    if (auto* button = qobject_cast<QToolButton*>(tb->widgetForAction(m_variableInsertAction))) {
+        button->setPopupMode(QToolButton::InstantPopup);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
     }
 
     auto* sfcMenu=new QMenu(tr("SFC 图元"),this);
@@ -1309,7 +1329,8 @@ void MainWindow::setupCentralArea()
         const bool sfc=isGraphical && m_scene->isSfc();
         for(auto it=m_ldModeActions.begin();it!=m_ldModeActions.end();++it)
             it.value()->setVisible(isGraphical && (it.key()==Mode_Select || it.key()==Mode_AddWire ||
-                (sfc ? it.key()>=Mode_SfcStep : it.key()<Mode_SfcStep)));
+                (sfc ? (it.key()<=Mode_AddContact_N || it.key()>=Mode_SfcStep) : it.key()<Mode_SfcStep)));
+        m_variableInsertAction->setVisible(isGraphical && !sfc);
         if(m_sfcInsertAction) m_sfcInsertAction->setVisible(sfc);
 
         // 根据视图类型连接 Undo/Redo 使能信号
@@ -2092,8 +2113,6 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
     vlay->setContentsMargins(0, 0, 0, 0);
     vlay->setSpacing(0);
 
-    QWidget* varDecl = createVarDeclWidget(pou);
-
     QWidget* editorArea = nullptr;
 
     const bool isGraphical = (pou->language == PouLanguage::LD  ||
@@ -2106,6 +2125,7 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
         PlcOpenViewer* scene = m_sceneMap.value(pou, nullptr);
         if (!scene) {
             scene = new PlcOpenViewer(this);
+            scene->setPou(pou);
             if (!pou->graphicalXml.isEmpty())
                 scene->loadFromXmlString(pou->graphicalXml);
             else {
@@ -2170,7 +2190,7 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
     }
 
     QSplitter* splitter = new QSplitter(Qt::Vertical);
-    splitter->addWidget(varDecl);
+    splitter->addWidget(createVarDeclWidget(pou));
     splitter->addWidget(editorArea);
     splitter->setSizes({160, 600});
     splitter->setStretchFactor(0, 0);
@@ -2286,12 +2306,15 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
     };
 
     // 从 PouModel 填充（阻塞 cellChanged，避免在初始化时触发同步）
-    table->blockSignals(true);
-    const int rowCount = pou->variables.size();
-    table->setRowCount(rowCount);
-    for (int i = 0; i < rowCount; ++i)
-        fillRow(i, pou->variables[i]);
-    table->blockSignals(false);
+    auto reload = [table, pou, fillRow] {
+        const QSignalBlocker blocker(table);
+        table->setRowCount(pou->variables.size());
+        for (int i = 0; i < pou->variables.size(); ++i)
+            fillRow(i, pou->variables[i]);
+    };
+    reload();
+    if (auto* scene = m_sceneMap.value(pou))
+        connect(scene, &LadderScene::declarationsChanged, table, reload);
 
     // —— + 按钮：追加一行空变量 ——
     connect(btnAdd, &QPushButton::clicked, table, [this, table, pou, fillRow, refreshNumbers]() {

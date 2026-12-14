@@ -22,8 +22,15 @@ enum EditorMode {
     Mode_AddCoil_S,      // 置位线圈  -(S)-
     Mode_AddCoil_R,      // 复位线圈  -(R)-
 
+    Mode_AddCoil_P,
+    Mode_AddCoil_N,
     Mode_AddFuncBlock,   // 功能块（TON/CTU 等矩形块）
 
+    Mode_AddInputVar,
+    Mode_AddOutputVar,
+    Mode_AddInOutVar,
+    Mode_AddConnector,
+    Mode_AddContinuation,
     Mode_AddWire,
     Mode_SfcStep,
     Mode_SfcTransition,
@@ -35,6 +42,7 @@ enum EditorMode {
     Mode_SfcSimultaneousConvergence,
 };
 
+class PouModel;
 class BaseItem;
 class FunctionBlockItem;
 
@@ -78,11 +86,15 @@ public:
     bool isReadOnly() const { return m_readOnly; }
 
     // 从拖放操作（Library→Canvas）创建功能块并加入撤销栈
+    void setPou(PouModel* pou) { m_pou = pou; }
+    virtual bool canStartRung(int) const { return false; }
+    virtual void startRung(int) {}
     void addFunctionBlock(const QString& typeName, const QPointF& scenePos);
 
 signals:
     void modeChanged(EditorMode mode);
     void contentChanged();
+    void declarationsChanged();
 
 protected:
     // 虚函数：子类可覆盖（PlcOpenViewer 覆盖为简单点阵）
@@ -105,7 +117,8 @@ protected:
     bool       m_showPortSnap = false;
     int        m_contactCount = 0;
     int        m_coilCount    = 0;
-    int        m_fbCount      = 0;
+    PouModel* m_pou = nullptr;
+    void addVariableBox(EditorMode mode, const QPointF& pos);
 
     // item 追踪：localId → scene item（序列化 / undo 共用）
     QMap<int, QGraphicsItem*>      m_items;

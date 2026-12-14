@@ -156,7 +156,7 @@ void FunctionBlockItem::paint(QPainter *painter,
     const bool selected = (option->state & QStyle::State_Selected);
     const QColor borderColor = selected ? QColor("#0078D7") : QColor("#2A2A2A");
     const QColor fillColor   = QColor("#FAFCFF");
-    const QColor headerColor = QColor("#DDE8F5");
+    const QColor headerColor = m_sharedInstance ? QColor("#FFE3AC") : QColor("#DDE8F5");
 
     // ── XML 几何模式：按 XML 尺寸缩放绘制 ────────────────────
     if (m_hasXmlGeom) {
@@ -201,28 +201,28 @@ void FunctionBlockItem::paint(QPainter *painter,
         for (int i = 0; i < m_xmlInPorts.size(); ++i) {
             const QPointF pt = m_xmlInPorts[i];
             painter->setPen(QPen(borderColor, 1.5));
-            painter->drawLine(QPointF(-PortLineW, pt.y()), QPointF(pt.x(), pt.y()));
+            painter->drawLine(pt, QPointF(0, pt.y()));
             painter->setPen(Qt::NoPen);
             painter->setBrush(borderColor);
-            painter->drawEllipse(QPointF(-PortLineW, pt.y()), 2.5, 2.5);
+            painter->drawEllipse(pt, 2.5, 2.5);
             painter->setBrush(Qt::NoBrush);
             if (i < m_inputs.size()) {
                 painter->setPen(QColor("#333333"));
-                painter->drawText(QRectF(pt.x() + 2, pt.y() - 7, bw * 0.5 - 4, 14),
+                painter->drawText(QRectF(5, pt.y() - 7, bw * 0.5 - 7, 14),
                                   Qt::AlignLeft | Qt::AlignVCenter, m_inputs[i]);
             }
         }
         for (int i = 0; i < m_xmlOutPorts.size(); ++i) {
             const QPointF pt = m_xmlOutPorts[i];
             painter->setPen(QPen(borderColor, 1.5));
-            painter->drawLine(QPointF(pt.x(), pt.y()), QPointF(pt.x() + PortLineW, pt.y()));
+            painter->drawLine(pt, QPointF(bw, pt.y()));
             painter->setPen(Qt::NoPen);
             painter->setBrush(borderColor);
-            painter->drawEllipse(QPointF(pt.x() + PortLineW, pt.y()), 2.5, 2.5);
+            painter->drawEllipse(pt, 2.5, 2.5);
             painter->setBrush(Qt::NoBrush);
             if (i < m_outputs.size()) {
                 painter->setPen(QColor("#333333"));
-                painter->drawText(QRectF(bw * 0.5, pt.y() - 7, pt.x() - bw * 0.5 - 2, 14),
+                painter->drawText(QRectF(bw * 0.5, pt.y() - 7, bw * 0.5 - 5, 14),
                                   Qt::AlignRight | Qt::AlignVCenter, m_outputs[i]);
             }
         }
@@ -323,14 +323,14 @@ void FunctionBlockItem::paint(QPainter *painter,
 
 // ── 端口位置 ──────────────────────────────────────────────────
 QPointF FunctionBlockItem::inputPortPos(int i) const {
-    if (m_hasXmlGeom && i < m_xmlInPorts.size())
+    if (m_hasXmlGeom && i >= 0 && i < m_xmlInPorts.size())
         return mapToScene(m_xmlInPorts[i]);
     int cy = HeaderH + i * PortRowH + PortRowH / 2;
     return mapToScene(-PortLineW, cy);
 }
 
 QPointF FunctionBlockItem::outputPortPos(int i) const {
-    if (m_hasXmlGeom && i < m_xmlOutPorts.size())
+    if (m_hasXmlGeom && i >= 0 && i < m_xmlOutPorts.size())
         return mapToScene(m_xmlOutPorts[i]);
     int cy = HeaderH + i * PortRowH + PortRowH / 2;
     return mapToScene(BoxWidth + PortLineW, cy);
@@ -372,6 +372,15 @@ void FunctionBlockItem::setCustomPorts(const QStringList& inputs,
     m_inputs  = inputs;
     m_outputs = outputs;
     prepareGeometryChange();
+    update();
+}
+
+void FunctionBlockItem::setSharedInstance(bool shared)
+{
+    if (m_sharedInstance == shared) return;
+    m_sharedInstance = shared;
+    setToolTip(shared ? tr("同一实例被多次调用，内部状态共享。双击可修改实例名。")
+                      : tr("%1 — Double-click to edit").arg(m_blockType));
     update();
 }
 

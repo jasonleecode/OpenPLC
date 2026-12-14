@@ -11,10 +11,13 @@
 #include "../items/CoilItem.h"
 #include "../items/FunctionBlockItem.h"
 #include "../items/VarBoxItem.h"
+#include "../items/ConnectorItem.h"
 #include "../items/WireItem.h"
 #include "../items/BaseItem.h"
 #include "../items/SfcItem.h"
 #include "../../core/models/SfcGraph.h"
+#include "../../core/models/PouModel.h"
+#include "../../core/compiler/GraphTypes.h"
 
 #include <QGraphicsRectItem>
 #include <QGraphicsLineItem>
@@ -200,20 +203,48 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
     const QString xml  = xmlBody.mid(nl + 1);
 
     m_bodyDoc = QDomDocument();
+    m_unparsedBody.clear();
+    auto importError = [&](const QString& reason) {
+        m_unparsedBody = xmlBody;
+        m_readOnly = true;
+        addText(tr("图形只读，已保留原文。%1").arg(reason));
+    };
     if (!m_bodyDoc.setContent(xml)) {
-        addText("[ failed to parse PLCopen XML ]");
+        importError(tr("无法解析图形 XML"));
         return;
     }
 
     QDomElement body = m_bodyDoc.documentElement();
     if (body.isNull()) {
-        addText("[ empty body ]");
+        importError(tr("图形内容为空"));
         return;
     }
 
     // Reserve IDs of unrendered nodes too: new items must not overwrite them.
-    for (auto e = body.firstChildElement(); !e.isNull(); e = e.nextSiblingElement())
-        if (e.hasAttribute("localId")) m_nextLocalId = qMax(m_nextLocalId, e.attribute("localId").toInt() + 1);
+    QSet<int> ids;
+    for (auto e = body.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
+        if (e.tagName() == "addData" || e.tagName() == "documentation") continue;
+        bool ok = false;
+        const int id = e.attribute("localId").toInt(&ok);
+        if (!ok || id < 0 || id == INT_MAX || ids.contains(id)) {
+            importError(tr("localId 无效或重复：%1").arg(e.attribute("localId")));
+            return;
+        }
+        ids.insert(id);
+        m_nextLocalId = qMax(m_nextLocalId, id + 1);
+    }
+    // A new item must never silently become the source of a dangling wire.
+    const auto refs = body.elementsByTagName("connection");
+    for (int i = 0; i < refs.size(); ++i) {
+        bool ok = false;
+        const auto ref = refs.at(i).toElement().attribute("refLocalId");
+        const int id = ref.toInt(&ok);
+        if (!ok || id < 0 || id == INT_MAX) {
+            importError(tr("refLocalId 无效：%1").arg(ref));
+            return;
+        }
+        m_nextLocalId = qMax(m_nextLocalId, id + 1);
+    }
 
     if (m_bodyLanguage == "SFC")
         buildSfc(body);
@@ -224,8 +255,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
         it.value()->setData(1, findElemById(body, it.key()).tagName());
         trackEditorItem(it.value());
     }
-    if (m_readOnly)
-        for (auto* item : items()) item->setFlag(QGraphicsItem::ItemIsMovable, false);
+    updateAllWires();
     // 根据实际内容更新 sceneRect
     QRectF bounds = itemsBoundingRect();
     if (!bounds.isEmpty())
@@ -318,10 +348,17 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
             }
         }
 
-        // ── contact（触点）─────────────────────────────────────
+        // ── connector / continuation ────────────────────────
+        else if (tag == "connector" || tag == "continuation") {
+            auto* link = new ConnectorItem(e.attribute("name").trimmed(), tag == "continuation", {xw, xh});
+            link->setData(0, lid);
+            link->setPos(p);
+            addItem(link);
+            m_items[lid] = link;
+        }
         else if (tag == "contact") {
             const QString varName = e.firstChildElement("variable").text();
-            bool negated = (e.attribute("negated","false") == "true");
+            const bool negated = e.attribute("negated") == "true" || e.attribute("negated") == "1";
 
             auto kind = negated ? ContactItem::NormalClosed : ContactItem::NormalOpen;
             if (e.attribute("edge") == "rising") kind = ContactItem::PositiveTransition;
@@ -383,13 +420,9 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
         // ── coil（线圈）───────────────────────────────────────
         else if (tag == "coil") {
             const QString varName = e.firstChildElement("variable").text();
-            const QString storage = e.attribute("storage");
-            CoilItem::CoilType ctype = e.attribute("negated") == "true" ? CoilItem::Negated : CoilItem::Output;
-            if (storage == "set")   ctype = CoilItem::SetCoil;
-            if (storage == "reset") ctype = CoilItem::ResetCoil;
-
-            auto* co = new CoilItem(ctype);
-            co->setTagName(varName);
+            auto* co = new CoilItem;
+            co->setProperties({varName, e.attribute("edge", "none"), e.attribute("storage", "none"),
+                               e.attribute("negated") == "true" || e.attribute("negated") == "1"});
             co->setData(0, lid);
             co->setPos(p);
             addItem(co);
@@ -523,7 +556,7 @@ void PlcOpenViewer::drawFbdWires(const QDomElement& body)
                             iv.attribute("formalParameter"));
             }
         }
-        else if (tag == "outVariable" || tag == "inOutVariable" || tag == "contact" || tag == "coil" || tag == "rightPowerRail") {
+        else if (tag == "connector" || tag == "outVariable" || tag == "inOutVariable" || tag == "contact" || tag == "coil" || tag == "rightPowerRail") {
             processConn(e.firstChildElement("connectionPointIn"), "");
         }
     }
@@ -602,7 +635,7 @@ void PlcOpenViewer::drawSfcWires(const QDomElement& body)
 
 void PlcOpenViewer::addSfcItem(const QString& tag,const QPointF& pos)
 {
-    if(!isSfc() || !SfcItem::supports(tag)) return;
+    if(m_readOnly || !isSfc() || !SfcItem::supports(tag)) return;
     QSet<QString> names; QString firstStep;
     for(auto* gi : m_items) if(auto* item=dynamic_cast<SfcItem*>(gi); item && item->tag()=="step") {
         names.insert(item->element().attribute("name").toUpper());
@@ -666,9 +699,10 @@ QPointF PlcOpenViewer::getOutputPortScene(int lid, const QString& param) const
     if (auto* sfc = dynamic_cast<SfcItem*>(gi)) return sfc->port(param,true);
     if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
         int idx = param.isEmpty() ? 0 : fb->outputPortIndex(param);
-        if (idx < 0) idx = 0;
+        if (idx < 0) return {-1e9, -1e9};
         return (idx < fb->outputCount()) ? fb->outputPortPos(idx) : QPointF(-1e9, -1e9);
     }
+    if (auto* link = dynamic_cast<ConnectorItem*>(gi)) return link->rightPort();
     if (auto* vb = qgraphicsitem_cast<VarBoxItem*>(gi))   return vb->rightPort();
     if (auto* ct = qgraphicsitem_cast<ContactItem*>(gi))  return ct->rightPort();
     if (auto* coil = qgraphicsitem_cast<CoilItem*>(gi)) return coil->rightPort();
@@ -685,9 +719,10 @@ QPointF PlcOpenViewer::getInputPortScene(int lid, const QString& param) const
     if (auto* sfc = dynamic_cast<SfcItem*>(gi)) return sfc->port(param,false);
     if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
         int idx = param.isEmpty() ? 0 : fb->inputPortIndex(param);
-        if (idx < 0) idx = 0;
+        if (idx < 0) return {-1e9, -1e9};
         return (idx < fb->inputCount()) ? fb->inputPortPos(idx) : QPointF(-1e9, -1e9);
     }
+    if (auto* link = dynamic_cast<ConnectorItem*>(gi)) return link->leftPort();
     if (auto* vb = qgraphicsitem_cast<VarBoxItem*>(gi))  return vb->leftPort();
     if (auto* ct = qgraphicsitem_cast<ContactItem*>(gi)) return ct->leftPort();
     if (auto* coil = qgraphicsitem_cast<CoilItem*>(gi)) return coil->leftPort();
@@ -700,14 +735,37 @@ void PlcOpenViewer::updateAllWires()
 {
     if (m_updatingWires) return;
     m_updatingWires = true;
+    QHash<QString, int> calls;
+    QList<FunctionBlockItem*> blocks;
+    for (auto* item : m_items) {
+        if (auto* block = dynamic_cast<FunctionBlockItem*>(item)) {
+            blocks << block;
+            if (!block->instanceName().isEmpty()) ++calls[block->instanceName().toUpper()];
+        }
+    }
+    for (auto* block : blocks) block->setSharedInstance(calls.value(block->instanceName().toUpper()) > 1);
     for (auto& c : m_connections) {
         if (!c.wire || c.wire->scene() != this) continue;
         // A drag is only a preview until released (or cancelled).
         if (m_wireDrag.connection >= 0 && c.wire == m_wireDragBefore.wire) continue;
         const auto src = getOutputPortScene(c.srcId, c.srcParam);
         const auto dst = getInputPortScene(c.dstId, c.dstParam);
-        if (src.x() < -1e8 || dst.x() < -1e8) c.wire->setPath({});
-        else c.wire->setPath(WireGeometry::path(WireGeometry::anchored(c.route, src, dst)));
+        if (dst.x() < -1e8) { c.wire->setPath({}); continue; }
+        if (src.x() < -1e8) {
+            // Unrendered extensions may still carry valid logic. Only flag missing
+            // nodes or unknown ports on a rendered block as broken.
+            if (!m_items.contains(c.srcId) && !findElemById(m_bodyDoc.documentElement(), c.srcId).isNull())
+                continue;
+            c.wire->setToolTip(tr("无效来源 %1 %2，重连或删除此线").arg(c.srcId).arg(c.srcParam));
+            c.wire->setPen(QPen(Qt::red, 2, Qt::DashLine));
+            c.wire->setPath(WireGeometry::path({dst - QPointF(40, 0), dst}));
+            continue;
+        }
+        if (!c.wire->toolTip().isEmpty()) {
+            c.wire->setToolTip({});
+            c.wire->setPen(QPen(QColor("#1A2E4A"), 2));
+        }
+        c.wire->setPath(WireGeometry::path(WireGeometry::anchored(c.route, src, dst)));
     }
     m_updatingWires = false;
     update();
@@ -739,6 +797,8 @@ PlcOpenViewer::PortRef PlcOpenViewer::findPortAt(const QPointF& pos, qreal radiu
                 check(lid, fb->inputPortName(i),  false, fb->inputPortPos(i));
             for (int i = 0; i < fb->outputCount(); ++i)
                 check(lid, fb->outputPortName(i), true,  fb->outputPortPos(i));
+        } else if (auto* link = dynamic_cast<ConnectorItem*>(gi)) {
+            check(lid, {}, link->isContinuation(), link->isContinuation() ? link->rightPort() : link->leftPort());
         } else if (auto* vb = qgraphicsitem_cast<VarBoxItem*>(gi)) {
             if (vb->role() != VarBoxItem::OutVar)
                 check(lid, {}, true,  vb->rightPort());
@@ -772,8 +832,33 @@ QPointF PlcOpenViewer::portDirection(const PortRef& port) const
 bool PlcOpenViewer::compatiblePorts(const PortRef& a,const PortRef& b,int ignored) const
 {
     if(!a.valid() || !b.valid() || a.lid==b.lid || a.isOutput==b.isOutput) return false;
-    if(!isSfc()) return true;
     const auto src=a.isOutput ? a : b, dst=a.isOutput ? b : a;
+    if (!isSfc()) {
+        // Check the existing and proposed sources on both drawing and reconnect.
+        auto allowsParallel = [&](const PortRef& port) {
+            auto* item = m_items.value(port.lid);
+            if (auto* block = dynamic_cast<FunctionBlockItem*>(item)) {
+                const auto def = GraphCompiler::standardSignatures().value(block->blockType().toUpper());
+                const auto& ports = port.isOutput ? def.outputs : def.inputs;
+                return GraphCompiler::acceptsParallel(ports.value(port.param.toUpper()));
+            }
+            if (auto* box = dynamic_cast<VarBoxItem*>(item)) {
+                GraphCompiler::Context context;
+                if (m_pou) for (const auto& v : m_pou->variables)
+                    context.variables.insert(v.name.toUpper(), v.type.toUpper());
+                return GraphCompiler::acceptsParallel(context.expressionType(box->expression()));
+            }
+            return true;
+        };
+        for (int i = 0; i < m_connections.size(); ++i) {
+            const auto& c = m_connections[i];
+            if (i == ignored || !c.wire || c.wire->scene() != this || c.dstId != dst.lid ||
+                c.dstParam.compare(dst.param, Qt::CaseInsensitive) != 0) continue;
+            if (!allowsParallel(dst) || !allowsParallel(src) || !allowsParallel({c.srcId, c.srcParam, true}))
+                return false;
+        }
+        return true;
+    }
     auto* source=dynamic_cast<SfcItem*>(m_items.value(src.lid));
     auto* target=dynamic_cast<SfcItem*>(m_items.value(dst.lid));
     if(dst.param=="condition") { if(source) return false; }
@@ -863,7 +948,7 @@ void PlcOpenViewer::cancelWireGesture()
 void PlcOpenViewer::setMode(EditorMode mode)
 {
     cancelWireGesture();
-    if(isSfc() && mode>Mode_Select && mode<Mode_AddWire) mode=Mode_Select;
+    if(isSfc() && mode>Mode_AddContact_N && mode<Mode_AddWire) mode=Mode_Select;
     if(!isSfc() && mode>=Mode_SfcStep) mode=Mode_Select;
     LadderScene::setMode(mode);
 }
@@ -915,7 +1000,9 @@ void PlcOpenViewer::mousePressEvent(QGraphicsSceneMouseEvent* event)
                 m_tempWire->setZValue(-.5); addItem(m_tempWire);
             } else if (port.valid()) {
                 if (!compatiblePorts(m_wireStart,port)) {
-                    QToolTip::showText(event->screenPos(), tr("连接不兼容或端口已占用；SFC 流程需交替连接步与转换，分支请使用分支图元"));
+                    QToolTip::showText(event->screenPos(), isSfc()
+                        ? tr("SFC 端口不兼容或已占用，分支请使用分支图元")
+                        : tr("请连接不同图元的输出和输入，只有布尔信号可并联"));
                     event->accept(); return;
                 }
                 auto route = finishRoute(port);
@@ -1059,6 +1146,39 @@ void PlcOpenViewer::keyPressEvent(QKeyEvent* event)
     LadderScene::keyPressEvent(event);
 }
 
+bool PlcOpenViewer::canStartRung(int id) const
+{
+    if (m_readOnly || m_bodyLanguage != "LD" || !dynamic_cast<ContactItem*>(m_items.value(id))) return false;
+    for (const auto& c : m_connections)
+        if (c.dstId == id && c.wire && c.wire->scene() == this) return false;
+    return true;
+}
+
+void PlcOpenViewer::startRung(int id)
+{
+    if (!canStartRung(id)) return;
+    const auto dst = getInputPortScene(id, {});
+    auto* source = new VarBoxItem("TRUE", VarBoxItem::InVar);
+    const auto size = source->boundingRect().size();
+    QPointF pos = dst - QPointF(size.width() + 40, size.height() / 2);
+    while (!items(QRectF(pos, size).adjusted(-4,-4,4,4)).isEmpty())
+        pos.ry() += size.height() + 20;
+    source->setPos(pos);
+    const int srcId = m_nextLocalId++;
+    source->setData(0, srcId);
+    m_undoStack->beginMacro(tr("设为梯级起点"));
+    m_undoStack->push(new AddItemCmd(this, source, tr("添加 TRUE 输入")));
+    // Imported scenes can have less left margin than the new input's width.
+    setSceneRect(sceneRect().united(source->sceneBoundingRect().adjusted(-40, -40, 40, 40)));
+    auto* wire = new WireItem(source->rightPort(), dst);
+    wire->setZValue(-1);
+    FbdConn connection{srcId, {}, id, {}, wire, {}};
+    connection.route = automaticRoute(connection);
+    wire->setPath(WireGeometry::path(connection.route));
+    m_undoStack->push(new AddWireCmd(this, wire, connection));
+    m_undoStack->endMacro();
+}
+
 void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 {
     if (m_mode == Mode_AddWire || m_wireDrag.connection >= 0) { event->accept(); return; }
@@ -1101,6 +1221,26 @@ void PlcOpenViewer::drawForeground(QPainter* painter, const QRectF& rect)
     const qreal scale = qMax(qSqrt(qPow(painter->worldTransform().m11(),2)+qPow(painter->worldTransform().m12(),2)), .05);
     QPen pen(QColor("#0078D7"), 1.3); pen.setCosmetic(true);
     painter->setPen(pen); painter->setBrush(Qt::white);
+    if (!isSfc()) {
+        QSet<int> connected;
+        for (const auto& c : m_connections)
+            if (c.wire && c.wire->scene() == this) connected.insert(c.dstId);
+        painter->save();
+        QPen missing(QColor("#C43528"), 2);
+        missing.setCosmetic(true);
+        painter->setPen(missing);
+        for (auto it = m_items.cbegin(); it != m_items.cend(); ++it) {
+            if (connected.contains(it.key())) continue;
+            auto* item = it.value();
+            const auto* box = dynamic_cast<VarBoxItem*>(item);
+            const auto* link = dynamic_cast<ConnectorItem*>(item);
+            if ((m_bodyLanguage == "LD" && dynamic_cast<ContactItem*>(item)) ||
+                dynamic_cast<CoilItem*>(item) || (box && box->role() != VarBoxItem::InVar) ||
+                (link && !link->isContinuation()))
+                painter->drawEllipse(getInputPortScene(it.key(), {}), 4/scale, 4/scale);
+        }
+        painter->restore();
+    }
     if (m_mode == Mode_Select) for (const auto& c : m_connections) {
         if (!c.wire || c.wire->scene() != this || !c.wire->isSelected()) continue;
         const auto points = WireGeometry::points(c.wire->path());
@@ -1148,6 +1288,7 @@ void PlcOpenViewer::initEmpty(const QString& lang)
     m_bodyLanguage = lang.toUpper().isEmpty() ? "LD" : lang.toUpper();
     m_readOnly = false;
     m_mode = Mode_Select;
+    m_unparsedBody.clear();
     m_bodyDoc      = QDomDocument();
     m_bodyDoc.appendChild(m_bodyDoc.createElement(m_bodyLanguage));
 

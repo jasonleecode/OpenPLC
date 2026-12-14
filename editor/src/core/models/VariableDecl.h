@@ -1,6 +1,7 @@
 #pragma once
 #include <QString>
 #include <QDomElement>
+#include <QUuid>
 
 // 单个变量声明（对应变量表中的一行）
 struct VariableDecl {
@@ -15,4 +16,5 @@ struct VariableDecl {
     QDomElement sourceGroup;
     QString address;    // Optional IEC location, e.g. %IX0.0 or %MW2.
     QString qualifier;  // Empty / CONSTANT / RETAIN / NON_RETAIN.
+    QUuid creationId; // Session-only identity for undoing an automatically declared FB.
 };

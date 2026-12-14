@@ -50,16 +50,36 @@ run_case() {
     "$MATIEC_DIR/iec2c" -p -i -I "$MATIEC_DIR/lib" -T "$out_dir" "$st_file" > "$WORK_DIR/${name}_iec2c.out"
 }
 
+# The Linux template now exports a runtime module. For this compiler smoke
+# test, link the module to a one-scan host with no physical I/O or debugger.
+cat > "$WORK_DIR/scan_host.c" <<'SCAN_HOST'
+#include "tizi_abi.h"
+extern const UserLogic_t tizi_user_api;
+int tizi_debug(uint8_t op, uint16_t index, uint8_t *buf, uint16_t *size) { return 0; }
+void plc_read_inputs(void) {}
+void plc_write_outputs(void) {}
+static uint32_t now(void) { return 0; }
+int main(void) {
+    const SystemAPI_t api = { .get_tick_ms = now };
+    tizi_user_api.setup(&api);
+    tizi_user_api.loop();
+    return 0;
+}
+SCAN_HOST
+
 compile_linux_driver() {
     local name="$1"
     gcc -w \
         -I "$MATIEC_DIR/lib/C" \
         -I "$WORK_DIR/${name}_iec2c" \
+        -I "$ROOT_DIR/runtime/include" \
+        "$WORK_DIR/scan_host.c" \
         "$EDITOR_DIR/tests/drivers/linux/templates/plc_main.c" \
         "$WORK_DIR/${name}_iec2c/config.c" \
         "$WORK_DIR/${name}_iec2c/resource1.c" \
         -o "$WORK_DIR/${name}_program" \
         -lm
+    "$WORK_DIR/${name}_program"
 }
 
 run_edge_scan_test() {
@@ -284,10 +304,11 @@ grep -q "TIZI_EDGE3" "$WORK_DIR/native_ld_parallel_reset.st"
 grep -q " OR " "$WORK_DIR/native_ld_parallel_reset.st"
 grep -q "Y := FALSE;" "$WORK_DIR/native_ld_parallel_reset.st"
 
-grep -q "Y1 := A;" "$WORK_DIR/native_ld_multi_output_negation.st"
-grep -q "Y2 := NOT (A);" "$WORK_DIR/native_ld_multi_output_negation.st"
-grep -q "B := NOT (A);" "$WORK_DIR/native_ld_multi_output_negation.st"
-grep -q "Y3 := NOT (NOT B);" "$WORK_DIR/native_ld_multi_output_negation.st"
+grep -q "TIZI_TMP1 := A;" "$WORK_DIR/native_ld_multi_output_negation.st"
+grep -q "Y1 := TIZI_TMP1;" "$WORK_DIR/native_ld_multi_output_negation.st"
+grep -q "Y2 := NOT (TIZI_TMP1);" "$WORK_DIR/native_ld_multi_output_negation.st"
+grep -q "B := NOT (TIZI_TMP1);" "$WORK_DIR/native_ld_multi_output_negation.st"
+grep -q "Y3 := NOT (NOT (B));" "$WORK_DIR/native_ld_multi_output_negation.st"
 
 grep -q "AND(IN1 := (A) OR (B), IN2 := C)" "$WORK_DIR/native_fbd_block_multi_input.st"
 # Functions now materialize a typed result before assigning outputs.

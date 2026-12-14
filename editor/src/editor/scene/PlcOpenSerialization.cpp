@@ -4,6 +4,7 @@
 #include "../items/CoilItem.h"
 #include "../items/FunctionBlockItem.h"
 #include "../items/VarBoxItem.h"
+#include "../items/ConnectorItem.h"
 #include "../items/SfcItem.h"
 #include <QGraphicsRectItem>
 #include <QSet>
@@ -46,6 +47,7 @@ QDomElement port(QDomDocument& doc, QDomElement block, const QString& group, con
 
 QString PlcOpenViewer::toXmlString()
 {
+    if (m_readOnly) return m_unparsedBody;
     if (m_bodyLanguage.isEmpty()) return {};
     // Never mutate the imported snapshot: undo can restore a previously deleted
     // item, including its unexposed PLCopen attributes and extension nodes.
@@ -57,7 +59,7 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
     auto doc = m_bodyDoc.cloneNode(true).toDocument();
     if (doc.documentElement().isNull()) doc.appendChild(doc.createElement(m_bodyLanguage));
     auto root = doc.documentElement();
-    const QSet<QString> editable = {"block", "contact", "coil", "inVariable", "outVariable",
+    const QSet<QString> editable = {"block", "contact", "coil", "connector", "continuation", "inVariable", "outVariable",
         "inOutVariable", "leftPowerRail", "rightPowerRail", "step", "transition", "actionBlock", "jumpStep",
         "selectionDivergence", "selectionConvergence", "simultaneousDivergence", "simultaneousConvergence"};
     for (auto e = root.firstChildElement(); !e.isNull();) {
@@ -79,6 +81,8 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
         } else if (dynamic_cast<ContactItem*>(item)) tag = "contact";
         else if (dynamic_cast<CoilItem*>(item)) tag = "coil";
         else if (dynamic_cast<FunctionBlockItem*>(item)) tag = "block";
+        else if (auto* link = dynamic_cast<ConnectorItem*>(item))
+            tag = link->isContinuation() ? "continuation" : "connector";
         else if (auto* v = dynamic_cast<VarBoxItem*>(item))
             tag = v->role() == VarBoxItem::InVar ? "inVariable" : v->role() == VarBoxItem::OutVar ? "outVariable" : "inOutVariable";
         else if (dynamic_cast<QGraphicsRectItem*>(item)) tag = e.isNull() ? "leftPowerRail" : e.tagName();
@@ -113,10 +117,14 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
             simplePorts(true, true);
         } else if (auto* c = dynamic_cast<CoilItem*>(item)) {
             text(doc, e, "variable", c->tagName());
-            if (!e.hasAttribute("negated")) e.setAttribute("negated", c->coilType() == CoilItem::Negated ? "true" : "false");
-            if (!e.hasAttribute("storage")) e.setAttribute("storage", c->coilType() == CoilItem::SetCoil ? "set" :
-                c->coilType() == CoilItem::ResetCoil ? "reset" : "none");
+            const auto& properties = c->properties();
+            e.setAttribute("negated", properties.negated ? "true" : "false");
+            if (properties.edge != "none" || e.hasAttribute("edge")) e.setAttribute("edge", properties.edge);
+            e.setAttribute("storage", properties.storage);
             simplePorts(true, true);
+        } else if (auto* link = dynamic_cast<ConnectorItem*>(item)) {
+            e.setAttribute("name", link->name());
+            simplePorts(!link->isContinuation(), link->isContinuation());
         } else if (auto* v = dynamic_cast<VarBoxItem*>(item)) {
             text(doc, e, "expression", v->expression());
             simplePorts(v->role() != VarBoxItem::InVar, v->role() != VarBoxItem::OutVar);
@@ -147,7 +155,7 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
     }
 
     for (const auto& c : m_connections) {
-        if (!c.wire || c.wire->scene() != this || !elements.contains(c.dstId) || findElemById(root, c.srcId).isNull()) continue;
+        if (!c.wire || c.wire->scene() != this || !elements.contains(c.dstId)) continue;
         auto destination = elements.value(c.dstId);
         if (destination.tagName() == "block")
             destination = port(doc, destination, "inputVariables", c.dstParam);
@@ -169,7 +177,10 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
         else connection.removeAttribute("formalParameter");
         // Some imported nodes are not editable/rendered yet. Keep their original
         // connection and route rather than losing it when an unrelated item changes.
-        if (!elements.contains(c.srcId)) { cp.appendChild(connection); continue; }
+        if (!elements.contains(c.srcId) || getOutputPortScene(c.srcId, c.srcParam).x() < -1e8) {
+            cp.appendChild(connection);
+            continue;
+        }
         for (auto p = connection.firstChildElement("position"); !p.isNull();) {
             auto next = p.nextSiblingElement("position"); connection.removeChild(p); p = next;
         }

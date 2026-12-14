@@ -2,6 +2,7 @@
 #include <QDomElement>
 #include <QDomDocument>
 #include <QMap>
+#include <QSet>
 #include <QList>
 #include <QPointF>
 #include <QString>
@@ -47,6 +48,8 @@ public:
     void setOnlineValues(const QMap<QString,QVariant>& values);
     void setMode(EditorMode mode) override;
     bool isSfc() const { return m_bodyLanguage == "SFC"; }
+    bool canStartRung(int id) const override;
+    void startRung(int id) override;
     void addSfcItem(const QString& tag, const QPointF& pos);
     QString changeSfcProperties(SfcItem* item, const QString& xml);
 
@@ -138,6 +141,7 @@ private:
     // 可修改的 body DOM（用于序列化）
     QString      m_bodyLanguage;       // "FBD" / "LD" / "SFC"
     QDomDocument m_bodyDoc;
+    QString m_unparsedBody; // Preserve failed imports verbatim across save/build.
 
     // ── 折线画线模式折点积累 ──────────────────────────────────
     QList<QPointF> m_wirePoints;

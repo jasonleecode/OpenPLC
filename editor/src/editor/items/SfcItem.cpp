@@ -201,12 +201,21 @@ void SfcItem::editProperties() {
         form->addRow(tr("转换优先级（小值优先）"),priority);
         form->addRow(new QLabel(tr("同优先级按图元 ID 排序，移动图形不会改变执行顺序。")));
         auto cond=e.firstChildElement("condition");
-        if (!cond.firstChildElement("connectionPointIn").isNull()) form->addRow(new QLabel(tr("此转换使用图形条件，请通过左侧条件端口编辑连接。")));
-        else {
-            conditionMode=new QComboBox; conditionMode->addItems({tr("ST 布尔表达式"),tr("命名转换 / BOOL 引用")});
-            conditionMode->setCurrentIndex(cond.firstChildElement("reference").isNull() ? 0 : 1); form->addRow(tr("条件类型"),conditionMode);
-            condition=new QPlainTextEdit(label()); condition->setObjectName("sfcCondition"); condition->setMaximumHeight(130); form->addRow(tr("转换条件"),condition);
-        }
+        const bool graphical = !cond.firstChildElement("connectionPointIn").isNull();
+        conditionMode = new QComboBox;
+        conditionMode->setObjectName("sfcConditionMode");
+        conditionMode->addItems({tr("ST 布尔表达式"), tr("命名转换 / BOOL 引用"), tr("图形条件")});
+        conditionMode->setCurrentIndex(graphical ? 2 : cond.firstChildElement("reference").isNull() ? 0 : 1);
+        form->addRow(tr("条件类型"), conditionMode);
+        condition = new QPlainTextEdit(graphical ? QString() : label());
+        condition->setObjectName("sfcCondition");
+        condition->setMaximumHeight(130);
+        condition->setEnabled(!graphical);
+        connect(conditionMode, &QComboBox::currentIndexChanged, condition, [condition](int mode) {
+            condition->setEnabled(mode != 2);
+        });
+        form->addRow(tr("转换条件"), condition);
+        form->addRow(new QLabel(tr("使用图形条件时，请将触点接到转换左侧的端口。")));
     } else if (t.endsWith("gence")) {
         branches=new QSpinBox; branches->setRange(2,16);
         branches->setValue(t.endsWith("Divergence") ? outputKeys().size() : inputKeys().size()); branches->setObjectName("sfcBranchCount");
@@ -236,10 +245,18 @@ void SfcItem::editProperties() {
         if (initial) e.setAttribute("initialStep",initial->isChecked() ? "true" : "false");
         if(priority) e.setAttribute("priority",priority->value());
         if (condition) {
-            if (condition->toPlainText().trimmed().isEmpty()) { QMessageBox::warning(&dialog,tr("条件缺失"),tr("请输入布尔表达式或引用名称。")); return; }
-            auto cond=child(edited,e,"condition"); removeBody(cond);
-            if (conditionMode->currentIndex()) child(edited,cond,"reference").setAttribute("name",condition->toPlainText().trimmed());
-            else setCode(edited,cond,condition->toPlainText().trimmed());
+            const int mode = conditionMode->currentIndex();
+            const auto text = condition->toPlainText().trimmed();
+            if (mode != 2 && text.isEmpty()) { QMessageBox::warning(&dialog,tr("条件缺失"),tr("请输入布尔表达式或引用名称。")); return; }
+            auto cond = child(edited,e,"condition");
+            removeBody(cond);
+            if (mode == 2) child(edited, cond, "connectionPointIn");
+            else {
+                const auto cp = cond.firstChildElement("connectionPointIn");
+                if (!cp.isNull()) cond.removeChild(cp);
+                if (mode == 1) child(edited,cond,"reference").setAttribute("name", text);
+                else setCode(edited,cond,text);
+            }
         }
         if (branches) {
             const QString cpTag=t.endsWith("Divergence") ? "connectionPointOut" : "connectionPointIn";

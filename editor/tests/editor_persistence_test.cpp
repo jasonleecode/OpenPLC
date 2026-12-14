@@ -11,6 +11,11 @@
 #include <QLineEdit>
 #include <QTableWidget>
 #include <QComboBox>
+#include <QCheckBox>
+#ifndef Q_MOC_RUN
+#include "../src/core/compiler/GraphTypes.h"
+#include "../src/core/compiler/CodeGenerator.h"
+#endif
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QProcess>
@@ -25,6 +30,7 @@
 #include "../src/editor/scene/WireGeometry.h"
 #include "../src/editor/items/ContactItem.h"
 #include "../src/editor/items/CoilItem.h"
+#include "../src/editor/items/ConnectorItem.h"
 #include "../src/editor/items/FunctionBlockItem.h"
 #include "../src/editor/items/VarBoxItem.h"
 #include "../src/editor/items/SfcItem.h"
@@ -106,6 +112,13 @@ private slots:
     void newSceneWireAndReconnection();
     void namedFbdPortsAndUnexposedXml();
     void savedFixtureSemantics();
+    void damagedGraphRoundTrip();
+    void coilProperties();
+    void expressionTypes();
+    void disconnectedRung_data();
+    void disconnectedRung();
+    void connectorEditing();
+    void blockDeclarations();
     void savedProgramExecutes();
     void savedCoilChainExecutes_data();
     void savedCoilChainExecutes();
@@ -291,8 +304,7 @@ void EditorPersistenceTest::namedFbdPortsAndUnexposedXml()
     loaded.undoStack()->undo();
     QCOMPARE(body(loaded).elementsByTagName("connection").at(0).toElement().attribute("formalParameter"), QString("CV"));
 
-    // A connector is not rendered by this editor yet, but an unrelated edit
-    // must not discard its topology or vendor metadata during save.
+    // Editing the destination preserves connector topology and vendor metadata.
     loaded.loadFromXmlString(R"(FBD
 <FBD><connector localId="7" name="bus"><position x="10" y="10"/></connector>
 <outVariable localId="8"><position x="100" y="100"/><expression>Before</expression><connectionPointIn><connection refLocalId="7" vendor="kept"><position x="100" y="100"/><position x="10" y="10"/><addData><vendor/></addData></connection></connectionPointIn></outVariable></FBD>)");
@@ -334,6 +346,281 @@ void EditorPersistenceTest::namedFbdPortsAndUnexposedXml()
     loaded.setMode(Mode_AddWire); QCOMPARE(loaded.currentMode(),Mode_AddWire);
 }
 
+void EditorPersistenceTest::damagedGraphRoundTrip()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("bad.tizi");
+    const QByteArray broken = R"(<TiZiProject><pou name="main" language="FBD" type="program">
+<graphical><![CDATA[FBD
+<FBD><block localId="2">]]></graphical></pou></TiZiProject>)";
+    write(path, broken);
+    ProjectModel model;
+    QVERIFY(model.loadFromFile(path));
+    auto* pou = model.findPou("main");
+    QVERIFY(pou);
+    PlcOpenViewer scene;
+    const auto original = pou->graphicalXml;
+    scene.loadFromXmlString(original);
+    QVERIFY(scene.isReadOnly());
+    ProjectManager::syncScenesBeforeSave({{pou, &scene}});
+    QCOMPARE(pou->graphicalXml, original);
+    QVERIFY(!model.saveToFile(path));
+    QCOMPARE(read(path), broken);
+
+    const QString graph = R"(<FBD>
+<inVariable localId="1"><position x="10" y="100"/><expression>TRUE</expression><connectionPointOut/></inVariable>
+<outVariable localId="2"><position x="200" y="100"/><expression>Y</expression>
+<connectionPointIn><connection refLocalId="10000" vendor="kept"/></connectionPointIn></outVariable></FBD>)";
+    for (const auto& xml : {
+        QString("<TiZiProject><pou name='main' type='program' language='FBD'><graphical><![CDATA[FBD\n%1]]></graphical></pou></TiZiProject>").arg(graph),
+        QString("<project><types><pous><pou name='main' pouType='program'><interface/><body>%1</body></pou></pous></types></project>").arg(graph)}) {
+        write(path, xml.toUtf8());
+        ProjectModel project;
+        QVERIFY(project.loadFromFile(path));
+        auto* program = project.findPou("main");
+        QVERIFY(program);
+        PlcOpenViewer canvas;
+        canvas.loadFromXmlString(program->graphicalXml);
+        QVERIFY(!canvas.isReadOnly());
+        auto* wire = item<WireItem>(canvas);
+        QVERIFY(wire && !wire->path().isEmpty());
+        QCOMPARE(wire->pen().color(), QColor(Qt::red));
+        ProjectManager::syncScenesBeforeSave({{program, &canvas}});
+        QVERIFY(project.saveToFile(path));
+        QVERIFY(StGenerator::fromFile(path).isEmpty());
+        QVERIFY(StGenerator::lastError().contains("source localId 10000"));
+        wire->setSelected(true);
+        mouse(canvas, QEvent::GraphicsSceneMousePress, wire->path().pointAtPercent(0));
+        mouse(canvas, QEvent::GraphicsSceneMouseRelease, item<VarBoxItem>(canvas, 1)->rightPort());
+        QVERIFY(canvas.toXmlString().contains("refLocalId=\"1\""));
+        QVERIFY(canvas.toXmlString().contains("vendor=\"kept\""));
+        canvas.undoStack()->undo();
+        QVERIFY(canvas.toXmlString().contains("refLocalId=\"10000\""));
+        canvas.addFunctionBlock("ADD", {600, 200});
+        QVERIFY(!item<FunctionBlockItem>(canvas, 10000));
+    }
+}
+
+void EditorPersistenceTest::coilProperties()
+{
+    PlcOpenViewer scene;
+    scene.loadFromXmlString(ldBody());
+    auto* coil = item<CoilItem>(scene, 2);
+    QVERIFY(coil);
+    const auto original = scene.toXmlString();
+    QTimer::singleShot(0, [] {
+        auto* dlg = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dlg) qFatal("Expected coil dialog");
+        dlg->findChild<QComboBox*>("coilEdge")->setCurrentIndex(1);
+        dlg->findChild<QComboBox*>("coilStorage")->setCurrentIndex(2);
+        dlg->findChild<QCheckBox*>()->setChecked(false);
+        dlg->accept();
+    });
+    coil->editProperties();
+    const auto changed = scene.toXmlString();
+    QCOMPARE(element(body(scene), 2).attribute("edge"), QString("rising"));
+    QCOMPARE(element(body(scene), 2).attribute("storage"), QString("reset"));
+    QCOMPARE(element(body(scene), 2).attribute("negated"), QString("false"));
+    scene.undoStack()->undo();
+    QCOMPARE(scene.toXmlString(), original);
+    scene.undoStack()->redo();
+    QCOMPARE(scene.toXmlString(), changed);
+    PlcOpenViewer reopened;
+    reopened.loadFromXmlString(changed);
+    const auto properties = item<CoilItem>(reopened, 2)->properties();
+    QCOMPARE(properties.edge, QString("rising"));
+    QCOMPARE(properties.storage, QString("reset"));
+    QVERIFY(!properties.negated);
+    QCOMPARE(reopened.toXmlString(), changed);
+    QVERIFY(CodeGenerator::generate("main", &reopened).contains("#error Missing contact input"));
+    reopened.startRung(1);
+    reopened.startRung(3);
+    const auto direct = CodeGenerator::generate("main", &reopened);
+    QVERIFY(!direct.contains("#error"));
+    QVERIFY(direct.contains("static bool"));
+    QVERIFY(direct.contains("Y = false;"));
+}
+
+void EditorPersistenceTest::expressionTypes()
+{
+    GraphCompiler::Context context;
+    context.variables = {{"A","INT"},{"ARR","ARRAY [0..9] OF INT"},{"B","BOOL"},{"TIMER","TON"}};
+    QCOMPARE(context.expressionType("arr[a + 1] * (INT#2 - A)"), QString("INT"));
+    QCOMPARE(context.expressionType("timer.Q OR (timer.ET > T#1s)"), QString("BOOL"));
+    QCOMPARE(context.expressionType("SEL(G := B, IN0 := A, IN1 := INT#2)"), QString("INT"));
+    QCOMPARE(context.expressionType("INT#2 < A AND NOT B"), QString("BOOL"));
+    QCOMPARE(context.expressionType("WORD#16#FF00 AND WORD#16#0FFF"), QString("WORD"));
+    QCOMPARE(context.expressionType("REAL#0.5 * (1.0E-2 + REAL#0.25)"), QString("REAL"));
+    QCOMPARE(context.expressionType("INT#1 + (* gap *) A"), QString("INT"));
+    QVERIFY(context.expressionType("INT#1 + missing").isEmpty());
+    QVERIFY(context.expressionType("ARR[A] trailing").isEmpty());
+    QVERIFY(context.expressionType("MAX(A, B)").isEmpty());
+}
+
+void EditorPersistenceTest::disconnectedRung_data()
+{
+    QTest::addColumn<bool>("rail");
+    QTest::addColumn<bool>("native");
+    QTest::newRow("native LD") << true << true;
+    QTest::newRow("legacy native LD") << false << true;
+    QTest::newRow("legacy PLCopen LD") << false << false;
+}
+
+void EditorPersistenceTest::disconnectedRung()
+{
+    QFETCH(bool, rail);
+    QFETCH(bool, native);
+    PlcOpenViewer scene;
+    QString ld = R"(LD
+<LD><leftPowerRail localId="1"><connectionPointOut/></leftPowerRail>
+<contact localId="2"><position x="100" y="0"/><variable>A</variable><connectionPointIn><connection refLocalId="1"/></connectionPointIn></contact>
+<contact localId="3"><position x="300" y="0"/><variable>B</variable><connectionPointIn><connection refLocalId="2"/></connectionPointIn></contact>
+<coil localId="4"><position x="500" y="0"/><variable>Y</variable><connectionPointIn><connection refLocalId="3"/></connectionPointIn></coil></LD>)";
+    if (!rail) {
+        ld.remove(R"(<leftPowerRail localId="1"><connectionPointOut/></leftPowerRail>)");
+        ld.remove(R"(<connection refLocalId="1"/>)");
+    }
+    scene.loadFromXmlString(ld);
+    if (!rail) {
+        const auto legacy = scene.toXmlString();
+        QVERIFY(scene.canStartRung(2));
+        scene.startRung(2);
+        QVERIFY(!scene.canStartRung(2));
+        auto* supply = item<VarBoxItem>(scene);
+        QVERIFY(supply && scene.sceneRect().contains(supply->sceneBoundingRect()));
+        QCOMPARE(body(scene).elementsByTagName("expression").at(0).toElement().text(), QString("TRUE"));
+        scene.undoStack()->undo();
+        QCOMPARE(scene.toXmlString(), legacy);
+        scene.undoStack()->redo();
+    }
+    const auto original = scene.toXmlString();
+    for (auto* gi : scene.items()) if (auto* wire = dynamic_cast<WireItem*>(gi))
+        if (wire->path().pointAtPercent(0) == item<ContactItem>(scene, 2)->rightPort()) wire->setSelected(true);
+    QCOMPARE(scene.selectedItems().size(), 1);
+    QKeyEvent del(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(&scene, &del);
+    QTemporaryDir dir;
+    ProjectModel model;
+    const auto path = dir.filePath("draft.tizi");
+    if (native) model.addPou("main", PouType::Program, PouLanguage::LD);
+    else {
+        write(path, R"(<project><types><pous><pou name="main" pouType="program"><interface/><body><LD/></body></pou></pous></types></project>)");
+        QVERIFY(model.loadFromFile(path));
+    }
+    auto* pou = model.findPou("main");
+    QVERIFY(pou);
+    pou->graphicalXml = scene.toXmlString();
+    QVERIFY(model.saveToFile(path));
+    QVERIFY(StGenerator::fromFile(path).isEmpty());
+    QVERIFY(StGenerator::lastError().contains("Element 3 (contact): missing input"));
+    ProjectModel reloaded;
+    QVERIFY(reloaded.loadFromFile(path));
+    PlcOpenViewer reopened;
+    reopened.loadFromXmlString(reloaded.findPou("main")->graphicalXml);
+    QVERIFY(!reopened.isReadOnly());
+    reloaded.findPou("main")->graphicalXml = reopened.toXmlString();
+    QVERIFY(reloaded.saveToFile(path));
+    QVERIFY(StGenerator::fromFile(path).isEmpty());
+    QVERIFY(StGenerator::lastError().contains("Element 3 (contact): missing input"));
+    scene.undoStack()->undo();
+    QCOMPARE(scene.toXmlString(), original);
+    pou->graphicalXml = original;
+    QVERIFY(model.saveToFile(path));
+    QVERIFY2(!StGenerator::fromFile(path).isEmpty(), qPrintable(StGenerator::lastError()));
+}
+
+void EditorPersistenceTest::connectorEditing()
+{
+    PlcOpenViewer scene;
+    scene.loadFromXmlString(R"(FBD
+<FBD><inVariable localId="1"><position x="10" y="40"/><expression>A</expression></inVariable>
+<outVariable localId="2"><position x="400" y="140"/><expression>Y</expression></outVariable></FBD>)");
+    auto answer = [](const QString& text) {
+        QTimer::singleShot(0, [text] {
+            auto* dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dlg) qFatal("Expected connector name dialog");
+            dlg->setTextValue(text);
+            dlg->accept();
+        });
+    };
+    scene.setMode(Mode_AddConnector);
+    answer("bus");
+    mouse(scene, QEvent::GraphicsSceneMousePress, {300,100});
+    scene.setMode(Mode_AddContinuation);
+    answer("bus");
+    mouse(scene, QEvent::GraphicsSceneMousePress, {520,300});
+    auto* source = item<ConnectorItem>(scene, 10000);
+    auto* target = item<ConnectorItem>(scene, 10001);
+    QVERIFY(source && target && !source->isContinuation() && target->isContinuation());
+    scene.setMode(Mode_AddWire);
+    mouse(scene, QEvent::GraphicsSceneMousePress, item<VarBoxItem>(scene,1)->rightPort());
+    mouse(scene, QEvent::GraphicsSceneMousePress, source->leftPort());
+    mouse(scene, QEvent::GraphicsSceneMousePress, target->rightPort());
+    mouse(scene, QEvent::GraphicsSceneMousePress, item<VarBoxItem>(scene,2)->leftPort());
+    scene.setMode(Mode_Select);
+    QCOMPARE(body(scene).elementsByTagName("connection").count(), 2);
+    const auto before = scene.toXmlString();
+    answer("Bus2");
+    source->editProperties();
+    QCOMPARE(target->name(), QString("Bus2"));
+    scene.undoStack()->undo();
+    QCOMPARE(scene.toXmlString(), before);
+    scene.undoStack()->redo();
+    PlcOpenViewer reopened;
+    reopened.loadFromXmlString(scene.toXmlString());
+    QCOMPARE(reopened.toXmlString(), scene.toXmlString());
+    QTemporaryDir dir;
+    ProjectModel model;
+    auto* pou = model.addPou("main", PouType::Program, PouLanguage::FBD);
+    pou->variables = {{"A","Local","INT","55",""}, {"Y","Local","INT","",""}};
+    const auto path = dir.filePath("bus.tizi");
+    pou->graphicalXml = reopened.toXmlString();
+    QVERIFY(model.saveToFile(path));
+    QVERIFY(StGenerator::fromFile(path).contains("Y := A;"));
+    scene.undoStack()->push(new DeleteItemsCmd(&scene, {source}, "Delete"));
+    pou->graphicalXml = scene.toXmlString();
+    QVERIFY(model.saveToFile(path));
+    QVERIFY(StGenerator::fromFile(path).isEmpty());
+    QVERIFY(StGenerator::lastError().contains("connector Bus2 not found"));
+    scene.undoStack()->undo();
+    QCOMPARE(scene.toXmlString(), reopened.toXmlString());
+}
+
+void EditorPersistenceTest::blockDeclarations()
+{
+    MainWindow window;
+    window.show();
+    auto* pou = window.m_project->addPou("testBlocks", PouType::Program, PouLanguage::FBD);
+    pou->variables = {{"ctu_1", "Local", "BOOL", "", ""}};
+    pou->graphicalXml = "FBD\n<FBD><block localId='1' instanceName='CTU_0' typeName='CTU'/></FBD>";
+    window.openPouTab(pou);
+    auto* scene = window.m_sceneMap.value(pou);
+    QVERIFY(scene);
+    QVERIFY(window.m_mdiArea->activeSubWindow());
+    auto* table = window.m_mdiArea->activeSubWindow()->findChild<QTableWidget*>();
+    QVERIFY(table);
+    scene->addFunctionBlock("CTU", {500, 300});
+    QCOMPARE(pou->variables.size(), 2);
+    QCOMPARE(pou->variables.last().name, QString("CTU_2"));
+    QCOMPARE(pou->variables.last().type, QString("CTU"));
+    auto* added = item<FunctionBlockItem>(*scene, 10000);
+    auto* imported = item<FunctionBlockItem>(*scene, 1);
+    QVERIFY(added && imported);
+    added->setInstanceName("ctu_0");
+    QVERIFY(imported->toolTip().contains("共享") && added->toolTip().contains("共享"));
+    added->setInstanceName("CTU_2");
+    QVERIFY(!imported->toolTip().contains("共享"));
+    QCOMPARE(table->rowCount(), 2);
+    QCOMPARE(table->item(1, 1)->text(), QString("CTU_2"));
+    scene->undoStack()->undo();
+    QCOMPARE(pou->variables.size(), 1);
+    QCOMPARE(table->rowCount(), 1);
+    scene->undoStack()->redo();
+    QCOMPARE(pou->variables.size(), 2);
+    scene->addFunctionBlock("ADD", {800, 300});
+    QCOMPARE(pou->variables.size(), 2);
+}
+
 void EditorPersistenceTest::savedFixtureSemantics()
 {
     QTemporaryDir dir;
@@ -367,6 +654,8 @@ void EditorPersistenceTest::savedProgramExecutes()
     main->variables = {{"X", "Local", "BOOL", "", ""}, {"Y", "Local", "BOOL", "", ""}, {"Z", "Local", "BOOL", "", ""}};
     PlcOpenViewer scene; scene.loadFromXmlString(ldBody());
     // Change the input that actually drives the output, save and run the new program.
+    scene.startRung(1);
+    scene.startRung(3);
     item<ContactItem>(scene, 1)->setTagName("Z");
     main->graphicalXml = scene.toXmlString();
     const auto saved = dir.filePath("program.tizi"); QVERIFY(p.saveToFile(saved));
@@ -410,14 +699,26 @@ int main(void) {
     PlcOpenViewer graph; graph.initEmpty("FBD");
     graph.addFunctionBlock("ADD", QPointF(300, 100));
     auto* add = item<FunctionBlockItem>(graph); QVERIFY(add); QVERIFY(add->instanceName().isEmpty());
-    auto box = [&](const QString& expression, VarBoxItem::Role role, QPointF position, int id) {
-        auto* v = new VarBoxItem(expression, role); v->setData(0, id); v->setPos(position);
-        graph.undoStack()->push(new AddItemCmd(&graph, v, "Add Variable")); return v;
+    graph.setPou(program);
+    auto box = [&](const QString& expression, EditorMode mode, QPointF position) {
+        graph.setMode(mode);
+        QTimer::singleShot(0, [expression] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dialog) qFatal("Missing variable box dialog");
+            dialog->setTextValue(expression);
+            dialog->accept();
+        });
+        mouse(graph, QEvent::GraphicsSceneMousePress, position);
+        for (auto* gi : graph.items())
+            if (auto* v = dynamic_cast<VarBoxItem*>(gi); v && v->pos() == position) return v;
+        return static_cast<VarBoxItem*>(nullptr);
     };
-    auto* a = box("X", VarBoxItem::InVar, QPointF(0, 100), 20000);
-    auto* b = box("INT#1", VarBoxItem::InVar, QPointF(0, 240), 20001);
-    auto* alias = box("X", VarBoxItem::OutVar, QPointF(600, 100), 20002);
-    auto* result = box("Result", VarBoxItem::OutVar, QPointF(600, 240), 20003);
+    auto* a = box("X", Mode_AddInputVar, {0, 100});
+    auto* b = box("INT#1", Mode_AddInputVar, {0, 240});
+    auto* alias = box("X", Mode_AddOutputVar, {600, 100});
+    auto* result = box("Result", Mode_AddOutputVar, {600, 240});
+    QVERIFY(a && b && alias && result);
+    QCOMPARE(b->expression(), QString("INT#1"));
     auto connectPorts = [&](QPointF from, QPointF to) {
         graph.setMode(Mode_AddWire);
         mouse(graph, QEvent::GraphicsSceneMousePress, from);
@@ -425,6 +726,9 @@ int main(void) {
         mouse(graph, QEvent::GraphicsSceneMousePress, {}, Qt::RightButton);
     };
     connectPorts(a->rightPort(), add->inputPortPos(add->inputPortIndex("IN1")));
+    const int history = graph.undoStack()->count();
+    connectPorts(b->rightPort(), add->inputPortPos(add->inputPortIndex("IN1")));
+    QCOMPARE(graph.undoStack()->count(), history);
     connectPorts(b->rightPort(), add->inputPortPos(add->inputPortIndex("IN2")));
     connectPorts(add->outputPortPos(add->outputPortIndex("OUT")), alias->leftPort());
     connectPorts(add->outputPortPos(add->outputPortIndex("OUT")), result->leftPort());
@@ -484,13 +788,14 @@ void EditorPersistenceTest::savedCoilChainExecutes()
 <coil localId="2" storage="%1" negated="%2"><position x="200" y="100"/><variable>Y</variable><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/></coil>
 <coil localId="3"><position x="300" y="100"/><variable>Z</variable><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/></coil>
 <coil localId="4"><position x="300" y="200"/><variable>W</variable><connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/></coil></LD>)").arg(storage, negated ? "true" : "false"));
-    QCOMPARE(body(scene).elementsByTagName("connection").count(), 3);
+    scene.startRung(1);
+    QCOMPARE(body(scene).elementsByTagName("connection").count(), 4);
     main->graphicalXml = scene.toXmlString();
     const auto path = dir.filePath("coils.tizi"); QVERIFY(project.saveToFile(path));
     const auto st = StGenerator::fromFile(path); QVERIFY(!st.isEmpty());
     ProjectModel reloaded; QVERIFY(reloaded.loadFromFile(path));
     PlcOpenViewer reopened; reopened.loadFromXmlString(reloaded.findPou("main")->graphicalXml);
-    QCOMPARE(body(reopened).elementsByTagName("connection").count(), 3);
+    QCOMPARE(body(reopened).elementsByTagName("connection").count(), 4);
     reloaded.findPou("main")->graphicalXml = reopened.toXmlString();
     QVERIFY(reloaded.saveToFile(path));
     QCOMPARE(StGenerator::fromFile(path), st);
@@ -971,6 +1276,7 @@ void EditorPersistenceTest::sfcEditing()
     QVERIFY(window.m_sfcInsertAction->isVisible());
     QVERIFY(window.m_ldModeActions[Mode_AddWire]->isVisible());
     QVERIFY(!window.m_ldModeActions[Mode_AddCoil]->isVisible());
+    QVERIFY(window.m_ldModeActions[Mode_AddContact_P]->isVisible());
     window.m_ldModeActions[Mode_SfcStep]->trigger();
     QCOMPARE(window.m_scene->currentMode(),Mode_SfcStep);
     window.openPouTab(window.m_project->findPou("CounterST")); QCoreApplication::processEvents();
@@ -1054,6 +1360,8 @@ void EditorPersistenceTest::sfcValidation()
     };
     QVERIFY2(!compile(valid).isEmpty(),qPrintable(StGenerator::lastError()));
     const QList<QPair<QString,QString>> invalid{
+        {QString(valid).replace("<inline><ST><p>TRUE</p></ST></inline>", "<connectionPointIn><connection refLocalId='4'/></connectionPointIn>")
+             .replace("</SFC>", "<contact localId='4' edge='invalid'><variable>A</variable></contact></SFC>"), "unsupported edge"},
         {QString(valid).replace("initialStep=\"true\"","initialStep=\"false\""),"initial step"},
         {QString(valid).replace("name=\"Finish\"","name=\"start\""),"duplicate name"},
         {QString(valid).replace("refLocalId=\"2\"","refLocalId=\"99\""),"not found"},
@@ -1084,7 +1392,7 @@ void EditorPersistenceTest::sfcValidation()
 void EditorPersistenceTest::sfcExecution_data()
 {
     QTest::addColumn<QString>("kind"); QTest::addColumn<bool>("native");
-    for(const auto& kind : {QString("sequence"),QString("selection"),QString("parallel")})
+    for(const auto& kind : {QString("sequence"),QString("graphicalEdge"),QString("selection"),QString("parallel")})
         for(bool native : {true,false}) QTest::newRow(qPrintable(kind+(native ? " native" : " PLCopen")))<<kind<<native;
 }
 
@@ -1120,7 +1428,33 @@ void EditorPersistenceTest::sfcExecution()
     };
     auto* start=add(Mode_SfcStep,{400,80},"Start");
     QString checks;
-    if(kind=="sequence") {
+    if(kind=="graphicalEdge") {
+        auto* go = add(Mode_SfcTransition, {440,200}, "FALSE");
+        auto* active = add(Mode_SfcStep, {400,300}, "Active");
+        wire(start, go);
+        wire(go, active);
+        QTimer::singleShot(0, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) qFatal("Expected transition properties");
+            dialog->findChild<QComboBox*>("sfcConditionMode")->setCurrentIndex(2);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        go->editProperties();
+        QVERIFY(go->inputKeys().contains("condition"));
+        scene.undoStack()->undo();
+        QVERIFY(!go->inputKeys().contains("condition"));
+        scene.undoStack()->redo();
+        scene.setMode(Mode_AddContact_P);
+        mouse(scene, QEvent::GraphicsSceneMousePress, {120,200});
+        auto* edge = item<ContactItem>(scene);
+        QVERIFY(edge);
+        edge->setTagName("Go");
+        scene.setMode(Mode_AddWire);
+        mouse(scene, QEvent::GraphicsSceneMousePress, edge->rightPort());
+        mouse(scene, QEvent::GraphicsSceneMousePress, go->port("condition",false));
+        QCOMPARE(body(scene).elementsByTagName("connection").count(), 3);
+        checks="CHECK(S(START)); V(GO)=1; config_run__(1); CHECK(S(ACTIVE) && !S(START));";
+    } else if(kind=="sequence") {
         auto* go=add(Mode_SfcTransition,{440,200},"Go");
         auto* active=add(Mode_SfcStep,{400,300},"Active");
         auto* back=add(Mode_SfcTransition,{440,440},"Done");
