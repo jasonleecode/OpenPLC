@@ -54,7 +54,6 @@
 #include <QMenu>
 #include <QTimer>
 #include <QPointer>
-#include <QDomDocument>
 #include <QCoreApplication>
 #include <QUndoStack>
 #include <QFrame>
@@ -76,7 +75,8 @@
 #include "../utils/TreeBranchStyle.h"
 #include "../core/compiler/StGenerator.h"
 #include "../sim/smartsim.h"
-#include "BlockPropertiesDialog.h"
+#include "LibraryPanel.h"
+#include "../editor/items/FunctionBlockItem.h"
 #include "../comm/DownloadDialog.h"
 
 // PlcOpenViewer 兼作所有图形语言（LD/FBD/SFC）的统一编辑器
@@ -173,6 +173,7 @@ MainWindow::MainWindow(QWidget *parent)
         delete m_project;
         m_project = newProj;
         m_project->setParent(this);
+        m_libraryPanel->setProject(m_project);
         connect(m_project, &ProjectModel::changed,
                 this, &MainWindow::updateWindowTitle);
         rebuildProjectTree();
@@ -294,9 +295,8 @@ void MainWindow::setupMenuBar()
     plcMenu->addSeparator();
 
     // 连接组
-    auto* aConn = plcMenu->addAction(
-        QIcon(":/images/Connect.png"), "Connections...");
-    connect(aConn, &QAction::triggered, this, &MainWindow::connectToPlc);
+    m_aConnect = plcMenu->addAction(makeLdIcon("connect"), "Connect to PLC");
+    connect(m_aConnect, &QAction::triggered, this, &MainWindow::connectToPlc);
 
     auto* aOnline = plcMenu->addAction(
         QIcon(":/images/Connect.png"), "Online");
@@ -342,6 +342,10 @@ void MainWindow::setupMenuBar()
     });
 
     plcMenu->addSeparator();
+
+    m_plcControls = new QActionGroup(this);
+    m_plcControls->setExclusive(false);
+    for (auto* action : {aColdStart, aHotStart, aPlcStop}) m_plcControls->addAction(action);
 
     auto* aSmartSim = plcMenu->addAction(
         QIcon(":/images/Connect.png"), "SmartSim...");
@@ -424,7 +428,7 @@ void MainWindow::setupMenuBar()
         if (m_connState != PlcConnState::Connected) {
             QMessageBox::information(this, "PLC Info",
                 "Not connected to any PLC.\n"
-                "Use Connections... to establish a connection first.");
+                "Use Connect to PLC to establish a connection first.");
             return;
         }
         QMessageBox::information(this, "PLC Info",
@@ -791,12 +795,13 @@ void MainWindow::setupToolBar()
     // ══════════════════════════════════════════════════════════
     // 第5组：PLC 连接与控制（Connect · Transfer · Run · Stop）
     // ══════════════════════════════════════════════════════════
-    m_aConnect  = tb->addAction(makeLdIcon("connect"),  "Connect to PLC  [Ctrl+D]");
+    tb->addAction(m_aConnect);
     m_aTransfer = tb->addAction(makeLdIcon("download"), "Download Program to PLC");
     m_aRun  = tb->addAction(makeLdIcon("run"),  "Run PLC");
     m_aStop = tb->addAction(makeLdIcon("stop"), "Stop PLC");
 
-    connect(m_aConnect,  &QAction::triggered, this, &MainWindow::connectToPlc);
+    m_plcControls->addAction(m_aRun);
+    m_plcControls->addAction(m_aStop);
     connect(m_aTransfer, &QAction::triggered, this, &MainWindow::downloadProject);
     connect(m_aRun, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
@@ -834,8 +839,7 @@ void MainWindow::setupToolBar()
 
     m_aConnect->setShortcut(QKeySequence("Ctrl+D"));
     // 初始状态：Run/Stop/Transfer 需要已连接
-    m_aRun->setEnabled(false);
-    m_aStop->setEnabled(false);
+    m_plcControls->setEnabled(false);
     m_aTransfer->setEnabled(false);
     tb->addSeparator();
 
@@ -969,105 +973,6 @@ void MainWindow::setupProjectPanel()
 // 右侧停靠栏：函数库 + 调试器
 // ============================================================
 
-// LibraryTreeWidget —— 支持把 function/functionBlock 叶节点拖到画布
-class LibraryTreeWidget : public QTreeWidget {
-public:
-    explicit LibraryTreeWidget(QWidget* parent = nullptr) : QTreeWidget(parent) {
-        setDragEnabled(true);
-        setDragDropMode(QAbstractItemView::DragOnly);
-    }
-protected:
-    void startDrag(Qt::DropActions /*supportedActions*/) override {
-        QTreeWidgetItem* item = currentItem();
-        if (!item) return;
-        const QString kind = item->data(0, Qt::UserRole).toString();
-        if (kind != "function" && kind != "functionBlock") return;
-
-        const QString typeName = item->text(0);
-        auto* mime = new QMimeData();
-        mime->setData("application/x-tizi-blocktype", typeName.toUtf8());
-
-        auto* drag = new QDrag(this);
-        drag->setMimeData(mime);
-        drag->exec(Qt::CopyAction);
-    }
-};
-
-// Helper: recursively filter tree items by name (case-insensitive).
-// Returns true if this item or any descendant matches, so the parent stays visible.
-static bool filterLibraryItem(QTreeWidgetItem* item, const QString& text)
-{
-    const bool isLeaf = item->childCount() == 0;
-    if (isLeaf) {
-        const bool match = text.isEmpty() ||
-                           item->text(0).contains(text, Qt::CaseInsensitive);
-        item->setHidden(!match);
-        return match;
-    }
-    bool anyChildVisible = false;
-    for (int i = 0; i < item->childCount(); ++i)
-        if (filterLibraryItem(item->child(i), text))
-            anyChildVisible = true;
-    item->setHidden(!anyChildVisible);
-    item->setExpanded(!text.isEmpty() && anyChildVisible);
-    return anyChildVisible;
-}
-
-// Helper: recursively populate tree from <category>/<function>/<functionBlock> DOM
-// 从 DOM 元素读取 input/output 端口信息，以 "name|name|..." 和 "type|type|..." 形式存入 item
-static void storePortData(QTreeWidgetItem* node, const QDomElement& elem)
-{
-    QStringList inNames, inTypes, outNames, outTypes;
-    for (QDomElement port = elem.firstChildElement();
-         !port.isNull(); port = port.nextSiblingElement())
-    {
-        if (port.tagName() == "input") {
-            inNames  << port.attribute("name");
-            inTypes  << port.attribute("type");
-        } else if (port.tagName() == "output") {
-            outNames << port.attribute("name");
-            outTypes << port.attribute("type");
-        }
-    }
-    node->setData(0, Qt::UserRole + 1, elem.attribute("comment"));
-    node->setData(0, Qt::UserRole + 2, inNames.join("|"));
-    node->setData(0, Qt::UserRole + 3, inTypes.join("|"));
-    node->setData(0, Qt::UserRole + 4, outNames.join("|"));
-    node->setData(0, Qt::UserRole + 5, outTypes.join("|"));
-}
-
-static void populateLibraryNode(QTreeWidgetItem* parent,
-                                 const QDomElement& elem,
-                                 const QIcon& folderIcon,
-                                 const QIcon& fnIcon,
-                                 const QIcon& fbIcon)
-{
-    for (QDomElement child = elem.firstChildElement();
-         !child.isNull(); child = child.nextSiblingElement())
-    {
-        const QString tag = child.tagName();
-        if (tag == "category") {
-            auto* node = new QTreeWidgetItem(parent, QStringList{child.attribute("name")});
-            node->setIcon(0, folderIcon);
-            populateLibraryNode(node, child, folderIcon, fnIcon, fbIcon);
-        } else if (tag == "function") {
-            auto* node = new QTreeWidgetItem(parent, QStringList{child.attribute("name")});
-            node->setIcon(0, fnIcon);
-            const QString comment = child.attribute("comment");
-            if (!comment.isEmpty()) node->setToolTip(0, comment);
-            node->setData(0, Qt::UserRole, "function");
-            storePortData(node, child);
-        } else if (tag == "functionBlock") {
-            auto* node = new QTreeWidgetItem(parent, QStringList{child.attribute("name")});
-            node->setIcon(0, fbIcon);
-            const QString comment = child.attribute("comment");
-            if (!comment.isEmpty()) node->setToolTip(0, comment);
-            node->setData(0, Qt::UserRole, "functionBlock");
-            storePortData(node, child);
-        }
-    }
-}
-
 void MainWindow::setupLibraryPanel()
 {
     QDockWidget* dock = new QDockWidget("Library", this);
@@ -1078,95 +983,41 @@ void MainWindow::setupLibraryPanel()
     m_libraryTabs = new QTabWidget();
     m_libraryTabs->setObjectName("libraryTabs");
 
-    // Library 标签页
-    QWidget* libWidget = new QWidget();
-    QVBoxLayout* libLay = new QVBoxLayout(libWidget);
-    libLay->setContentsMargins(4, 4, 4, 4);
-    libLay->setSpacing(4);
-
-    QLineEdit* searchEdit = new QLineEdit();
-    searchEdit->setPlaceholderText("Search...");
-    libLay->addWidget(searchEdit);
-
-    m_libraryTree = new LibraryTreeWidget();
-    m_libraryTree->setObjectName("libraryTree");
-    m_libraryTree->setHeaderHidden(true);
-    m_libraryTree->setStyle(new TreeBranchStyle());
-
-    const QIcon folderIcon(":/images/BLOCK.png");
-    const QIcon fnIcon(":/images/BLOCK.png");
-    const QIcon fbIcon(":/images/BLOCK.png");
-
-    // Load library.xml from the application bundle or source conf directory
-    // At runtime, look alongside the executable; fall back to source tree
-    const QStringList searchPaths = {
-        QCoreApplication::applicationDirPath() + "/conf/library.xml",
-        QCoreApplication::applicationDirPath() + "/../Resources/conf/library.xml",
-        QString(LIBRARY_XML_PATH)   // injected by CMake at compile time
-    };
-
-    QDomDocument libDoc;
-    for (const QString& p : searchPaths) {
-        QFile f(p);
-        if (f.open(QFile::ReadOnly) && libDoc.setContent(&f))
-            break;
-        libDoc.clear();
-    }
-
-    if (!libDoc.isNull()) {
-        QDomElement root = libDoc.documentElement(); // <library>
-        for (QDomElement cat = root.firstChildElement("category");
-             !cat.isNull(); cat = cat.nextSiblingElement("category"))
-        {
-            auto* topItem = new QTreeWidgetItem(m_libraryTree, QStringList{cat.attribute("name")});
-            topItem->setIcon(0, folderIcon);
-            populateLibraryNode(topItem, cat, folderIcon, fnIcon, fbIcon);
+    m_libraryPanel = new LibraryPanel;
+    m_libraryTabs->addTab(m_libraryPanel, "Library");
+    connect(m_libraryPanel, &LibraryPanel::insertRequested, this, [this](const QString& name) {
+        auto* sw = m_mdiArea->activeSubWindow();
+        auto* pou = m_subWinPouMap.value(sw);
+        if (!pou) {
+            statusBar()->showMessage(tr("请先打开一个 POU"), 3500);
+            return;
         }
-    } else {
-        // Fallback: minimal static list if XML not found
-        const QStringList fallback = {
-            "Standard Functions", "Standard Function Blocks", "Additional Function Blocks"
-        };
-        for (const QString& cat : fallback) {
-            auto* item = new QTreeWidgetItem(m_libraryTree, QStringList{cat});
-            item->setIcon(0, folderIcon);
+        if (auto* text = sw->findChild<LibraryTextEdit*>()) {
+            text->insertBlock(name);
+            return;
         }
-    }
-
-    // User-defined POUs node (always present)
-    {
-        auto* userNode = new QTreeWidgetItem(m_libraryTree, QStringList{"User-defined POU"});
-        userNode->setIcon(0, folderIcon);
-    }
-
-    // 搜索框过滤：输入时实时显示/隐藏匹配项
-    connect(searchEdit, &QLineEdit::textChanged,
-            m_libraryTree, [this](const QString& text) {
-        for (int i = 0; i < m_libraryTree->topLevelItemCount(); ++i)
-            filterLibraryItem(m_libraryTree->topLevelItem(i), text);
+        auto* scene = m_sceneMap.value(pou);
+        auto* view = activeView();
+        if (!scene || !view || scene->isReadOnly()) return;
+        const auto def = BlockLibrary::lookup(name, m_project);
+        const QSizeF size(FunctionBlockItem::BoxWidth + 2 * FunctionBlockItem::PortLineW,
+                          FunctionBlockItem::HeaderH + 8 + FunctionBlockItem::PortRowH *
+                          qMax(def.inputs.size(), def.outputs.size()));
+        QRectF area(QPointF(), size);
+        area.moveCenter(view->mapToScene(view->viewport()->rect().center()));
+        // Make room for repeated inserts, including imported off-grid items.
+        for (;;) {
+            qreal bottom = area.top();
+            for (auto* item : scene->items(area.adjusted(-6,-6,6,6)))
+                if (dynamic_cast<BaseItem*>(item)) bottom = qMax(bottom, item->sceneBoundingRect().bottom()+16);
+            if (bottom <= area.top()) break;
+            area.moveTop(bottom);
+        }
+        if (scene->addFunctionBlock(name, area.topLeft()+QPointF(FunctionBlockItem::PortLineW, 0))) {
+            scene->setSceneRect(scene->sceneRect().united(area.adjusted(-40,-40,40,40)));
+            view->ensureVisible(area);
+        } else statusBar()->showMessage(tr("当前 POU 无法插入该条目"), 3500);
     });
-
-    // 双击叶节点（function / functionBlock）弹出 Block Properties 对话框
-    connect(m_libraryTree, &QTreeWidget::itemDoubleClicked,
-            this, [this](QTreeWidgetItem* item, int) {
-        const QString kind = item->data(0, Qt::UserRole).toString();
-        if (kind != "function" && kind != "functionBlock") return;
-
-        const QString name    = item->text(0);
-        const QString comment = item->data(0, Qt::UserRole + 1).toString();
-        const QStringList inNames  = item->data(0, Qt::UserRole + 2).toString().split("|", Qt::SkipEmptyParts);
-        const QStringList inTypes  = item->data(0, Qt::UserRole + 3).toString().split("|", Qt::SkipEmptyParts);
-        const QStringList outNames = item->data(0, Qt::UserRole + 4).toString().split("|", Qt::SkipEmptyParts);
-        const QStringList outTypes = item->data(0, Qt::UserRole + 5).toString().split("|", Qt::SkipEmptyParts);
-
-        BlockPropertiesDialog dlg(name, kind, comment,
-                                   inNames, inTypes,
-                                   outNames, outTypes, this);
-        dlg.exec();
-    });
-
-    libLay->addWidget(m_libraryTree);
-    m_libraryTabs->addTab(libWidget, "Library");
 
     auto* debuggerWidget = new QWidget;
     auto* debuggerLayout = new QVBoxLayout(debuggerWidget);
@@ -1462,9 +1313,9 @@ void MainWindow::onTreeContextMenu(const QPoint& pos)
 
     const QString name = nameEdit.text().trimmed();
     if (name.isEmpty()) return;
-    if (m_project->pouNameExists(name)) {
+    if (m_project->pouNameExists(name) || !BlockLibrary::lookup(name, m_project).name.isEmpty()) {
         QMessageBox::warning(this, "Error",
-            QString("A POU named \"%1\" already exists.").arg(name));
+            QString("A POU or library entry named \"%1\" already exists.").arg(name));
         return;
     }
 
@@ -1551,18 +1402,30 @@ void MainWindow::openSmartSim()
         return;
     }
 
-    if (m_smartSimWindow) {
-        if (m_libraryTabs && m_debuggerTable)
-            m_libraryTabs->setCurrentWidget(m_debuggerTable->parentWidget());
-        if (m_consoleTabs && m_plcLogEdit)
-            m_consoleTabs->setCurrentWidget(m_plcLogEdit);
-        syncSimIoMappings();
-        m_smartSimWindow->show();
-        m_smartSimWindow->raise();
-        m_smartSimWindow->activateWindow();
-        return;
-    }
+    if (!m_smartSimWindow) createSmartSimWindow();
 
+    if (m_libraryTabs && m_debuggerTable)
+        m_libraryTabs->setCurrentWidget(m_debuggerTable->parentWidget());
+    if (m_consoleTabs && m_plcLogEdit)
+        m_consoleTabs->setCurrentWidget(m_plcLogEdit);
+    syncSimIoMappings();
+
+    m_smartSimWindow->show();
+    m_smartSimWindow->raise();
+    m_smartSimWindow->activateWindow();
+
+    // The local panel is available before a program has been downloaded.
+    // Raising an existing panel must not reset a running session or take over a device.
+    if (m_connState == PlcConnState::Disconnected) {
+        m_plcUri = "SIM://SmartSim";
+        setPlcConnState(PlcConnState::Connected);
+        setPlcRunState(PlcRunState::Stopped);
+        statusBar()->showMessage("Connected to SmartSim. Download a program to run.", 3000);
+    }
+}
+
+void MainWindow::createSmartSimWindow()
+{
     m_smartSimWindow = new SmartSimWidget(m_project);
     m_smartSimWindow->setAttribute(Qt::WA_DeleteOnClose);
     m_smartSimWindow->setWindowFlag(Qt::WindowMaximizeButtonHint, false);
@@ -1570,6 +1433,8 @@ void MainWindow::openSmartSim()
     m_smartSimWindow->setFixedSize(820, 560);
 
     connect(m_smartSimWindow,&SmartSimWidget::debugValidityChanged,this,[this](bool valid,const QString& reason){
+        if (m_plcUri != "SIM://SmartSim") return;
+        m_plcControls->setEnabled(valid && m_connState == PlcConnState::Connected);
         setDebugCapabilities(valid,valid,valid,valid);
         if(!valid){updateDebuggerValues({});appendPlcLog(reason);}
     });
@@ -1589,8 +1454,6 @@ void MainWindow::openSmartSim()
         } else if (m_plcUri == "SIM://SmartSim") {
             updateDebuggerValues({});
             setPlcConnState(PlcConnState::Disconnected);
-            setPlcRunState(PlcRunState::Unknown);
-            m_aTransfer->setEnabled(true);
             statusBar()->showMessage("SmartSim disconnected. Download to reconnect.", 3000);
         }
     });
@@ -1610,20 +1473,11 @@ void MainWindow::openSmartSim()
         if (m_plcUri == "SIM://SmartSim") {
             m_plcUri.clear();
             setPlcConnState(PlcConnState::Disconnected);
-            setPlcRunState(PlcRunState::Unknown);
+            updateDebuggerValues({});
+            statusBar()->showMessage("SmartSim disconnected.", 3000);
         }
-        m_smartSimWindow = nullptr;updateDebuggerValues({});
+        m_smartSimWindow = nullptr;
     });
-
-    if (m_libraryTabs && m_debuggerTable)
-        m_libraryTabs->setCurrentWidget(m_debuggerTable->parentWidget());
-    if (m_consoleTabs && m_plcLogEdit)
-        m_consoleTabs->setCurrentWidget(m_plcLogEdit);
-    syncSimIoMappings();
-
-    m_smartSimWindow->show();
-    m_smartSimWindow->raise();
-    m_smartSimWindow->activateWindow();
 }
 
 void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
@@ -2124,7 +1978,7 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
         PlcOpenViewer* scene = m_sceneMap.value(pou, nullptr);
         if (!scene) {
             scene = new PlcOpenViewer(this);
-            scene->setPou(pou);
+            scene->setPou(pou, m_project);
             if (!pou->graphicalXml.isEmpty())
                 scene->loadFromXmlString(pou->graphicalXml);
             else {
@@ -2166,15 +2020,20 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
     } else if (pou->language == PouLanguage::ST ||
                pou->language == PouLanguage::IL) {
         // ── ST / IL 文本编辑器 ───────────────────────────────────
-        auto* editor = new QPlainTextEdit();
+        auto* editor = new LibraryTextEdit(m_project, pou);
+        connect(editor, &LibraryTextEdit::message, this, [this](const QString& msg) {
+            statusBar()->showMessage(msg, 3500);
+        });
         editor->setObjectName("stEditor");
         editor->setPlainText(pou->code);
         editor->setFont(QFont("Courier New", 11));
 
-        new StHighlighter(editor->document());
+        new StHighlighter(editor->document(), pou->language, m_currentTheme.contains("dark_theme"));
 
         connect(editor, &QPlainTextEdit::textChanged, m_project, [project = m_project, pou, editor](){
-            pou->code = editor->toPlainText();
+            const auto code = editor->toPlainText();
+            if (pou->code == code) return; // Rehighlighting changes formats only.
+            pou->code = code;
             project->markDirty();
         });
         editorArea = editor;
@@ -2189,7 +2048,7 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
     }
 
     QSplitter* splitter = new QSplitter(Qt::Vertical);
-    splitter->addWidget(createVarDeclWidget(pou));
+    splitter->addWidget(createVarDeclWidget(pou, qobject_cast<LibraryTextEdit*>(editorArea)));
     splitter->addWidget(editorArea);
     splitter->setSizes({160, 600});
     splitter->setStretchFactor(0, 0);
@@ -2202,7 +2061,7 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
 // ============================================================
 // 变量声明表控件（由 PouModel 填充）
 // ============================================================
-QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
+QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
 {
     QWidget* w = new QWidget();
     w->setObjectName("varDeclWidget");
@@ -2312,6 +2171,7 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
             fillRow(i, pou->variables[i]);
     };
     reload();
+    if (editor) connect(editor, &LibraryTextEdit::declarationsChanged, table, reload);
     if (auto* scene = m_sceneMap.value(pou))
         connect(scene, &LadderScene::declarationsChanged, table, reload);
 
@@ -2360,7 +2220,6 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
         auto* it = table->item(row, col);
         if (!it) return;
         VariableDecl& v = pou->variables[row];
-        project->markDirty();
         switch (col) {
         case 1: v.name      = it->text(); break;
         case 2: v.varClass  = it->text(); break;
@@ -2369,8 +2228,9 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou)
         case 5: v.comment   = it->text(); break;
         case 6: v.address   = it->text().trimmed(); break;
         case 7: v.qualifier = it->text().trimmed(); break;
-        default: break;
+        default: return;
         }
+        project->markDirty();
     });
 
     vlay->addWidget(table);
@@ -3426,22 +3286,28 @@ void MainWindow::setPlcConnState(PlcConnState state)
         m_uriLabel->hide();
     }
 
-    // 工具栏按钮：已连接时切换图标 + 启用 Run/Stop/Transfer
-    const bool connected = (state == PlcConnState::Connected);
-    if(auto* online=findChild<QAction*>("plcOnlineAction")){const QSignalBlocker blocker(online);online->setChecked(connected);}
-    if (m_aConnect) {
-        m_aConnect->setIcon(makeLdIcon(connected ? "disconnect" : "connect"));
-        m_aConnect->setToolTip(connected
-            ? "Disconnect from PLC  [Ctrl+D]"
-            : "Connect to PLC  [Ctrl+D]");
+    const bool connected = state == PlcConnState::Connected;
+    const bool connecting = state == PlcConnState::Connecting;
+    if (auto* online = findChild<QAction*>("plcOnlineAction")) {
+        const QSignalBlocker blocker(online);
+        online->setChecked(connected);
+        online->setEnabled(!connecting);
     }
-    if (m_aRun)  m_aRun->setEnabled(connected);
-    if (m_aStop) m_aStop->setEnabled(connected);
+    // Menu, toolbar and Ctrl+D share the same action.
+    const QString label = connected ? "Disconnect from PLC" : connecting ? "Connecting…" : "Connect to PLC";
+    m_aConnect->setText(label);
+    m_aConnect->setIcon(makeLdIcon(connected ? "disconnect" : "connect"));
+    m_aConnect->setToolTip(label);
+    m_aConnect->setEnabled(!connecting);
+    const bool sim = m_plcUri == "SIM://SmartSim";
+    m_plcControls->setEnabled(connected && (!sim || (m_smartSimWindow && m_smartSimWindow->programReady())));
     if (m_aTransfer) m_aTransfer->setEnabled(connected || !m_plcUri.isEmpty());
 
     // 未连接时重置运行状态
-    if (state == PlcConnState::Disconnected)
+    if (state == PlcConnState::Disconnected) {
         setPlcRunState(PlcRunState::Unknown);
+        setDebugCapabilities(false, false, false, false);
+    }
 }
 
 // ── 更新运行状态 LED + 文字 ───────────────────────────────────
@@ -3479,6 +3345,7 @@ void MainWindow::requestDeviceControl(const QString& command) {
 
 void MainWindow::connectToPlc()
 {
+    if (m_connState == PlcConnState::Connecting) return;
     if (m_connState == PlcConnState::Connected) {
         // 已连接 → 断开
         int ret = QMessageBox::question(
@@ -3540,18 +3407,7 @@ void MainWindow::connectToPlc()
     if (dlg.exec() != QDialog::Accepted) return;
 
     if (targetCombo->currentData().toString() == "sim") {
-        if (!m_project) {
-            QMessageBox::warning(this, "SmartSim", "Please create or open a project first.");
-            return;
-        }
-        if (m_project->filePath.isEmpty()) {
-            QMessageBox::warning(this, "SmartSim", "Please save the project before starting simulation.");
-            return;
-        }
-
-        openSmartSim();if(!m_smartSimWindow)return;
-        m_plcUri="SIM://SmartSim";m_aTransfer->setEnabled(true);
-        statusBar()->showMessage("SmartSim selected. Download a program to connect.",3000);
+        openSmartSim();
         return;
     }
 
@@ -3632,6 +3488,8 @@ void MainWindow::applyTheme(const QString& qrcPath)
 
     qApp->setStyleSheet(QString::fromUtf8(f.readAll()));
     m_currentTheme = qrcPath;
+    for (auto* highlighter : findChildren<StHighlighter*>())
+        highlighter->setDarkTheme(qrcPath.contains("dark_theme"));
 
     // 同步 QPalette —— macOS 上 QTreeWidget viewport 直接读 palette，不读 QSS
     const bool dark = qrcPath.contains("dark_theme");
@@ -3677,7 +3535,7 @@ void MainWindow::applyTheme(const QString& qrcPath)
 void MainWindow::setDebugCapabilities(bool symbolic,bool step,bool reset,bool condition) {
     for(auto* button:findChildren<QPushButton*>()) {
         const auto capability=button->property("debugCapability").toString();if(capability.isEmpty())continue;
-        const bool enabled=capability=="symbolic"?symbolic:capability=="step"?step:capability=="reset"?reset:capability=="condition"?condition:m_connState==PlcConnState::Connected;
+        const bool enabled=capability=="symbolic"?symbolic:capability=="step"?step:capability=="reset"?reset:capability=="condition"?condition:m_plcControls->isEnabled();
         button->setEnabled(enabled);button->setToolTip(enabled?QString():"Unavailable for the current connection or program");
     }
 }

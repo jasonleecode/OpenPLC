@@ -140,6 +140,8 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
             simplePorts(v->role() != VarBoxItem::InVar, v->role() != VarBoxItem::OutVar);
         } else if (auto* fb = dynamic_cast<FunctionBlockItem*>(item)) {
             e.setAttribute("typeName", fb->blockType());
+            if (fb->m_hasXmlGeom && qAbs(e.attribute("height").toDouble()*scale-fb->m_xmlH)>.01)
+                e.setAttribute("height",fb->m_xmlH/scale);
             if (fb->instanceName().isEmpty()) e.removeAttribute("instanceName");
             else e.setAttribute("instanceName", fb->instanceName());
             for (bool input : {true, false}) {
@@ -198,8 +200,7 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
             auto next = p.nextSiblingElement("position"); connection.removeChild(p); p = next;
         }
         // PLCopen stores points destination to source; QPainterPath is source to destination.
-        const auto path = WireGeometry::path(WireGeometry::anchored(c.route,
-            getOutputPortScene(c.srcId, c.srcParam), getInputPortScene(c.dstId, c.dstParam)));
+        const auto& path = c.resolved;
         for (int i = path.elementCount() - 1; i >= 0; --i) {
             auto p = doc.createElement("position");
             p.setAttribute("x", QString::number(path.elementAt(i).x / scale, 'g', 12));

@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QMap>
 #include "../items/WireItem.h"
+#include "CanvasGrid.h"
 
 // ──────────────────────────────────────────────
 // 编辑模式枚举（IEC 61131-3 常用元件）
@@ -43,6 +44,7 @@ enum EditorMode {
 };
 
 class PouModel;
+class ProjectModel;
 class BaseItem;
 class FunctionBlockItem;
 
@@ -73,7 +75,7 @@ public:
     virtual void editorItemMoved() { editorContentChanged(); }
 
     // ── LD 布局常量 ─────────────────────────────────────────────
-    static const int GridSize    = 20;
+    static const int GridSize    = CanvasGrid::spacing;
     static const int LeftRailX   = 60;
     static const int RightRailX  = 1240;
     static const int RungHeight  = 100;
@@ -87,10 +89,14 @@ public:
     bool isReadOnly() const { return m_readOnly; }
 
     // 从拖放操作（Library→Canvas）创建功能块并加入撤销栈
-    void setPou(PouModel* pou) { m_pou = pou; }
+    void setPou(PouModel* pou, ProjectModel* project = nullptr) { m_pou = pou; m_project = project; }
+    ProjectModel* project() const { return m_project; }
+    QString renameInstance(FunctionBlockItem* block, const QString& name);
+    bool changeInputCount(FunctionBlockItem* block, int delta);
+    virtual bool inputConnected(int, const QString&) const { return false; }
     virtual bool canStartRung(int) const { return false; }
     virtual void startRung(int) {}
-    void addFunctionBlock(const QString& typeName, const QPointF& scenePos);
+    bool addFunctionBlock(const QString& typeName, const QPointF& scenePos);
 
 signals:
     void modeChanged(EditorMode mode);
@@ -108,6 +114,7 @@ protected:
     void contextMenuEvent (QGraphicsSceneContextMenuEvent *event) override;
 
     // 返回离 pos 最近的元件端口场景坐标（在 radius 以内）；无则返回 pos
+    virtual QPointF snapItemPosition(QGraphicsItem*, QPointF pos) const { return CanvasGrid::snap(pos); }
     QPointF snapToNearestPort(const QPointF& pos, qreal radius) const;
 
     // ── 共享编辑状态（子类直接访问）────────────────────────────
@@ -119,6 +126,7 @@ protected:
     int        m_contactCount = 0;
     int        m_coilCount    = 0;
     PouModel* m_pou = nullptr;
+    ProjectModel* m_project = nullptr;
     void addVariableBox(EditorMode mode, const QPointF& pos);
 
     // item 追踪：localId → scene item（序列化 / undo 共用）
@@ -127,6 +135,7 @@ protected:
 
     // 撤销/重做
     QUndoStack*                    m_undoStack    = nullptr;
+    QPointF m_dragOrigin;
     QHash<QGraphicsItem*, QPointF> m_dragStartPos;
 
 private:

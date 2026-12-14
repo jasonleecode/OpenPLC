@@ -1,9 +1,6 @@
 #pragma once
 #include "../models/IecType.h"
-#include <QCoreApplication>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
+#include "../models/BlockLibrary.h"
 #include <QMap>
 #include <limits>
 
@@ -24,33 +21,15 @@ struct Signature {
 inline QMap<QString, Signature> standardSignatures() {
     static const auto catalog = [] {
         QMap<QString, Signature> values;
-        QStringList paths{":/conf/library.xml", QCoreApplication::applicationDirPath() + "/conf/library.xml",
-            QCoreApplication::applicationDirPath() + "/../Resources/conf/library.xml"};
-#ifdef LIBRARY_XML_PATH
-        paths << QString(LIBRARY_XML_PATH);
-#endif
-        // Standalone stgen_cli builds compile this source by absolute path.
-        paths << QFileInfo(QString::fromUtf8(__FILE__)).dir().filePath("../../conf/library.xml");
-        for (const auto& path : paths) {
-            QFile file(path); if (!file.open(QIODevice::ReadOnly)) continue;
-            QDomDocument doc; if (!doc.setContent(&file)) continue;
-            for (const auto& kind : {QString("function"), QString("functionBlock")}) {
-                const auto definitions = doc.elementsByTagName(kind);
-                for (int i = 0; i < definitions.size(); ++i) {
-                    auto e = definitions.at(i).toElement(); Signature s;
-                    s.function = kind == "function"; s.extensible = e.attribute("extensible") == "yes";
-                    for (auto p = e.firstChildElement(); !p.isNull(); p = p.nextSiblingElement()) {
-                        if (p.tagName() == "input") {
-                            s.inputOrder << p.attribute("name").toUpper();
-                            s.inputs[s.inputOrder.last()] = p.attribute("type").toUpper();
-                        }
-                        if (p.tagName() == "output") s.outputs[p.attribute("name").toUpper()] = p.attribute("type").toUpper();
-                    }
-                    s.result = s.outputs.value("OUT");
-                    values[e.attribute("name").toUpper()] = s;
-                }
-            }
-            break;
+        for (const auto& def : BlockLibrary::standard()) {
+            Signature s;
+            s.function = def.function;
+            s.extensible = def.extensible;
+            s.inputs = def.inputTypes;
+            s.outputs = def.outputTypes;
+            s.inputOrder = def.inputs;
+            s.result = s.outputs.value("OUT");
+            values[def.name.toUpper()] = s;
         }
         return values;
     }();
@@ -66,9 +45,9 @@ struct Context {
         if (signatures.contains(key)) return signatures.value(key);
         // Library conversion families use *_TO_INT etc., while blocks use INT_TO_INT.
         const auto pos = key.indexOf("_TO_");
-        if (pos > 0 && IecType::builtins().contains(key.mid(pos + 4))) {
+        if (pos > 0 && BlockLibrary::conversionSources(key.mid(pos + 4)).contains(key.left(pos))) {
             auto s = signatures.value("*" + key.mid(pos));
-            if (!s.inputs.isEmpty()) { s.result = key.mid(pos + 4); s.outputs["OUT"] = s.result; return s; }
+            if (!s.inputs.isEmpty()) { s.inputs["IN"] = key.left(pos); return s; }
         }
         return {};
     }
@@ -102,7 +81,12 @@ inline Context contextFor(const QDomElement& pou) {
     const auto definitions = root.elementsByTagName("pou");
     for (int i = 0; i < definitions.size(); ++i) {
         const auto p = definitions.at(i).toElement(); Signature s;
-        s.function = p.attribute(native ? "type" : "pouType").compare("function", Qt::CaseInsensitive) == 0;
+        const auto kind = p.attribute(native ? "type" : "pouType").toUpper();
+        s.function = kind == "FUNCTION";
+        if (kind == "FUNCTIONBLOCK") {
+            s.inputs["EN"] = "BOOL";
+            s.outputs["ENO"] = "BOOL";
+        }
         const auto iface = IecType::child(p, "interface");
         if (s.function) s.result = native ? p.attribute("returnType", "BOOL") : IecType::fromXml(IecType::child(iface, "returnType"));
         if (s.function) s.outputs["OUT"] = s.result;

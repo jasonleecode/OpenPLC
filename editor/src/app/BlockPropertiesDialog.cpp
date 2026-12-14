@@ -11,6 +11,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QFrame>
+#include <QScrollArea>
+#include <QScreen>
 #include <QPushButton>
 #include <QSizePolicy>
 #include <QtMath>
@@ -241,7 +243,7 @@ BlockPropertiesDialog::BlockPropertiesDialog(
         infoLay->addWidget(descTitle);
         auto* descLabel = new QLabel(comment);
         descLabel->setWordWrap(true);
-        descLabel->setStyleSheet("color:#444;");
+        descLabel->setTextFormat(Qt::PlainText);
         infoLay->addWidget(descLabel);
     }
 
@@ -297,7 +299,16 @@ BlockPropertiesDialog::BlockPropertiesDialog(
 
     bodyLay->addWidget(infoWidget);
     bodyLay->addLayout(previewGroup);
-    rootLay->addLayout(bodyLay);
+    auto* body = new QWidget;
+    body->setLayout(bodyLay);
+    auto* scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(body);
+    rootLay->addWidget(scroll);
+    if (m_nameEdit) connect(m_nameEdit, &QLineEdit::textChanged, preview, [=](const QString& value) {
+        preview->setBlock(name, inNames, inTypes, outNames, outTypes, value);
+    });
 
     // ── 底部按钮 ────────────────────────────────────────────
     auto* btnLay = new QHBoxLayout();
@@ -322,8 +333,7 @@ BlockPropertiesDialog::BlockPropertiesDialog(
     }
     rootLay->addLayout(btnLay);
 
-    adjustSize();
-    setFixedSize(sizeHint());
+    resize((body->sizeHint() + QSize(60, 80)).boundedTo(screen()->availableSize() * 0.9));
 }
 
 QString BlockPropertiesDialog::getInstanceName() const

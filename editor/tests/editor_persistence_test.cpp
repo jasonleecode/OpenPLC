@@ -1,4 +1,7 @@
 #include <QtTest>
+#include <QTreeWidget>
+#include <QTextBrowser>
+#include <QMimeData>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QSaveFile>
@@ -8,7 +11,11 @@
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QPlainTextEdit>
+#include <QTextBlock>
 #include <QLineEdit>
+#include <QLabel>
+#include <QToolBar>
+#include <QToolButton>
 #include <QTableWidget>
 #include <QComboBox>
 #include <QCheckBox>
@@ -24,6 +31,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include "../src/app/MainWindow.h"
+#include "../src/app/LibraryPanel.h"
 #include "../src/app/ProjectManager.h"
 #include "../src/editor/scene/PlcOpenViewer.h"
 #include "../src/editor/scene/LadderView.h"
@@ -122,15 +130,22 @@ private slots:
     void disconnectedRung();
     void connectorEditing();
     void blockDeclarations();
+    void libraryPanel();
+    void libraryTemplates();
+    void libraryBlockEditing();
     void savedProgramExecutes();
     void savedCoilChainExecutes_data();
     void savedCoilChainExecutes();
+    void canvasSnapping();
+    void wireObstacles();
+    void textHighlighting();
     void wireRouteEditing();
     void wireDrawingGestures();
     void sfcEditing();
     void xcodeBuild();
     void runtimeBuild();
     void smartSimBackends();
+    void smartSimConnection();
     void debugReliability();
     void debugMultipleInstances();
     void sfcValidation();
@@ -731,6 +746,238 @@ void EditorPersistenceTest::blockDeclarations()
     QCOMPARE(pou->variables.size(), 2);
 }
 
+void EditorPersistenceTest::libraryPanel()
+{
+    MainWindow window;
+    window.show();
+    auto* tree = window.findChild<QTreeWidget*>("libraryTree");
+    auto* search = window.findChild<QLineEdit*>("librarySearch");
+    auto* preview = window.findChild<QTextBrowser*>("libraryPreview");
+    QVERIFY(tree && search && preview);
+    QVERIFY(QFile::exists(":/conf/library.xml"));
+    QCOMPARE(BlockLibrary::standard().size(), 111);
+    auto find = [tree](const QString& name) {
+        return tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive).value(0);
+    };
+    auto* ton = find("TON");
+    auto* add = find("ADD");
+    auto* timers = find("Timers");
+    QVERIFY(ton && add && timers);
+    QVERIFY(!ton->icon(0).isNull() && !add->icon(0).isNull() && !timers->icon(0).isNull());
+    timers->parent()->setExpanded(true);
+    timers->setExpanded(false);
+    search->setText("  tIMers ");
+    QVERIFY(!ton->isHidden() && !find("TP")->isHidden() && add->isHidden());
+    search->setText("on-delay");
+    QVERIFY(!ton->isHidden() && timers->isExpanded());
+    search->setText("ANY_REAL");
+    QVERIFY(ton->isHidden() && !find("ATAN2")->isHidden());
+    search->clear();
+    QVERIFY(!timers->isExpanded() && timers->parent()->isExpanded());
+    tree->setCurrentItem(ton);
+    QVERIFY(preview->toPlainText().contains("IN : BOOL"));
+    QVERIFY(preview->toPlainText().contains("PT : TIME"));
+    auto* project = window.m_project;
+    auto* graph = project->addPou("DrawHere", PouType::Program, PouLanguage::FBD);
+    auto* fb = project->addPou("MyBlock", PouType::FunctionBlock, PouLanguage::ST);
+    fb->variables = {{"A","Input","BOOL"}, {"State","InOut","INT"}, {"B","Output","TIME"}};
+    auto* fn = project->addPou("MyFunc", PouType::Function, PouLanguage::ST);
+    fn->returnType = "INT";
+    fn->variables = {{"Source","Input","INT"}};
+    project->markDirty();
+    QVERIFY(!find("DrawHere") && find("MyBlock") && find("MyFunc"));
+    tree->setCurrentItem(find("MyBlock"));
+    QVERIFY(preview->toPlainText().contains("State : INT"));
+    fb->variables[1].type = "DINT";
+    project->markDirty();
+    QVERIFY(preview->toPlainText().contains("State : DINT"));
+    window.openPouTab(graph);
+    auto* scene = window.m_sceneMap.value(graph);
+    QVERIFY(scene);
+    tree->itemDoubleClicked(find("MyBlock"),0);
+    auto* custom = item<FunctionBlockItem>(*scene);
+    QVERIFY(custom && custom->isInOutPort("State"));
+    QCOMPARE(custom->instanceName(),QString("MyBlock_0"));
+    QCOMPARE(graph->variables.last().type,QString("MyBlock"));
+    QCOMPARE(body(*scene).elementsByTagName("inOutVariables").size(),1);
+    tree->itemDoubleClicked(find("MyFunc"),0);
+    auto* function = item<FunctionBlockItem>(*scene);
+    QVERIFY(function && function->isFunction() && function->instanceName().isEmpty());
+    QCOMPARE(function->inputPortName(0),QString("Source"));
+    QVERIFY(!custom->sceneBoundingRect().intersects(function->sceneBoundingRect()));
+    QCOMPARE(graph->variables.size(),1);
+    QVERIFY(!scene->addFunctionBlock("unknown", {}));
+    auto* text = project->addPou("TextHere", PouType::Program, PouLanguage::ST);
+    text->variables = {{"Number","Local","REAL"}};
+    text->code = "Number";
+    window.openPouTab(text);
+    auto* editor = window.m_mdiArea->activeSubWindow()->findChild<QPlainTextEdit*>("stEditor");
+    QVERIFY(editor);
+    editor->selectAll();
+    tree->itemDoubleClicked(find("*_TO_INT"),0);
+    QCOMPARE(text->code,QString("REAL_TO_INT(Number)"));
+    editor->clear();
+    QMimeData data;
+    data.setData("application/x-tizi-blocktype","ADD");
+    QDragEnterEvent enter({5,5},Qt::CopyAction,&data,Qt::LeftButton,Qt::NoModifier);
+    QApplication::sendEvent(editor->viewport(), &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop({5,5},Qt::CopyAction,&data,Qt::LeftButton,Qt::NoModifier);
+    QApplication::sendEvent(editor->viewport(), &drop);
+    QVERIFY(drop.isAccepted());
+    QCOMPARE(text->code,QString("ADD(arg1, arg2)"));
+    editor->clear();
+    tree->itemDoubleClicked(ton,0);
+    QCOMPARE(text->code,QString("TON_0(IN := arg1, PT := arg2);"));
+    QCOMPARE(text->variables.last().name,QString("TON_0"));
+    auto* il = project->addPou("ILHere", PouType::Program, PouLanguage::IL);
+    window.openPouTab(il);
+    tree->itemDoubleClicked(add,0);
+    QCOMPARE(il->code,QString("ADD arg1"));
+    window.m_mdiArea->activeSubWindow()->findChild<QPlainTextEdit*>("stEditor")->clear();
+    tree->itemDoubleClicked(ton,0);
+    QCOMPARE(il->code,QString("CAL TON_0(arg1, arg2)"));
+}
+
+void EditorPersistenceTest::libraryTemplates()
+{
+    // Fill the actual editor placeholders, then compile the resulting POU.
+    for (const bool il : {false, true}) {
+        ProjectModel project;
+        auto* pou = project.addPou("Main", PouType::Program, il ? PouLanguage::IL : PouLanguage::ST);
+        LibraryTextEdit editor(&project, pou);
+        QStringList statements;
+        int index = 0;
+        for (const auto& d : BlockLibrary::standard()) {
+            ++index;
+            const auto concrete = [&](QString type) {
+                if (type == "ANY_BIT") return QStringLiteral("WORD");
+                if (type == "ANY_REAL" || d.name == "EXPT") return QStringLiteral("REAL");
+                if (type.startsWith("ANY")) return QStringLiteral("INT");
+                return type;
+            };
+            QStringList args;
+            for (const auto& pin : d.inputs) {
+                if (pin == "EN") continue;
+                const auto name = QString("V%1_%2").arg(index).arg(args.size()+1);
+                args << name;
+                pou->variables.append({name, "Local", concrete(d.type(true,pin))});
+            }
+            editor.clear();
+            if (d.name.startsWith("*_TO_")) {
+                editor.setPlainText(args.first());
+                editor.selectAll();
+            }
+            editor.insertBlock(d.name);
+            auto call = editor.toPlainText();
+            QVERIFY2(!call.isEmpty() && !call.contains("*_TO_"), qPrintable(d.name));
+            if (il && d.function && args.size() == 2 && !call.contains('(')) {
+                statements << "LD " + args.takeFirst();
+            }
+            for (int i = 0; i < args.size(); ++i)
+                call.replace("arg"+QString::number(i+1), args[i]);
+            if (d.function) {
+                const auto name = QString("Result%1").arg(index);
+                pou->variables.append({name, "Local", concrete(d.type(false,"OUT"))});
+                if (il) statements << call << "ST " + name;
+                else statements << name + " := " + call + ";";
+            } else statements << call;
+        }
+        pou->code = statements.join("\n");
+        QTemporaryDir dir;
+        const auto path = dir.filePath("templates.tizi");
+        QVERIFY(project.saveToFile(path));
+        const auto st = StGenerator::fromFile(path);
+        QVERIFY(!st.isEmpty());
+        const auto file = dir.filePath("templates.st");
+        write(file, st.toUtf8());
+        const QString matiec = MATIEC_DIR;
+        QProcess proc;
+        proc.start(matiec+"/iec2c", {"-p","-i","-I",matiec+"/lib","-T",dir.path(),file});
+        QVERIFY(proc.waitForFinished(30000));
+        QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
+    }
+}
+
+void EditorPersistenceTest::libraryBlockEditing()
+{
+    PouModel pou("Main", PouType::Program, PouLanguage::FBD);
+    PlcOpenViewer scene;
+    scene.setPou(&pou);
+    scene.initEmpty("FBD");
+    QVERIFY(scene.addFunctionBlock("ton", {300,100}));
+    auto* timer = item<FunctionBlockItem>(scene);
+    QVERIFY(timer);
+    QTimer::singleShot(0, [] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog || !dialog->findChild<QLineEdit*>()) qFatal("Missing property editor");
+        QStringList labels;
+        for (auto* label : dialog->findChildren<QLabel*>()) labels << label->text();
+        dialog->findChild<QLineEdit*>()->setText("MyTimer");
+        dialog->accept();
+        QVERIFY(labels.join(" ").contains("<tt>IN</tt>: <i>BOOL</i>"));
+        QVERIFY(labels.join(" ").contains("<tt>PT</tt>: <i>TIME</i>"));
+    });
+    timer->editProperties();
+    QCOMPARE(timer->instanceName(), QString("MyTimer"));
+    QCOMPARE(pou.variables.first().name, timer->instanceName());
+    scene.undoStack()->undo();
+    QCOMPARE(pou.variables.first().name, QString("TON_0"));
+    scene.undoStack()->redo();
+    QCOMPARE(pou.variables.first().name, QString("MyTimer"));
+    QVERIFY(!scene.renameInstance(timer, "bad name").isEmpty());
+    QVERIFY(scene.addFunctionBlock("RTC", {520,100}));
+    QVERIFY(!scene.renameInstance(timer, "rtc_0").isEmpty());
+    auto* rtc = item<FunctionBlockItem>(scene);
+    QCOMPARE(rtc->inputCount(), 3);
+    QCOMPARE(rtc->inputPortIndex("EN"), 0);
+    QCOMPARE(rtc->inputPortIndex("IN"), 1);
+    QCOMPARE(rtc->inputPortIndex("PDT"), 2);
+    auto legacy = body(scene);
+    auto inputs = element(legacy, rtc->data(0).toInt()).firstChildElement("inputVariables");
+    inputs.removeChild(inputs.firstChildElement().nextSiblingElement());
+    PlcOpenViewer restored;
+    restored.loadFromXmlString("FBD\n" + legacy.toString());
+    auto* oldClock = item<FunctionBlockItem>(restored, rtc->data(0).toInt());
+    QVERIFY(oldClock && oldClock->inputPortName(1) == "IN");
+    QVERIFY(oldClock->inputPortPos(0).y() < oldClock->inputPortPos(1).y());
+    int count = 0;
+    for (const auto& def : BlockLibrary::standard()) {
+        if (!def.extensible) continue;
+        ++count;
+        QVERIFY(scene.addFunctionBlock(def.name, {300.,200.+count*150.}));
+        auto* block = item<FunctionBlockItem>(scene);
+        QVERIFY(!scene.changeInputCount(block, -1));
+        QVERIFY(scene.changeInputCount(block, 1));
+        const int index = def.inputs.size();
+        const auto newPin = def.name == "MUX" ? "IN2" : "IN3";
+        QCOMPARE(block->inputPortName(index), QString(newPin));
+        scene.undoStack()->undo();
+        QCOMPARE(block->inputCount(), index);
+        scene.undoStack()->redo();
+        QCOMPARE(block->inputCount(), index+1);
+        QVERIFY(scene.changeInputCount(block,-1));
+        QVERIFY(scene.changeInputCount(block,1));
+    }
+    QCOMPARE(count, 14);
+    auto* last = item<FunctionBlockItem>(scene);
+    const int id = last->data(0).toInt();
+    PlcOpenViewer reload;
+    reload.loadFromXmlString(scene.toXmlString());
+    auto* saved = item<FunctionBlockItem>(reload,id);
+    QVERIFY(saved);
+    QCOMPARE(saved->inputCount(), 3);
+    QVERIFY(reload.changeInputCount(saved,1));
+    QVERIFY(saved->inputPortPos(3).y() > saved->inputPortPos(2).y());
+    QCOMPARE(element(body(reload),id).firstChildElement("inputVariables").elementsByTagName("variable").size(),4);
+    PlcOpenViewer wired;
+    wired.loadFromXmlString("FBD\n<FBD><inVariable localId='1'><expression>A</expression><connectionPointOut/></inVariable>"
+        "<block localId='2' typeName='ADD'><inputVariables><variable formalParameter='IN1'/><variable formalParameter='IN2'/>"
+        "<variable formalParameter='IN3'><connectionPointIn><connection refLocalId='1'/></connectionPointIn></variable>"
+        "</inputVariables></block></FBD>");
+    QVERIFY(!wired.changeInputCount(item<FunctionBlockItem>(wired,2),-1));
+}
+
 void EditorPersistenceTest::savedFixtureSemantics()
 {
     QTemporaryDir dir;
@@ -937,6 +1184,192 @@ int main(void) {
     QCOMPARE(run("cc", {"-w", "-I", matiec + "/lib/C", "-I", dir.path(), dir.filePath("test.c"),
         dir.filePath("config.c"), dir.filePath("resource1.c"), "-lm", "-o", binary}), QByteArray());
     QCOMPARE(run(binary, {}), QByteArray());
+}
+
+void EditorPersistenceTest::canvasSnapping()
+{
+    PlcOpenViewer scene; scene.loadFromXmlString(ldBody());
+    auto* source = item<ContactItem>(scene,1);
+    auto* wire = item<WireItem>(scene);
+    QVERIFY(source && wire);
+    LadderView view; view.setScene(&scene); view.resize(900,650); view.show();
+    auto drag = [&](QPointF at, QPointF by) {
+        QTest::mousePress(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(at));
+        QTest::mouseMove(view.viewport(),view.mapFromScene(at+by));
+        QTest::mouseRelease(view.viewport(),Qt::LeftButton,Qt::NoModifier,view.mapFromScene(at+by));
+    };
+    const auto start = source->pos();
+    for (qreal zoom : {.5,1.,2.}) {
+        view.resetTransform(); view.scale(zoom,zoom); view.centerOn(330,220);
+        QCoreApplication::processEvents();
+        drag(start+QPointF(30,20),{0,4});
+        QCOMPARE(source->pos(),start+QPointF(0,5));
+        QCOMPARE(wire->path().pointAtPercent(0),source->rightPort());
+        scene.undoStack()->undo();
+        QCOMPARE(source->pos(),start);
+        const auto mid = wire->path().pointAtPercent(.5);
+        drag(mid,{0,4});
+        const auto points = WireGeometry::points(wire->path());
+        QCOMPARE(points.size(),4);
+        QCOMPARE(points[1].y(),mid.y()+5);
+        QCOMPARE(points[2].y(),mid.y()+5);
+        scene.undoStack()->undo();
+    }
+
+    // The second block pin is not on a multiple of five. Snap to its real axis.
+    scene.initEmpty("FBD");
+    scene.addFunctionBlock("ADD",{400,100});
+    auto* block = item<FunctionBlockItem>(scene); QVERIFY(block && block->inputCount() >= 2);
+    const auto pin = block->inputPortPos(1);
+    QVERIFY(qRound(pin.y()) % 5);
+    auto* input = new VarBoxItem("X", VarBoxItem::InVar);
+    input->setData(0,20001); input->setPos(180.25,100.75);
+    scene.undoStack()->push(new AddItemCmd(&scene,input,"Input"));
+    const auto old = input->pos();
+    scene.setMode(Mode_AddWire);
+    mouse(scene,QEvent::GraphicsSceneMousePress,input->rightPort());
+    mouse(scene,QEvent::GraphicsSceneMousePress,pin);
+    scene.setMode(Mode_Select);
+    view.resetTransform(); view.centerOn(330,160); QCoreApplication::processEvents();
+    drag(old+QPointF(40,15),{0,pin.y()-input->rightPort().y()+1});
+    QCOMPARE(input->rightPort().y(),pin.y());
+    QCOMPARE(input->pos().x(),old.x());
+    QCOMPARE(item<WireItem>(scene)->path().elementCount(),2);
+    scene.undoStack()->undo(); QCOMPARE(input->pos(),old);
+    scene.clearSelection(); input->setSelected(true); block->setSelected(true);
+    const auto spacing = block->pos()-input->pos();
+    drag(old+QPointF(40,15),{10,15});
+    QVERIFY(input->pos() != old);
+    QCOMPARE(block->pos()-input->pos(),spacing);
+    scene.undoStack()->undo(); QCOMPARE(input->pos(),old);
+}
+
+void EditorPersistenceTest::wireObstacles()
+{
+    PlcOpenViewer scene; scene.loadFromXmlString(ldBody());
+    auto* wire = item<WireItem>(scene); QVERIFY(wire);
+    auto* blocker = item<ContactItem>(scene,3); QVERIFY(blocker);
+    const auto clear = wire->path();
+    auto avoids = [](const QPainterPath& path, QRectF box) {
+        const auto points = WireGeometry::points(path);
+        for (int i=1; i<points.size(); ++i) {
+            const auto a = points[i-1], b = points[i];
+            if (a.x()!=b.x() && a.y()!=b.y()) return false;
+            if (QRectF(a,b).normalized().adjusted(-1,-1,1,1).intersects(box)) return false;
+        }
+        return true;
+    };
+    const auto before = blocker->pos();
+    scene.undoStack()->push(new MoveItemsCmd({{blocker,before,{300,200}}},"Obstruct"));
+    const auto detour = wire->path();
+    QVERIFY(detour.elementCount() >= 4);
+    QVERIFY(avoids(detour,blocker->sceneBoundingRect()));
+    QCOMPARE(detour.pointAtPercent(0),clear.pointAtPercent(0));
+    QCOMPARE(detour.currentPosition(),clear.currentPosition());
+    PlcOpenViewer loaded; loaded.loadFromXmlString(scene.toXmlString());
+    QCOMPARE(item<WireItem>(loaded)->path(),detour);
+    scene.undoStack()->undo(); QCOMPARE(wire->path(),clear);
+    scene.undoStack()->redo(); QCOMPARE(wire->path(),detour);
+    scene.undoStack()->push(new DeleteItemsCmd(&scene,{blocker},"Remove obstacle"));
+    QCOMPARE(wire->path(),clear);
+    scene.undoStack()->undo(); QCOMPARE(wire->path(),detour);
+
+    // The preview, new connection, and persisted path must agree.
+    scene.undoStack()->push(new DeleteItemsCmd(&scene,{wire},"Delete wire"));
+    scene.setMode(Mode_AddWire);
+    mouse(scene,QEvent::GraphicsSceneMousePress,clear.pointAtPercent(0));
+    mouse(scene,QEvent::GraphicsSceneMouseMove,clear.currentPosition());
+    QCOMPARE(item<WireItem>(scene)->path(),detour);
+    mouse(scene,QEvent::GraphicsSceneMousePress,clear.currentPosition());
+    wire = item<WireItem>(scene);
+    QCOMPARE(wire->path(),detour);
+    QCOMPARE(body(scene).elementsByTagName("connection").count(),1);
+    // Move an additional obstacle into the first detour.
+    auto* extra = new VarBoxItem("X",VarBoxItem::InVar);
+    extra->setData(0,20002); extra->setPos(280,detour.boundingRect().bottom()-8);
+    scene.undoStack()->push(new AddItemCmd(&scene,extra,"Obstacle"));
+    QVERIFY(avoids(wire->path(),extra->sceneBoundingRect()));
+    QVERIFY(avoids(wire->path(),blocker->sceneBoundingRect()));
+    extra->setPos(280,500);
+    QCOMPARE(wire->path(),detour);
+    blocker->setPos(before);
+    QCOMPARE(wire->path(),clear);
+
+    // Vertical SFC connections leave the step below and enter the transition above.
+    scene.initEmpty("SFC");
+    scene.addSfcItem("step",{100,20});
+    auto* step = item<SfcItem>(scene); QVERIFY(step);
+    scene.addSfcItem("transition",{140,380});
+    auto* transition = item<SfcItem>(scene);
+    QVERIFY(transition && transition != step);
+    const auto out = step->port("out:0",true), in = transition->port("in:0",false);
+    QCOMPARE(out.x(),in.x());
+    scene.addSfcItem("step",{100,175});
+    auto* middle = item<SfcItem>(scene); QVERIFY(middle && middle != step);
+    scene.setMode(Mode_AddWire);
+    mouse(scene,QEvent::GraphicsSceneMousePress,out);
+    mouse(scene,QEvent::GraphicsSceneMousePress,in);
+    wire = item<WireItem>(scene); QVERIFY(wire);
+    const auto vertical = WireGeometry::points(wire->path());
+    QVERIFY(vertical.size() >= 4);
+    QCOMPARE(vertical.first(),out); QCOMPARE(vertical.last(),in);
+    QCOMPARE(vertical[1].x(),out.x()); QVERIFY(vertical[1].y()>out.y());
+    QCOMPARE(vertical[vertical.size()-2].x(),in.x());
+    QVERIFY(avoids(wire->path(),middle->sceneBoundingRect()));
+    loaded.loadFromXmlString(scene.toXmlString());
+    QCOMPARE(item<WireItem>(loaded)->path(),wire->path());
+}
+
+void EditorPersistenceTest::textHighlighting()
+{
+    MainWindow window; window.show();
+    window.openPouTab(window.m_project->findPou("CounterST"));
+    QVERIFY(window.m_mdiArea->activeSubWindow());
+    auto* st = window.m_mdiArea->activeSubWindow()->findChild<QPlainTextEdit*>("stEditor");
+    QVERIFY(st);
+    st->setPlainText("IF start THEN value := Scale (Sensor_1, T#50ms); END_IF;\n"
+                     "text := '(* // $\' ok'; // (* ignored\n"
+                     "value := %IX0.1; (* Scale(\n"
+                     "start *) value := 16#FF;");
+    auto format = [](QPlainTextEdit* edit, int line, const QString& token) {
+        const auto block = edit->document()->findBlockByNumber(line);
+        const int pos = block.text().indexOf(token);
+        for (const auto& range : block.layout()->formats())
+            if (range.start <= pos && pos < range.start+range.length) return range.format;
+        return QTextCharFormat{};
+    };
+    auto color = [&](QPlainTextEdit* edit, int line, const QString& token) {
+        return format(edit,line,token).foreground().color();
+    };
+    const auto variable = color(st,0,"start"), function = color(st,0,"Scale"), keyword = color(st,0,"IF");
+    QVERIFY(variable != function && function != keyword && variable != keyword);
+    QCOMPARE(color(st,0,"Sensor_1"),variable);
+    QCOMPARE(color(st,2,"%IX"),variable);
+    QCOMPARE(color(st,3,"value"),variable);
+    QCOMPARE(color(st,0,"50ms"),color(st,3,"FF"));
+    QVERIFY(!format(st,1,"//").fontItalic());
+    QVERIFY(format(st,1,"ignored").fontItalic());
+    QVERIFY(format(st,3,"start").fontItalic());
+    window.openPouTab(window.m_project->findPou("CounterIL"));
+    QVERIFY(window.m_mdiArea->activeSubWindow());
+    auto* il = window.m_mdiArea->activeSubWindow()->findChild<QPlainTextEdit*>("stEditor");
+    QVERIFY(il && il != st);
+    il->setPlainText("Loop: ld Sensor_1\nCALC RunPump(IN := Sensor_1)\nJMPCN Loop\nST Out\nABS value");
+    QCOMPARE(color(il,0,"ld"),keyword);
+    QCOMPARE(color(il,0,"Sensor_1"),variable);
+    QCOMPARE(color(il,0,"Loop"),color(il,2,"Loop"));
+    QCOMPARE(color(il,1,"RunPump"),function);
+    QCOMPARE(color(il,3,"ST"),keyword);
+    QCOMPARE(color(il,3,"Out"),variable);
+    QCOMPARE(color(il,4,"ABS"),function);
+    window.m_project->clearDirty();
+    window.applyTheme(":/dark_theme.qss");
+    QVERIFY(color(st,0,"start") != variable);
+    QCOMPARE(color(st,0,"start"),color(il,3,"Out"));
+    QVERIFY(color(il,1,"RunPump") != function);
+    QVERIFY(!window.m_project->isDirty());
+    window.applyTheme(":/light_theme.qss");
+    QCOMPARE(color(st,0,"start"),variable);
 }
 
 void EditorPersistenceTest::wireRouteEditing()
@@ -1194,6 +1627,95 @@ void EditorPersistenceTest::debugMultipleInstances()
         sim.forceVariable("PLANT.TOTAL",10);QVERIFY(sim.stepProgram());QTRY_COMPARE(values["PLANT.TOTAL"].value.toInt(),10);
         QVERIFY(values["PLANT.TOTAL"].forced);
     }
+}
+
+void EditorPersistenceTest::smartSimConnection()
+{
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    ProjectModel project;
+    project.projectName="ConnectTest"; project.mode="NCC"; project.driver="linux";
+    auto* main=project.addPou("main",PouType::Program,PouLanguage::ST);
+    main->variables={{"Count","Local","DINT","0",""}};
+    main->code="Count := Count + 1;";
+    const auto path=dir.filePath("connect.tizi");
+    QVERIFY(project.saveToFile(path));
+    MainWindow window; window.show();
+    QVERIFY(window.m_projectManager->openProject(path));
+    auto* online=window.findChild<QAction*>("plcOnlineAction"); QVERIFY(online);
+    auto* toolbar=window.findChild<QToolBar*>("mainToolBar"); QVERIFY(toolbar);
+    auto* toggle=qobject_cast<QToolButton*>(toolbar->widgetForAction(window.m_aConnect)); QVERIFY(toggle);
+    QCOMPARE(toggle->toolButtonStyle(),Qt::ToolButtonIconOnly);
+    QCOMPARE(toggle->toolTip(),QString("Connect to PLC"));
+    const auto connectIcon=toggle->icon().pixmap(toolbar->iconSize()).toImage();
+    QVERIFY(!connectIcon.isNull());
+    auto selectSim = [&](QDialogButtonBox::StandardButton button) {
+        QTimer::singleShot(0,[button] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            auto* combo=dialog ? dialog->findChild<QComboBox*>() : nullptr;
+            auto* buttons=dialog ? dialog->findChild<QDialogButtonBox*>() : nullptr;
+            if (!combo || !buttons || combo->findData("sim")<0) qFatal("Expected Connect to PLC dialog");
+            combo->setCurrentIndex(combo->findData("sim"));
+            buttons->button(button)->click();
+        });
+        toggle->click();
+    };
+    selectSim(QDialogButtonBox::Cancel);
+    QVERIFY(!window.m_smartSimWindow);
+    QCOMPARE(window.m_connState,PlcConnState::Disconnected);
+    selectSim(QDialogButtonBox::Ok);
+    QVERIFY(window.m_smartSimWindow && window.m_smartSimWindow->isVisible());
+    QCOMPARE(window.m_connState,PlcConnState::Connected);
+    QCOMPARE(window.m_connLabel->text(),QString("Connected"));
+    QCOMPARE(window.m_uriLabel->text(),QString("SIM://SmartSim"));
+    QVERIFY(window.m_uriLabel->isVisible() && online->isChecked());
+    QCOMPARE(window.m_runState,PlcRunState::Stopped);
+    QCOMPARE(toggle->toolButtonStyle(),Qt::ToolButtonIconOnly);
+    QCOMPARE(toggle->toolTip(),QString("Disconnect from PLC"));
+    const auto disconnectIcon=toggle->icon().pixmap(toolbar->iconSize()).toImage();
+    QVERIFY(!disconnectIcon.isNull() && disconnectIcon != connectIcon);
+    QVERIFY(window.m_aTransfer->isEnabled());
+    QVERIFY(!window.m_aRun->isEnabled() && !window.m_aStop->isEnabled());
+    QVERIFY(!window.m_smartSimWindow->findChild<QProcess*>());
+
+    auto* panel=window.m_smartSimWindow;
+    chooseMessage(QMessageBox::No);
+    window.m_aConnect->trigger();
+    QCOMPARE(window.m_smartSimWindow,panel);
+    QCOMPARE(window.m_connState,PlcConnState::Connected);
+    window.m_aTransfer->trigger();
+    QVERIFY2(window.m_aRun->isEnabled(),qPrintable(window.m_plcLogEdit->toPlainText()));
+    window.m_aRun->trigger();
+    QTRY_COMPARE(window.m_runState,PlcRunState::Running);
+    window.openSmartSim();
+    QCOMPARE(window.m_smartSimWindow,panel);
+    QCOMPARE(window.m_runState,PlcRunState::Running);
+    chooseMessage(QMessageBox::Yes);
+    window.m_aConnect->trigger();
+    QTRY_VERIFY(!window.m_smartSimWindow);
+    QCOMPARE(window.m_connState,PlcConnState::Disconnected);
+    QVERIFY(window.m_aConnect->text().startsWith("Connect to PLC"));
+    QVERIFY(!online->isChecked() && !window.m_aTransfer->isEnabled());
+    QVERIFY(!window.m_uriLabel->isVisible());
+
+    selectSim(QDialogButtonBox::Ok);
+    QCOMPARE(window.m_connState,PlcConnState::Connected);
+    window.m_smartSimWindow->close();
+    QTRY_VERIFY(!window.m_smartSimWindow);
+    QCOMPARE(window.m_connState,PlcConnState::Disconnected);
+    QCOMPARE(window.m_runState,PlcRunState::Unknown);
+    QVERIFY(!online->isChecked() && window.m_plcUri.isEmpty());
+    QCOMPARE(toggle->toolTip(),QString("Connect to PLC"));
+    QCOMPARE(toggle->icon().pixmap(toolbar->iconSize()).toImage(),connectIcon);
+
+    // The same button follows the device session's transport/handshake states.
+    window.m_plcUri="tcp://localhost:6699";
+    window.setPlcConnState(PlcConnState::Connecting);
+    QVERIFY(!toggle->isEnabled() && !online->isEnabled());
+    window.setPlcConnState(PlcConnState::Connected);
+    QVERIFY(toggle->isEnabled() && online->isChecked());
+    QCOMPARE(toggle->toolTip(),QString("Disconnect from PLC"));
+    window.setPlcConnState(PlcConnState::Disconnected);
+    QCOMPARE(toggle->toolTip(),QString("Connect to PLC"));
 }
 
 void EditorPersistenceTest::debugReliability()

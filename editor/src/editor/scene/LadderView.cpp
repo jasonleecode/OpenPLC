@@ -117,8 +117,9 @@ void LadderView::dropEvent(QDropEvent *event)
     }
     const QString typeName = QString::fromUtf8(
         event->mimeData()->data("application/x-tizi-blocktype"));
-    ls->addFunctionBlock(typeName, mapToScene(event->position().toPoint()));
-    event->acceptProposedAction();
+    if (ls->addFunctionBlock(typeName, mapToScene(event->position().toPoint())))
+        event->acceptProposedAction();
+    else event->ignore();
 }
 
 // ──────────────────────────────────────────────────────────────

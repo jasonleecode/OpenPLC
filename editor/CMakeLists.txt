@@ -48,6 +48,8 @@ set(PROJECT_SOURCES
     src/main.cpp
     
     # App 层 (主窗口 + 项目管理)
+    src/app/LibraryPanel.cpp
+    src/app/LibraryPanel.h
     src/app/MainWindow.cpp
     src/app/MainWindow.h
     src/app/ProjectManager.cpp
@@ -62,6 +64,9 @@ set(PROJECT_SOURCES
     src/editor/scene/LadderView.h
     src/editor/scene/PlcOpenViewer.h
     src/editor/scene/WireGeometry.h
+    src/editor/scene/CanvasGrid.h
+    src/editor/scene/WireRouter.h
+    src/editor/scene/WireRouter.cpp
     src/editor/scene/PlcOpenViewer.cpp
     src/editor/scene/PlcOpenSerialization.cpp
     src/editor/items/SfcItem.h
@@ -94,6 +99,7 @@ set(PROJECT_SOURCES
     # Core 层 — 数据模型
     src/core/models/VariableDecl.h
     src/core/models/IecType.h
+    src/core/models/BlockLibrary.h
     src/core/models/PouModel.h
     src/core/models/PouModel.cpp
     src/core/models/ProjectModel.h
@@ -101,6 +107,7 @@ set(PROJECT_SOURCES
 
     # 工具类
     src/utils/StHighlighter.h
+    src/utils/StHighlighter.cpp
     src/utils/UndoStack.h
     src/utils/UndoStack.cpp
 
@@ -218,6 +225,11 @@ if(TIZI_BUILD_TESTS)
         --stgen $<TARGET_FILE:TiZiStgen> --output ${CMAKE_CURRENT_BINARY_DIR}/graph-semantics
         --matiec ${TIZI_MATIEC_DIR})
     set_tests_properties(editor_graph_semantics PROPERTIES TIMEOUT 240)
+    add_test(NAME editor_library COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/audit_graph_compiler.py --library
+        --stgen $<TARGET_FILE:TiZiStgen> --output ${CMAKE_CURRENT_BINARY_DIR}/library-check
+        --matiec ${TIZI_MATIEC_DIR})
+    set_tests_properties(editor_library PROPERTIES TIMEOUT 240)
     add_test(NAME editor_xcode COMMAND ${CMAKE_COMMAND} -E env
         "TIZI_TEST_BIN=$<TARGET_FILE:TiZiPersistenceTests>"
         ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_xcode_pipeline.py)

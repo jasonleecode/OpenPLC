@@ -15,7 +15,8 @@
 #include "../items/BaseItem.h"
 #include "../items/VarBoxItem.h"
 #include "../items/ConnectorItem.h"
-#include "../../core/models/PouModel.h"
+#include "../../core/models/BlockLibrary.h"
+#include <QRegularExpression>
 #include "../../utils/UndoStack.h"
 
 LadderScene::LadderScene(QObject *parent)
@@ -60,6 +61,7 @@ void LadderScene::attachEditorItem(QGraphicsItem* item)
 
 void LadderScene::detachEditorItem(QGraphicsItem* item)
 {
+    m_dragStartPos.remove(item);
     if (item->data(0).isValid() && m_items.value(item->data(0).toInt()) == item)
         m_items.remove(item->data(0).toInt());
     removeItem(item);
@@ -124,11 +126,18 @@ public:
 };
 }
 
-void LadderScene::addFunctionBlock(const QString& typeName, const QPointF& scenePos)
+bool LadderScene::addFunctionBlock(const QString& typeName, const QPointF& scenePos)
 {
-    if (m_readOnly) return;
-    auto* fb = new FunctionBlockItem(typeName, {});
-    if (!fb->isFunction()) {
+    if (m_readOnly) return false;
+    const auto def = BlockLibrary::lookup(typeName,m_project);
+    if (def.name.isEmpty() || (def.user && m_pou && !m_pou->name.compare(def.name,Qt::CaseInsensitive)))
+        return false;
+    auto* fb = new FunctionBlockItem(def.name, {});
+    if (def.user) {
+        fb->setCustomPorts(def.inputs,def.outputs);
+        for (const auto& pin : def.inOut) fb->addInOutPort(pin);
+    }
+    if (!def.function) {
         QSet<QString> used;
         if (m_pou) {
             used.insert(m_pou->name.toUpper());
@@ -139,12 +148,108 @@ void LadderScene::addFunctionBlock(const QString& typeName, const QPointF& scene
                 used.insert(existing->instanceName().toUpper());
         int n = 0;
         QString name;
-        do { name = QString("%1_%2").arg(typeName).arg(n++); } while (used.contains(name.toUpper()));
+        do { name = QString("%1_%2").arg(def.name).arg(n++); } while (used.contains(name.toUpper()));
         fb->setInstanceName(name);
     }
-    fb->setPos(qRound(scenePos.x()/GridSize)*GridSize, qRound(scenePos.y()/GridSize)*GridSize);
+    fb->setPos(snapItemPosition(fb, scenePos));
     fb->setData(0, m_nextLocalId++);
     m_undoStack->push(new AddBlockCmd(this, m_pou, fb));
+    return true;
+}
+
+QString LadderScene::renameInstance(FunctionBlockItem* block, const QString& name)
+{
+    if (m_readOnly || !block || block->scene()!=this || block->isFunction()) return tr("无法编辑该实例");
+    const auto before = block->instanceName();
+    if (name==before) return {};
+    static const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]*$");
+    if (!identifier.match(name).hasMatch() || (m_pou && !name.compare(m_pou->name,Qt::CaseInsensitive)))
+        return tr("请填写有效的 IEC 实例名");
+    bool shared = false;
+    for (auto* item : m_items) {
+        const auto* other = dynamic_cast<FunctionBlockItem*>(item);
+        if (other && other!=block && !other->instanceName().compare(before,Qt::CaseInsensitive)) shared=true;
+    }
+    VariableDecl declaration;
+    bool bindExisting = false;
+    if (m_pou) for (const auto& v : m_pou->variables) {
+        if (!v.name.compare(before,Qt::CaseInsensitive) && !v.type.compare(block->blockType(),Qt::CaseInsensitive))
+            declaration = v;
+        else if (!v.name.compare(name,Qt::CaseInsensitive)) {
+            if (v.type.compare(block->blockType(),Qt::CaseInsensitive))
+                return tr("变量 %1 已声明为 %2").arg(name,v.type);
+            bindExisting = true;
+        }
+    }
+    // A shared instance must retain its old declaration for the other calls.
+    const bool create = !bindExisting && (shared || declaration.name.isEmpty());
+    if (create) {
+        declaration = {};
+        declaration.name = name;
+        declaration.type = block->blockType();
+        declaration.varClass = "Local";
+        declaration.creationId = QUuid::createUuid();
+    }
+    editItemText(block,before,name,[this,block,name,create,bindExisting,declaration](const QString& value) {
+        if (m_pou && !bindExisting) {
+            auto& vars = m_pou->variables;
+            if (create) {
+                if (value==name) vars.append(declaration);
+                else vars.removeIf([&](const auto& v) { return v.creationId==declaration.creationId; });
+            } else {
+                for (auto& v : vars) {
+                    if (!v.name.compare(block->instanceName(),Qt::CaseInsensitive) &&
+                        !v.type.compare(declaration.type,Qt::CaseInsensitive)) {
+                        v.name = value;
+                        break;
+                    }
+                }
+            }
+            emit declarationsChanged();
+        }
+        block->setInstanceName(value);
+    });
+    return {};
+}
+
+bool LadderScene::changeInputCount(FunctionBlockItem* block, int delta)
+{
+    if (m_readOnly || !block || block->scene()!=this || (delta!=1 && delta!=-1)) return false;
+    const auto def=BlockLibrary::lookup(block->blockType(),m_project);
+    if (!def.extensible) return false;
+    const int oldCount=block->inputCount();
+    const auto last=block->inputPortName(oldCount-1);
+    const int extra = oldCount - def.inputs.size() - (block->inputPortIndex("EN") >= 0 ? 1 : 0);
+    const int number = def.inputs.last().mid(2).toInt() + extra;
+    if (extra < 0 || last.compare("IN"+QString::number(number), Qt::CaseInsensitive)) return false;
+    if (delta < 0 && (!extra || inputConnected(block->data(0).toInt(),last) || block->portNegated(true,last)))
+        return false;
+    QStringList names;
+    for (int i=0; i<oldCount; ++i) names << block->inputPortName(i);
+    auto ports=block->m_xmlInPorts;
+    auto height=block->m_xmlH;
+    const auto oldPorts=ports;
+    const auto oldHeight=height;
+    const auto oldNames=names;
+    if (delta>0) {
+        names << "IN"+QString::number(number + 1);
+        if (!ports.isEmpty()) {
+            ports << ports.last()+QPointF(0,FunctionBlockItem::PortRowH);
+            height=qMax(height,ports.last().y()+FunctionBlockItem::PortRowH/2+8);
+        }
+    } else {
+        names.removeLast();
+        if (!ports.isEmpty()) ports.removeLast();
+    }
+    editItemText(block,QString::number(oldCount),QString::number(names.size()),
+        [=](const QString& value) {
+            const bool undo=value.toInt()==oldCount;
+            block->setCustomPorts(undo ? oldNames : names,block->outputNames());
+            if (block->m_hasXmlGeom)
+                block->setXmlGeometry(block->m_xmlW,undo ? oldHeight : height,undo ? oldPorts : ports,block->m_xmlOutPorts);
+            emit block->contentChanged();
+        });
+    return true;
 }
 
 void LadderScene::addVariableBox(EditorMode mode, const QPointF& pos)
@@ -156,7 +261,7 @@ void LadderScene::addVariableBox(EditorMode mode, const QPointF& pos)
         if (name.isEmpty()) return;
         auto* item = new ConnectorItem(name, continuation);
         item->setData(0, m_nextLocalId++);
-        item->setPos(pos);
+        item->setPos(snapItemPosition(item, pos));
         m_undoStack->push(new AddItemCmd(this, item, tr("添加连接器或延续点")));
         return;
     }
@@ -170,7 +275,7 @@ void LadderScene::addVariableBox(EditorMode mode, const QPointF& pos)
         choices, 0, true, &ok).trimmed();
     if (!ok || value.isEmpty()) return;
     auto* box = new VarBoxItem(value, role);
-    box->setPos(pos);
+    box->setPos(snapItemPosition(box, pos));
     box->setData(0, m_nextLocalId++);
     m_undoStack->push(new AddItemCmd(this, box, tr("添加变量框")));
 }
@@ -332,21 +437,20 @@ void LadderScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
         QGraphicsScene::mousePressEvent(event);
         // 选择模式下：记录当前选中 items 的位置，供拖拽结束时对比
         if (m_mode == Mode_Select && event->button() == Qt::LeftButton) {
+            m_dragOrigin = event->scenePos();
             m_dragStartPos.clear();
             for (QGraphicsItem* gi : selectedItems())
-                m_dragStartPos[gi] = gi->pos();
+                if (gi->flags() & QGraphicsItem::ItemIsMovable) m_dragStartPos[gi] = gi->pos();
         }
         return;
     }
 
     const QPointF raw = event->scenePos();
-    auto snapG = [&](qreal v) { return qRound(v / GridSize) * (qreal)GridSize; };
-    const QPointF snapPt(snapG(raw.x()), snapG(raw.y()));
 
     // ── 导线模式（端口优先吸附） ─────────────────────────────
     if (m_mode == Mode_AddWire) {
         QPointF snap = snapToNearestPort(raw, 20.0);
-        if (snap == raw) snap = snapPt;
+        if (snap == raw) snap = CanvasGrid::snap(raw);
 
         if (!m_tempWire) {
             // 第一次点击：创建预览导线，不计入 undo
@@ -365,11 +469,11 @@ void LadderScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 
     // ── 功能块（自由网格放置）────────────────────────────────
     if (m_mode == Mode_AddFuncBlock) {
-        addFunctionBlock("TON", snapPt);
+        addFunctionBlock("TON", raw);
         return;
     }
     if (m_mode >= Mode_AddInputVar && m_mode <= Mode_AddContinuation) {
-        addVariableBox(m_mode, snapPt);
+        addVariableBox(m_mode, raw);
         return;
     }
 
@@ -421,7 +525,7 @@ void LadderScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
     }
 
     if (newItem) {
-        newItem->setPos(snapPt);
+        newItem->setPos(snapItemPosition(newItem, raw));
         int itemLid = m_nextLocalId++;
         newItem->setData(0, itemLid);
         m_items[itemLid] = newItem;
@@ -435,6 +539,26 @@ void LadderScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 // ══════════════════════════════════════════════════════════════
 void LadderScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 {
+    auto* anchor = mouseGrabberItem();
+    if (!m_readOnly && m_mode == Mode_Select && (event->buttons() & Qt::LeftButton)
+        && anchor && m_dragStartPos.contains(anchor)) {
+        // Snap once for the entire selection. setPos during import/undo stays exact.
+        auto delta = event->scenePos() - m_dragOrigin;
+        if (!(event->modifiers() & Qt::AltModifier)) {
+            const auto start = m_dragStartPos.value(anchor);
+            delta = CanvasGrid::dragDelta(delta, snapItemPosition(anchor, start + delta) - start);
+        }
+        bool movedRail = false;
+        for (auto it = m_dragStartPos.cbegin(); it != m_dragStartPos.cend(); ++it) {
+            if (it.key()->pos() == it.value() + delta) continue;
+            it.key()->setPos(it.value() + delta);
+            // Power rails are plain graphics items without xChanged/yChanged.
+            if (!it.key()->toGraphicsObject()) movedRail = true;
+        }
+        if (movedRail) editorItemMoved();
+        event->accept();
+        return;
+    }
     QGraphicsScene::mouseMoveEvent(event);
 
     if (m_mode == Mode_AddWire) {
@@ -447,8 +571,7 @@ void LadderScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 
         if (m_tempWire) {
             QPointF end = m_showPortSnap ? snap :
-                QPointF(qRound(raw.x() / GridSize) * (qreal)GridSize,
-                        qRound(raw.y() / GridSize) * (qreal)GridSize);
+                CanvasGrid::snap(raw);
             m_tempWire->setEndPos(end);
         }
 
@@ -476,8 +599,7 @@ void LadderScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
             QGraphicsItem* gi = it.key();
             if (!items().contains(gi)) continue;
             const QPointF newPos = gi->pos();
-            if (qAbs(newPos.x() - it.value().x()) > 0.5 ||
-                qAbs(newPos.y() - it.value().y()) > 0.5)
+            if (newPos != it.value())
             {
                 moves << MoveEntry{gi, it.value(), newPos};
             }
@@ -528,8 +650,6 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
 {
     if (m_readOnly) { event->ignore(); return; }
     const QPointF scenePos = event->scenePos();
-    auto snapG = [&](qreal v) { return qRound(v / GridSize) * (qreal)GridSize; };
-    const QPointF snapPt(snapG(scenePos.x()), snapG(scenePos.y()));
 
     // 找点击位置的 BaseItem
     BaseItem* hitItem = nullptr;
@@ -548,6 +668,18 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
 
         const int id = hitItem->data(0).toInt();
         auto* start = canStartRung(id) ? menu.addAction(tr("设为梯级起点（接入 TRUE）")) : nullptr;
+        QAction *addPin=nullptr, *removePin=nullptr;
+        auto* expandable=dynamic_cast<FunctionBlockItem*>(hitItem);
+        if (expandable) {
+            const auto def=BlockLibrary::lookup(expandable->blockType(),m_project);
+            if (def.extensible) {
+                addPin=menu.addAction(tr("增加输入端口"));
+                removePin=menu.addAction(tr("删除末尾输入端口"));
+                const auto last=expandable->inputPortName(expandable->inputCount()-1);
+                removePin->setEnabled(!def.inputs.contains(last,Qt::CaseInsensitive) &&
+                    !inputConnected(id,last) && !expandable->portNegated(true,last));
+            }
+        }
         QMap<QAction*, QPair<bool, QString>> inversions;
         auto addInversion = [&](QMenu* target, bool input, const QString& name) {
             auto* block = dynamic_cast<FunctionBlockItem*>(hitItem);
@@ -575,7 +707,9 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
             }
         }
         QAction* chosen = menu.exec(event->screenPos());
-        if (inversions.contains(chosen)) {
+        if (chosen && (chosen==addPin || chosen==removePin)) {
+            changeInputCount(expandable,chosen==addPin ? 1 : -1);
+        } else if (inversions.contains(chosen)) {
             const auto port = inversions.value(chosen);
             editItemText(hitItem, QString::number(!chosen->isChecked()), QString::number(chosen->isChecked()),
                          [hitItem, port](const QString& value) {
@@ -616,10 +750,10 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
 
         BaseItem* newItem = nullptr;
         if (chosen == connector || chosen == continuation) {
-            addVariableBox(chosen == connector ? Mode_AddConnector : Mode_AddContinuation, snapPt);
+            addVariableBox(chosen == connector ? Mode_AddConnector : Mode_AddContinuation, scenePos);
         } else if (chosen == input || chosen == output || chosen == inOut) {
             addVariableBox(chosen == input ? Mode_AddInputVar :
-                           chosen == output ? Mode_AddOutputVar : Mode_AddInOutVar, snapPt);
+                           chosen == output ? Mode_AddOutputVar : Mode_AddInOutVar, scenePos);
         } else if (chosen == addNO) {
             auto* c = new ContactItem(ContactItem::NormalOpen);
             c->setTagName(QString("X%1").arg(m_contactCount++));
@@ -645,19 +779,21 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
             c->setTagName(QString("Y%1").arg(m_coilCount++));
             newItem = c;
         } else if (chosen == addFb) {
+            QStringList choices;
+            for (const auto& def : BlockLibrary::standard()) choices << def.name;
+            if (m_project) for (const auto* pou : m_project->pous)
+                if (pou != m_pou && pou->pouType != PouType::Program) choices << pou->name;
+            choices.sort(Qt::CaseInsensitive);
             bool ok;
             const QString fbType = QInputDialog::getItem(
-                nullptr, "Add Function Block", "Block type:",
-                {"TON", "TOF", "CTU", "CTD", "CTUD",
-                 "ADD", "SUB", "MUL", "DIV", "SEL", "MUX", "SR", "RS"},
-                0, false, &ok);
-            if (ok) addFunctionBlock(fbType, snapPt);
+                nullptr, "Add Function Block", "Block type:", choices, choices.indexOf("TON"), false, &ok);
+            if (ok) addFunctionBlock(fbType, scenePos);
             event->accept();
             return;
         }
 
         if (newItem) {
-            newItem->setPos(snapPt);
+            newItem->setPos(snapItemPosition(newItem, scenePos));
             int itemLid = m_nextLocalId++;
             newItem->setData(0, itemLid);
             m_items[itemLid] = newItem;

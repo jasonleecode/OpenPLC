@@ -78,20 +78,6 @@ public:
     enum { Type = UserType + 5 };
     int type() const override { return Type; }
 
-protected:
-    int portYOffset() const override { return (int)(m_h / 2); }
-
-    // 拖动时使用细网格吸附，不做梯级中心吸附。
-    QVariant itemChange(GraphicsItemChange change, const QVariant &value) override {
-        if (change == ItemPositionChange && scene()) {
-            QPointF p = value.toPointF();
-            qreal x = qRound(p.x() / MoveGridSize) * (qreal)MoveGridSize;
-            qreal y = qRound(p.y() / MoveGridSize) * (qreal)MoveGridSize;
-            return QPointF(x, y);
-        }
-        return QGraphicsObject::itemChange(change, value);
-    }
-
 private:
     QString m_expr;
     Role    m_role;

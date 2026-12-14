@@ -283,7 +283,7 @@ static QMap<int, Elem> parseFbd(const QDomElement& bodyEl)
             for (const auto& v : ch(fc(e, "inOutVariables"), "variable")) {
                 const auto name = v.attribute("formalParameter").toUpper();
                 const auto connections = blockInputConnections(v);
-                if (sfc || el.instanceName.isEmpty() || name.isEmpty() || el.inputPorts.contains(name) ||
+                if (sfc || name.isEmpty() || el.inputPorts.contains(name) ||
                     el.outputPorts.contains(name) || connections.size() != 1 || flag(v, "negated") ||
                     flag(v, "negatedIn") || flag(v, "negatedOut") || v.attribute("edge","none") != "none" ||
                     v.attribute("storage","none") != "none")
@@ -461,6 +461,25 @@ static void validateInstance(const Elem& block, const GraphCompiler::Context& co
             .arg(block.localId).arg(block.instanceName, declared, block.typeName);
 }
 
+// The library presents a family such as *_TO_INT. Resolve the source from
+// the connected value, including when the graph was imported without types.
+static QString conversionCall(const Elem& block, QString source, const QString& value,
+                              const GraphCompiler::Context& context)
+{
+    source=source.toUpper();
+    if (source=="#INTEGER") source=GraphCompiler::integerProbeType(value);
+    if (source=="#REAL") source="LREAL";
+    source=context.underlyingTypes.value(source,source);
+    if (source=="TIME_OF_DAY") source="TOD";
+    if (source=="DATE_AND_TIME") source="DT";
+    const auto target=block.typeName.mid(5).toUpper();
+    if (source=="STRING" && target==source) return value;
+    if (!BlockLibrary::conversionSources(target).contains(source))
+        throw QString("Block %1: unsupported or unknown conversion %2 to %3; specify an input type")
+            .arg(block.localId).arg(source,target);
+    return QString("%1_TO_%2(IN := %3)").arg(source,target,value);
+}
+
 static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& context, bool expressionOnly = false)
 {
     FbdStResult result;
@@ -473,7 +492,7 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
         for (const auto& e : elems) {
             if (e.kind == Elem::OutVar) ++outputs;
             if (e.kind == Elem::Coil || e.kind == Elem::InOutVar
-                || (e.kind == Elem::Block && !e.instanceName.isEmpty()))
+                || (e.kind == Elem::Block && (!e.instanceName.isEmpty() || !e.inOutPorts.isEmpty())))
                 throw QString("Element %1: stateful named transition graph is not supported").arg(e.localId);
         }
         if (outputs != 1) throw QString("Named transition graph requires exactly one output variable");
@@ -494,11 +513,19 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
 
     const auto execution = topoSort(elems);
     QMap<int, int> consumers;
+    QMap<int, QSet<QString>> truncTargets;
     QHash<int, QSet<QString>> usedPorts;
     QMap<QString, int> instanceCalls;
     for (const auto& e : elems) {
         for (const auto& c : e.inputs) {
             ++consumers[c.refId];
+            const auto source = elems.constFind(c.refId);
+            if (source != elems.cend() && !source->typeName.compare("TRUNC", Qt::CaseInsensitive)) {
+                const auto target = e.kind==Elem::Block ? context.signature(e.typeName).inputs.value(c.param)
+                                                       : context.expressionType(e.expression);
+                static const QSet<QString> integers{"SINT","INT","DINT","LINT","USINT","UINT","UDINT","ULINT"};
+                if (integers.contains(target)) truncTargets[c.refId].insert(target);
+            }
             if (!c.refPort.isEmpty()) usedPorts[c.refId].insert(c.refPort);
         }
         if (!e.instanceName.isEmpty()) ++instanceCalls[e.instanceName.toUpper()];
@@ -515,10 +542,11 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
                 (consumers.value(c.refId) > 1 || producedAt.value(c.refId) != writes))
                 snapshot.insert(c.refId);
         if (e.kind == Elem::OutVar || e.kind == Elem::InOutVar || e.kind == Elem::Coil ||
-            (e.kind == Elem::Block && !e.instanceName.isEmpty())) ++writes;
+            (e.kind == Elem::Block && (!e.instanceName.isEmpty() || !e.inOutPorts.isEmpty()))) ++writes;
         producedAt[id] = writes;
     }
     auto returnPort = [](const Elem& e) {
+        if (e.outputPorts.contains("OUT")) return QStringLiteral("OUT");
         QStringList outputs;
         for (const auto& p : e.outputPorts) if (p.toUpper() != "ENO") outputs << p;
         if (outputs.size() != 1) throw QString("Block %1: ambiguous or unsupported function result ports").arg(e.localId);
@@ -566,7 +594,13 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
             if (port.toUpper() == "ENO") {
                 if (e.instanceName.isEmpty()) throw QString("Block %1: function ENO output is not supported").arg(id);
                 type = "BOOL";
-            } else type = e.instanceName.isEmpty() ? def.result : def.outputs.value(port.toUpper());
+            } else type = e.instanceName.isEmpty() && port == returnPort(e) ? def.result : def.outputs.value(port.toUpper());
+            if (type=="ANY_INT" && !e.typeName.compare("TRUNC",Qt::CaseInsensitive)) {
+                const auto targets=truncTargets.value(id);
+                if (targets.size()>1)
+                    throw QString("Block %1: conflicting TRUNC destinations; add explicit conversions").arg(id);
+                type=targets.isEmpty() ? QStringLiteral("DINT") : *targets.cbegin();
+            }
             if (type.startsWith("ANY")) {
                 const auto generic = type; QStringList types;
                 for (const auto& c : e.inputs) {
@@ -806,11 +840,28 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
 
             if (el.instanceName.isEmpty()) {
                 const QString port = returnPort(el);
+                // Materialize all results of a user function in one call. An
+                // IN_OUT pin is already passed by reference as a named input.
+                const auto signature = context.signature(el.typeName);
                 for (const auto& ref : usedPorts.value(id))
-                    if (ref != port)
+                    if (ref != port && (ref == "ENO" || expressionOnly || !el.outputPorts.contains(ref)))
                         throw QString("Block %1: auxiliary function output %2 is not supported").arg(id).arg(ref);
+                for (const auto& pin : el.outputPorts) {
+                    if (pin == port || pin == "ENO" || expressionOnly) continue;
+                    const auto temp = context.allocate(QString("TIZI_VALUE%1_%2").arg(id).arg(pin), signature.outputs.value(pin));
+                    if (el.inOutPorts.contains(pin))
+                        writeBack << QString("  %1 := %2;").arg(temp, namedInputs.value(pin).first());
+                    else
+                        args << QString("%1 => %2").arg(pin, temp);
+                    el.outSig[pin] = temp;
+                }
                 QString callExpr;
-                if (el.typeName == "NOT"
+                if (el.typeName.startsWith("*_TO_", Qt::CaseInsensitive)) {
+                    if (el.inputs.size()!=1) throw QString("Block %1: conversion requires one input").arg(id);
+                    const auto& c=el.inputs.first();
+                    const auto value=c.param.isEmpty() ? positionalArgs.first() : namedInputs.value(c.param).first();
+                    callExpr=conversionCall(el,signalType(c.refId,c.refPort),value,context);
+                } else if (el.typeName == "NOT"
                     && namedInputs.contains("IN")
                     && namedInputs.size() == 1
                     && positionalArgs.isEmpty()) {
@@ -825,6 +876,7 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
                         throw QString("Block %1: explicit result type required for %2").arg(id).arg(el.typeName);
                     const auto name = context.allocate(QString("TIZI_VALUE%1").arg(id), type);
                     result.lines << QString("  %1 := %2;").arg(name, callExpr);
+                    result.lines << writeBack;
                     el.outSig[port] = name;
                 }
             } else {
@@ -1082,7 +1134,12 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
                 const auto def = context.signature(kind);
                 if (!def.function || output == "ENO" || !def.outputs.contains(output))
                     throw QString("SFC block %1: unsupported function output %2.%3").arg(refId).arg(kind, output);
-                if (kind == "NOT") {
+                if (kind.startsWith("*_TO_")) {
+                    if (src.inputs.size()!=1) throw QString("SFC block %1: conversion requires one input").arg(refId);
+                    const auto& c=src.inputs.first();
+                    const auto value=c.param.isEmpty() ? positionalArgs.first() : namedInputs.value(c.param).first();
+                    signal=conversionCall(src,context.expressionType(value),value,context);
+                } else if (kind == "NOT") {
                     if (args.size() == 1) signal = "NOT " + args.first();
                 } else if (logical) {
                     signal = args.join(" " + kind + " ");

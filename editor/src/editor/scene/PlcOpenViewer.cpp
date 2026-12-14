@@ -185,6 +185,42 @@ void PlcOpenViewer::drawBackground(QPainter* painter, const QRectF& rect)
 }
 
 // ─────────────────────────────────────────────────────────────
+// Older TiZi RTCs used EN for both rows. The old serializer collapsed
+// duplicate names into one pin. Keep any existing enable wire on EN and
+// expose an unconnected IN rather than guessing which signal should load PDT.
+static void restoreRtcInput(QDomElement block)
+{
+    auto inputs = block.firstChildElement("inputVariables");
+    const auto outputs = block.firstChildElement("outputVariables");
+    auto names = [](QDomElement group) {
+        QStringList result;
+        for (auto v = group.firstChildElement("variable"); !v.isNull(); v = v.nextSiblingElement("variable"))
+            result << v.attribute("formalParameter").toUpper();
+        return result;
+    };
+    if (names(outputs) != QStringList{"ENO", "Q", "CDT"}) return;
+    auto en = inputs.firstChildElement("variable");
+    const auto pins = names(inputs);
+    if (pins == QStringList{"EN", "EN", "PDT"}) {
+        en.nextSiblingElement("variable").setAttribute("formalParameter", "IN");
+    } else if (pins == QStringList{"EN", "PDT"}) {
+        auto doc = block.ownerDocument();
+        auto pin = doc.createElement("variable");
+        pin.setAttribute("formalParameter", "IN");
+        auto cp = pin.appendChild(doc.createElement("connectionPointIn")).toElement();
+        auto rel = cp.appendChild(doc.createElement("relPosition")).toElement();
+        auto enablePos = en.firstChildElement("connectionPointIn").firstChildElement("relPosition");
+        auto row = outputs.firstChildElement("variable");
+        const auto rowY = [](QDomElement v) {
+            return v.firstChildElement("connectionPointOut").firstChildElement("relPosition").attribute("y");
+        };
+        rel.setAttribute("x", enablePos.attribute("x", "0"));
+        rel.setAttribute("y", rowY(row.nextSiblingElement("variable")));
+        if (!enablePos.isNull() && !rowY(row).isEmpty()) enablePos.setAttribute("y", rowY(row));
+        inputs.insertAfter(pin, en);
+    }
+}
+
 void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
 {
     const QSignalBlocker blocker(this);
@@ -238,6 +274,8 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
             importError(tr("localId 无效或重复：%1").arg(e.attribute("localId")));
             return;
         }
+        if (e.tagName() == "block" && !e.attribute("typeName").compare("RTC", Qt::CaseInsensitive))
+            restoreRtcInput(e);
         ids.insert(id);
         m_importedTags.insert(id, e.tagName());
         m_nextLocalId = qMax(m_nextLocalId, id + 1);
@@ -522,16 +560,6 @@ void PlcOpenViewer::createFbdItems(const QDomElement& body)
 
 void PlcOpenViewer::drawFbdWires(const QDomElement& body)
 {
-    auto routeHvh = [](QPointF s, QPointF d) -> QPainterPath {
-        QPainterPath path;
-        path.moveTo(s);
-        qreal midX = (s.x() + d.x()) / 2.0;
-        path.lineTo(midX, s.y());
-        path.lineTo(midX, d.y());
-        path.lineTo(d);
-        return path;
-    };
-
     for (QDomElement e = body.firstChildElement();
          !e.isNull(); e = e.nextSiblingElement())
     {
@@ -568,7 +596,7 @@ void PlcOpenViewer::drawFbdWires(const QDomElement& body)
                     QPointF src = getOutputPortScene(refId, fp);
                     QPointF dst = getInputPortScene(lid, dstFp);
                     if (src.x() > -1e8 && dst.x() > -1e8)
-                        wire->setPath(routeHvh(src, dst));
+                        wire->setPath(WireGeometry::path(WireGeometry::automatic(src, dst)));
                 }
 
                 FbdConn binding{refId, fp, lid, dstFp, wire, {}};
@@ -677,7 +705,7 @@ void PlcOpenViewer::addSfcItem(const QString& tag,const QPointF& pos)
     if(tag=="step" && names.isEmpty()) element.setAttribute("initialStep","true");
     element.setAttribute("localId",m_nextLocalId++);
     auto* item=new SfcItem(element); item->setData(0,element.attribute("localId").toInt()); item->setData(1,tag);
-    item->setPos(qRound(pos.x()/GridSize)*GridSize,qRound(pos.y()/GridSize)*GridSize);
+    item->setPos(snapItemPosition(item,pos));
     m_undoStack->push(new AddItemCmd(this,item,tr("Add SFC Element")));
     clearSelection(); item->setSelected(true);
 }
@@ -775,9 +803,13 @@ void PlcOpenViewer::updateAllWires(int movedId)
         }
         for (auto* block : blocks) block->setSharedInstance(calls.value(block->instanceName().toUpper()) > 1);
     }
+    const WireRouter router(m_items);
+    auto* moved = m_items.value(movedId);
+    const auto affected = moved ? moved->sceneBoundingRect().adjusted(-15,-15,15,15) : QRectF();
     for (auto& c : m_connections) {
-        if (movedId >= 0 && c.srcId != movedId && c.dstId != movedId) continue;
         if (!c.wire || c.wire->scene() != this) continue;
+        if (moved && c.srcId != movedId && c.dstId != movedId && !c.detoured &&
+            !c.wire->sceneBoundingRect().intersects(affected)) continue;
         // A drag is only a preview until released (or cancelled).
         if (m_wireDrag.connection >= 0 && c.wire == m_wireDragBefore.wire) continue;
         const auto src = getOutputPortScene(c.srcId, c.srcParam);
@@ -797,7 +829,11 @@ void PlcOpenViewer::updateAllWires(int movedId)
             c.wire->setToolTip({});
             c.wire->setPen(QPen(QColor("#1A2E4A"), 2));
         }
-        c.wire->setPath(WireGeometry::path(WireGeometry::anchored(c.route, src, dst)));
+        const auto preferred = WireGeometry::anchored(c.route, src, dst);
+        const auto routed = router.avoid(preferred, terminal({c.srcId,c.srcParam,true}), terminal({c.dstId,c.dstParam,false}));
+        c.detoured = routed != preferred;
+        c.resolved = WireGeometry::path(routed);
+        c.wire->setPath(c.resolved);
     }
     m_updatingWires = false;
     if (movedId < 0) update();
@@ -807,47 +843,126 @@ void PlcOpenViewer::updateAllWires(int movedId)
 // 端口反向查找 & 线段几何判断
 // ═══════════════════════════════════════════════════════════════
 
+QList<PlcOpenViewer::Pin> PlcOpenViewer::pins(QGraphicsItem* gi) const
+{
+    QList<Pin> result;
+    const int lid = gi->data(0).toInt();
+    auto add = [&](const QString& name, bool out, QPointF p) {
+        result.append({{lid, name, out}, p});
+    };
+    if (auto* sfc = dynamic_cast<SfcItem*>(gi)) {
+        for(const auto& key : sfc->inputKeys()) add(key,false,sfc->port(key,false));
+        for(const auto& key : sfc->outputKeys()) add(key,true,sfc->port(key,true));
+    } else if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
+        for (int i = 0; i < fb->inputCount(); ++i)
+            add(fb->inputPortName(i),  false, fb->inputPortPos(i));
+        for (int i = 0; i < fb->outputCount(); ++i)
+            add(fb->outputPortName(i), true,  fb->outputPortPos(i));
+    } else if (auto* link = dynamic_cast<ConnectorItem*>(gi)) {
+        add({}, link->isContinuation(), link->isContinuation() ? link->rightPort() : link->leftPort());
+    } else if (auto* vb = qgraphicsitem_cast<VarBoxItem*>(gi)) {
+        if (vb->role() != VarBoxItem::OutVar)
+            add({}, true,  vb->rightPort());
+        if (vb->role() != VarBoxItem::InVar)
+            add({}, false, vb->leftPort());
+    } else if (auto* ct = qgraphicsitem_cast<ContactItem*>(gi)) {
+        add({}, false, ct->leftPort());
+        add({}, true,  ct->rightPort());
+    } else if (auto* coil = qgraphicsitem_cast<CoilItem*>(gi)) {
+        add({}, false, coil->leftPort());
+        add({}, true,  coil->rightPort());
+    } else if (dynamic_cast<QGraphicsRectItem*>(gi)) {
+        if (gi->data(1).toString() == "rightPowerRail") add({}, false, getInputPortScene(lid, {}));
+        else add({}, true, getOutputPortScene(lid, {}));
+    }
+    return result;
+}
+
 PlcOpenViewer::PortRef PlcOpenViewer::findPortAt(const QPointF& pos, qreal radius) const
 {
     PortRef best;
-    qreal bestD2 = radius * radius;
-
-    auto check = [&](int lid, const QString& param, bool isOut, const QPointF& pt) {
-        qreal dx = pt.x() - pos.x(), dy = pt.y() - pos.y();
-        qreal d2 = dx*dx + dy*dy;
-        if (d2 < bestD2) { bestD2 = d2; best = {lid, param, isOut}; }
-    };
-
-    for (auto it = m_items.cbegin(); it != m_items.cend(); ++it) {
-        int lid = it.key();
-        QGraphicsItem* gi = it.value();
-        if (auto* sfc = dynamic_cast<SfcItem*>(gi)) {
-            for(const auto& key : sfc->inputKeys()) check(lid,key,false,sfc->port(key,false));
-            for(const auto& key : sfc->outputKeys()) check(lid,key,true,sfc->port(key,true));
-        } else if (auto* fb = qgraphicsitem_cast<FunctionBlockItem*>(gi)) {
-            for (int i = 0; i < fb->inputCount(); ++i)
-                check(lid, fb->inputPortName(i),  false, fb->inputPortPos(i));
-            for (int i = 0; i < fb->outputCount(); ++i)
-                check(lid, fb->outputPortName(i), true,  fb->outputPortPos(i));
-        } else if (auto* link = dynamic_cast<ConnectorItem*>(gi)) {
-            check(lid, {}, link->isContinuation(), link->isContinuation() ? link->rightPort() : link->leftPort());
-        } else if (auto* vb = qgraphicsitem_cast<VarBoxItem*>(gi)) {
-            if (vb->role() != VarBoxItem::OutVar)
-                check(lid, {}, true,  vb->rightPort());
-            if (vb->role() != VarBoxItem::InVar)
-                check(lid, {}, false, vb->leftPort());
-        } else if (auto* ct = qgraphicsitem_cast<ContactItem*>(gi)) {
-            check(lid, {}, false, ct->leftPort());
-            check(lid, {}, true,  ct->rightPort());
-        } else if (auto* coil = qgraphicsitem_cast<CoilItem*>(gi)) {
-            check(lid, {}, false, coil->leftPort());
-            check(lid, {}, true,  coil->rightPort());
-        } else if (dynamic_cast<QGraphicsRectItem*>(gi)) {
-            if (gi->data(1).toString() == "rightPowerRail") check(lid, {}, false, getInputPortScene(lid, {}));
-            else check(lid, {}, true, getOutputPortScene(lid, {}));
+    qreal distance = radius;
+    for (auto* item : m_items) {
+        for (const auto& pin : pins(item)) {
+            const auto d = QLineF(pos, pin.position).length();
+            if (d < distance) { best = pin.ref; distance = d; }
         }
     }
     return best;
+}
+
+namespace {
+// A port may have a fractional offset in a PLCopen drawing. Prefer its exact
+// axis over the fine grid, but never pull a handle back by a whole step.
+struct SnapAxis {
+    qreal offset;
+    qreal distance = CanvasGrid::step / 2.;
+    void align(qreal difference) {
+        if (qAbs(difference) < distance) {
+            distance = qAbs(difference);
+            offset = difference;
+        }
+    }
+};
+}
+
+QPointF PlcOpenViewer::snapItemPosition(QGraphicsItem* item, QPointF pos) const
+{
+    const auto own = pins(item);
+    if (own.isEmpty()) return CanvasGrid::snap(pos);
+    const auto shift = pos - item->pos();
+    const auto primary = own.first().position + shift;
+    const auto grid = CanvasGrid::snap(primary) - primary;
+    SnapAxis x{grid.x()}, y{grid.y()};
+    const int id = item->data(0).toInt();
+    QSet<QGraphicsItem*> attached;
+    if (item->scene() == this) {
+        for (const auto& c : m_connections) {
+            if (!c.wire || c.wire->scene() != this || (c.srcId != id && c.dstId != id)) continue;
+            attached.insert(c.wire);
+            const bool output = c.srcId == id;
+            if (m_dragStartPos.contains(m_items.value(output ? c.dstId : c.srcId))) continue;
+            const PortRef src{c.srcId,c.srcParam,true}, dst{c.dstId,c.dstParam,false};
+            const auto diff = portPosition(output ? dst : src) - portPosition(output ? src : dst) - shift;
+            if (portDirection(output ? src : dst).x()) y.align(diff.y());
+            else x.align(diff.x());
+        }
+    }
+    const auto nearby = item->sceneBoundingRect().translated(shift).adjusted(-200,-200,200,200);
+    for (auto* other : items(nearby, Qt::IntersectsItemBoundingRect)) {
+        if (other == item || m_dragStartPos.contains(other) || attached.contains(other)) continue;
+        if (auto* wire = dynamic_cast<WireItem*>(other)) {
+            const auto route = WireGeometry::points(wire->path());
+            for (int i = 1; i < route.size(); ++i) {
+                const auto a = route[i-1], b = route[i];
+                for (const auto& pin : own) {
+                    const auto p = pin.position + shift;
+                    if (WireGeometry::distanceToSegment(p,a,b) > 40) continue;
+                    if (a.y() == b.y()) y.align(a.y()-p.y());
+                    if (a.x() == b.x()) x.align(a.x()-p.x());
+                }
+            }
+        } else if (dynamic_cast<BaseItem*>(other)) {
+            for (const auto& target : pins(other)) for (const auto& pin : own) {
+                if (target.ref.isOutput == pin.ref.isOutput) continue;
+                const auto diff = target.position - pin.position - shift;
+                if (portDirection(target.ref).x()) y.align(diff.y());
+                else x.align(diff.x());
+            }
+        }
+    }
+    return pos + QPointF(x.offset, y.offset);
+}
+
+QPointF PlcOpenViewer::snapWirePoint(QPointF pos, const QList<QPointF>& route) const
+{
+    const auto grid = CanvasGrid::snap(pos) - pos;
+    SnapAxis x{grid.x()}, y{grid.y()};
+    auto align = [&](QPointF p) { x.align(p.x()-pos.x()); y.align(p.y()-pos.y()); };
+    if (!route.isEmpty()) { align(route.first()); align(route.last()); }
+    for (auto* item : items(QRectF(pos, QSizeF()).adjusted(-200,-200,200,200), Qt::IntersectsItemBoundingRect))
+        if (dynamic_cast<BaseItem*>(item)) for (const auto& pin : pins(item)) align(pin.position);
+    return pos + QPointF(x.offset, y.offset);
 }
 
 QPointF PlcOpenViewer::portPosition(const PortRef& port) const
@@ -871,9 +986,8 @@ bool PlcOpenViewer::compatiblePorts(const PortRef& a,const PortRef& b,int ignore
             auto* item = m_items.value(port.lid);
             if (auto* block = dynamic_cast<FunctionBlockItem*>(item)) {
                 if (block->isInOutPort(port.param)) return false;
-                const auto def = GraphCompiler::standardSignatures().value(block->blockType().toUpper());
-                const auto& ports = port.isOutput ? def.outputs : def.inputs;
-                return GraphCompiler::acceptsParallel(ports.value(port.param.toUpper()));
+                const auto def = BlockLibrary::lookup(block->blockType(), m_project);
+                return GraphCompiler::acceptsParallel(def.type(!port.isOutput, port.param));
             }
             if (auto* box = dynamic_cast<VarBoxItem*>(item)) {
                 GraphCompiler::Context context;
@@ -908,6 +1022,11 @@ bool PlcOpenViewer::compatiblePorts(const PortRef& a,const PortRef& b,int ignore
     return true;
 }
 
+WireRouter::Terminal PlcOpenViewer::terminal(const PortRef& port) const
+{
+    return {port.lid, port.valid() ? portDirection(port) : QPointF()};
+}
+
 QList<QPointF> PlcOpenViewer::finishRoute(const PortRef& end) const
 {
     const auto direction=portDirection(end); const auto pos=portPosition(end);
@@ -926,7 +1045,8 @@ QList<QPointF> PlcOpenViewer::automaticRoute(const FbdConn& c) const
     const auto dir=portDirection({c.srcId,c.srcParam,true});
     if(qAbs(dir.y())>.5) {
         auto result=WireGeometry::automatic({src.y(),src.x()},{dst.y(),dst.x()});
-        for(auto& p : result) p={p.y(),p.x()}; return result;
+        for(auto& p : result) p={p.y(),p.x()};
+        return result;
     }
     return WireGeometry::automatic(src,dst);
 }
@@ -994,10 +1114,10 @@ void PlcOpenViewer::previewWire(const QPointF& pos)
     m_showPortSnap = compatible;
     m_portSnapPos = compatible ? portPosition(port) : pos;
     if (m_tempWire) {
-        const QPointF end = compatible ? m_portSnapPos : QPointF(qRound(pos.x()/GridSize)*GridSize, qRound(pos.y()/GridSize)*GridSize);
-        m_tempWire->setPath(WireGeometry::path(compatible
-            ? finishRoute(port)
-            : WireGeometry::extend(m_wirePoints,end,m_verticalFirst)));
+        const QPointF end = compatible ? m_portSnapPos : snapWirePoint(pos,m_wirePoints);
+        const auto draft = compatible ? finishRoute(port) : WireGeometry::extend(m_wirePoints,end,m_verticalFirst);
+        m_tempWire->setPath(WireGeometry::path(WireRouter(m_items).avoid(
+            draft, terminal(m_wireStart), terminal(compatible ? port : PortRef{}))));
     }
     update();
 }
@@ -1055,7 +1175,7 @@ void PlcOpenViewer::mousePressEvent(QGraphicsSceneMouseEvent* event)
                 m_undoStack->push(new AddWireCmd(this, wire, connection));
             } else {
                 m_wireHistory << m_wirePoints;
-                const QPointF end(qRound(pos.x()/GridSize)*GridSize, qRound(pos.y()/GridSize)*GridSize);
+                const auto end = snapWirePoint(pos,m_wirePoints);
                 m_wirePoints = WireGeometry::extend(m_wirePoints, end, m_verticalFirst);
             }
             previewWire(pos);
@@ -1086,27 +1206,36 @@ void PlcOpenViewer::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
     if (m_wireDrag.connection >= 0) {
         auto& c = m_connections[m_wireDrag.connection];
         QList<QPointF> route;
+        PortRef start{c.srcId,c.srcParam,true}, end{c.dstId,c.dstParam,false};
         const auto vertex = m_wireDrag.vertex;
         if (vertex == 0 || vertex == m_dragRoute.size()-1) {
             const auto port = findPortAt(pos, sceneTolerance(12));
             const bool source = vertex == 0;
             const PortRef opposite=source ? PortRef{c.dstId,c.dstParam,false} : PortRef{c.srcId,c.srcParam,true};
             m_showPortSnap = compatiblePorts(port,opposite,m_wireDrag.connection);
+            (source ? start : end) = m_showPortSnap ? port : PortRef{};
             m_portSnapPos = m_showPortSnap ? portPosition(port) : pos;
             route = WireGeometry::anchored(m_dragRoute, source ? m_portSnapPos : m_dragRoute.first(), source ? m_dragRoute.last() : m_portSnapPos);
         } else {
             auto delta = pos-m_wireDragOrigin;
-            if (!(event->modifiers() & Qt::AltModifier))
-                delta = {qRound(delta.x()/GridSize)*qreal(GridSize), qRound(delta.y()/GridSize)*qreal(GridSize)};
+            if (!(event->modifiers() & Qt::AltModifier)) {
+                auto anchor = m_dragRoute[vertex >= 0 ? vertex : m_wireDrag.segment];
+                if (vertex < 0) {
+                    // Look for nearby pins at the grab point even on very long segments.
+                    if (anchor.y() == m_dragRoute[m_wireDrag.segment+1].y()) anchor.setX(m_wireDragOrigin.x());
+                    else anchor.setY(m_wireDragOrigin.y());
+                }
+                delta = CanvasGrid::dragDelta(delta, snapWirePoint(anchor + delta, m_dragRoute) - anchor);
+            }
             route = qAbs(delta.x()) + qAbs(delta.y()) < .01 ? m_dragRoute
                 : vertex >= 0 ? WireGeometry::moveVertex(m_dragRoute, vertex, delta)
                 : WireGeometry::moveSegment(m_dragRoute, m_wireDrag.segment, delta);
         }
-        c.wire->setPath(WireGeometry::path(route));
+        c.wire->setPath(WireGeometry::path(WireRouter(m_items).avoid(route,terminal(start),terminal(end))));
         event->accept(); update(); return;
     }
     if (m_mode == Mode_AddWire) { previewWire(pos); event->accept(); return; }
-    if (m_mode == Mode_Select) {
+    if (m_mode == Mode_Select && !mouseGrabberItem()) {
         const auto hit = hitWire(pos);
         auto cursor = Qt::ArrowCursor;
         if (hit.vertex >= 0) cursor = Qt::SizeAllCursor;
@@ -1177,6 +1306,14 @@ void PlcOpenViewer::keyPressEvent(QKeyEvent* event)
     }
     if (m_wireDrag.connection >= 0 && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)) cancelWireGesture();
     LadderScene::keyPressEvent(event);
+}
+
+bool PlcOpenViewer::inputConnected(int id, const QString& pin) const
+{
+    for (const auto& c : m_connections)
+        if (c.dstId==id && c.wire && c.wire->scene()==this && !c.dstParam.compare(pin,Qt::CaseInsensitive))
+            return true;
+    return false;
 }
 
 bool PlcOpenViewer::canStartRung(int id) const

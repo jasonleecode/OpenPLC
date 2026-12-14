@@ -623,8 +623,8 @@
 
     <!-- Time / Calendar -->
     <category name="Time">
-      <functionBlock name="RTC" comment="Real-time clock: outputs current date/time when PDT enabled">
-        <input  name="EN"  type="BOOL"/>
+      <functionBlock name="RTC" comment="Real-time clock: load PDT on the rising edge of IN">
+        <input  name="IN"  type="BOOL"/>
         <input  name="PDT" type="DT"/>
         <output name="Q"   type="BOOL"/>
         <output name="CDT" type="DT"/>

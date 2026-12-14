@@ -159,6 +159,7 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
     root->setSpacing(8);
 
     root->addWidget(createStatusPanel());
+    connect(this, &SmartSimWidget::debugValidityChanged, this, &SmartSimWidget::updateControls);
 
     auto* body = new QHBoxLayout;
     body->setSpacing(8);
@@ -200,7 +201,6 @@ bool SmartSimWidget::downloadProgram()
     m_loadedMode=m_project->mode;
     m_runtimeText->setText(m_loadedMode=="XCODE" ? "XCODE / WASM" : "NCC / Native");
     m_programLoaded = true;m_loadedFingerprint=fingerprint();
-    m_debugValid=true;emit debugValidityChanged(true,{});
     if (m_programText) {
         QString programName = m_project->projectName.trimmed();
         if (programName.isEmpty())
@@ -851,12 +851,18 @@ void SmartSimWidget::setRunState(RunState state)
     m_state = state;
     m_scanTimer->stop();
 
-    m_startButton->setEnabled(m_state != RunState::Running);
-    m_pauseButton->setEnabled(m_state == RunState::Running);
-    m_stopButton->setEnabled(m_state != RunState::Stopped);
-    m_stepButton->setEnabled(m_state != RunState::Running);
+    updateControls();
     updateStatusLabels();
     emit simulationRunStateChanged(stateText(m_state));
+}
+
+void SmartSimWidget::updateControls()
+{
+    const bool ready = programReady();
+    m_startButton->setEnabled(ready && m_state != RunState::Running);
+    m_pauseButton->setEnabled(ready && m_state == RunState::Running);
+    m_stopButton->setEnabled(ready && m_state != RunState::Stopped);
+    m_stepButton->setEnabled(ready && m_state != RunState::Running);
 }
 
 void SmartSimWidget::updateStatusLabels()

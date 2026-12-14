@@ -268,6 +268,12 @@ def project_xml(name, graph, variables, native):
             vs = ET.SubElement(f,'variables')
             ET.SubElement(vs,'var',name='Value',type='INT', **{'class':'InOut'})
             ET.SubElement(f,'code').text = 'Value := Value + 1;'
+        if name == 'library_function_io':
+            f = ET.SubElement(root, 'pou', name='UpdateCount', type='function', language='ST', returnType='INT')
+            vs = ET.SubElement(f, 'variables')
+            for pin, scope in [('N','Input'), ('State','InOut'), ('Twice','Output')]:
+                ET.SubElement(vs, 'var', name=pin, type='INT', **{'class':scope})
+            ET.SubElement(f, 'code').text = 'State := State + 1; Twice := N * 2; UpdateCount := N + State;'
         if name == 'user_function':
             f = ET.SubElement(root, 'pou', name='Twice', type='function', language='ST', returnType='DINT')
             vs = ET.SubElement(f, 'variables'); ET.SubElement(vs, 'var', name='N', type='DINT', **{'class': 'Input'})
@@ -319,6 +325,7 @@ def main():
     parser.add_argument('--stgen', type=Path, default=Path('/tmp/tizi-build-pipeline-test/stgen_cli'))
     parser.add_argument('--output', type=Path, default=Path('/tmp/openplc-graph-review'))
     parser.add_argument('--matiec', type=Path)
+    parser.add_argument('--library', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     matiec = args.matiec or root / 'editor/tools/matiec_linux'
@@ -339,7 +346,8 @@ def main():
             rec['matiec_exit'] = compiled.returncode; rec['matiec_error'] = compiled.stderr.strip()
             if compiled.returncode == 0:
                 harness = d/'test.c'
-                harness.write_text('#include "iec_std_lib.h"\n#include "POUS.h"\nTIME __CURRENT_TIME; BOOL __DEBUG=0;\nextern MAIN RESOURCE1__MAIN_INSTANCE;\nextern void config_init__(void);extern void config_run__(unsigned long);\n#define V(n) RESOURCE1__MAIN_INSTANCE.n.value\n#define CHECK(c) do {if(!(c)) return __LINE__;} while(0)\nint main(void){config_init__();config_run__(0);'+assertion+'return 0;}\n')
+                scan = '' if assertion is None else 'config_run__(0);'+assertion
+                harness.write_text('#include "iec_std_lib.h"\n#include "POUS.h"\nTIME __CURRENT_TIME; BOOL __DEBUG=0;\nextern MAIN RESOURCE1__MAIN_INSTANCE;\nextern void config_init__(void);extern void config_run__(unsigned long);\n#define V(n) RESOURCE1__MAIN_INSTANCE.n.value\n#define CHECK(c) do {if(!(c)) return __LINE__;} while(0)\nint main(void){config_init__();'+scan+'return 0;}\n')
                 cc = run(['cc', '-w', '-I', matiec/'lib/C', '-I', d, harness, d/'config.c', d/'resource1.c', '-lm', '-o', d/'test'])
                 rec['cc_exit'] = cc.returncode; rec['cc_error'] = cc.stderr.strip()
                 if cc.returncode == 0: rec['expected_behavior_exit'] = run([d/'test']).returncode
@@ -350,6 +358,9 @@ def main():
 
     # Every case has its own compiler output directory. Keep results ordered.
     jobs = [(native, debug, case) for native in (True, False) for debug, case in cases]
+    if args.library:
+        from library_cases import library_cases
+        jobs = [(True, True, case) for case in library_cases(inp, block, out)]
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(check, jobs))
     for rec in results:

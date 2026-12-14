@@ -22,6 +22,7 @@ class SmartSimWidget : public QWidget {
 public:
     explicit SmartSimWidget(ProjectModel* project, QWidget* parent = nullptr);
     ~SmartSimWidget() override;
+    bool programReady() const { return m_programLoaded && m_runtimeReady && m_debugValid; }
 
 public slots:
     bool downloadProgram();
@@ -75,6 +76,7 @@ private:
     void handleRuntimeVariables(const QVector<SimDebugValue>& vars);
     void stopRuntime();
     void setRunState(RunState state);
+    void updateControls();
     void updateStatusLabels();
     void appendLog(const QString& message);
     bool eventFilter(QObject* watched, QEvent* event) override;

@@ -23,6 +23,7 @@ public:
     QPointF outputPortPos(int i) const;
 
     int inputCount()  const { return m_inputs.size(); }
+    QStringList outputNames() const { return m_outputs; }
     int outputCount() const { return m_outputs.size(); }
 
     // 按端口名查索引（用于 PLCopen 导入连线），未找到返回 -1
@@ -78,11 +79,6 @@ public:
     qreal             m_xmlW = 0, m_xmlH = 0;
     QVector<QPointF>  m_xmlInPorts;   // 本地坐标（已 × kScale）
     QVector<QPointF>  m_xmlOutPorts;
-
-protected:
-    // FB 使用均匀网格吸附（X 和 Y 均为 GridSize），不参与梯级中心吸附
-    int portYOffset() const override { return 0; }
-    QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 private:
     void rebuildPorts();

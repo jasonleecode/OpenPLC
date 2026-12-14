@@ -9,6 +9,7 @@
 #include "../editor/scene/LadderScene.h"     // EditorMode 枚举
 #include "../sim/simdebugsession.h"
 
+class QActionGroup;
 class ProjectManager;
 class DeviceDebugSession;
 class DebugTraceView;
@@ -23,6 +24,8 @@ class QPlainTextEdit;
 class QLabel;
 class PlcOpenViewer;
 class LadderView;
+class LibraryPanel;
+class LibraryTextEdit;
 class SmartSimWidget;
 class QMenu;
 
@@ -89,6 +92,7 @@ private:
     void openPouTab(PouModel* pou);
     void closeAllPouTabs();
     void openProjectProperties();            // 打开项目属性面板（单例）
+    void createSmartSimWindow();
     void openSmartSim();                     // 打开 PC 仿真面板（单例）
     void updateDebuggerValues(const QVector<SimDebugValue>& vars);
     void appendPlcLog(const QString& message);
@@ -104,7 +108,7 @@ private:
 
     // ---- POU 编辑器工厂 ----
     QWidget* createPouEditorWidget(PouModel* pou);
-    QWidget* createVarDeclWidget(PouModel* pou);
+    QWidget* createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor = nullptr);
     QWidget* createProjectPropertiesWidget();    // 项目属性面板
 
     // ---- Driver 安装 ----
@@ -144,7 +148,7 @@ private:
     PlcOpenViewer*  m_scene       = nullptr;   // 当前活跃图形场景
     QMdiArea*       m_mdiArea     = nullptr;
     QTreeWidget*    m_projectTree = nullptr;
-    QTreeWidget*    m_libraryTree = nullptr;
+    LibraryPanel*   m_libraryPanel = nullptr;
     QTabWidget*     m_libraryTabs = nullptr;
     QComboBox* m_debugInstance=nullptr;
     DebugTraceView* m_traceView=nullptr;
@@ -206,6 +210,7 @@ private:
     QString  m_currentTheme;         // 当前主题 QRC 路径
     QByteArray m_lastBuildIdentity;
     QString  m_lastBuildOutput;      // 最近一次成功构建出的可下载产物
+    QActionGroup* m_plcControls = nullptr;
     QAction* m_aConnect  = nullptr;  // 连接/断开（图标随状态切换）
     QAction* m_aTransfer = nullptr;  // 下载程序
     QAction* m_aRun      = nullptr;

@@ -3,6 +3,7 @@
 #include <QList>
 #include <QLineF>
 #include <QtMath>
+#include "CanvasGrid.h"
 
 // Paths are stored from output to input in scene coordinates. Logical binding
 // never depends on an intersection or on a manually placed bend.
@@ -48,7 +49,7 @@ inline QList<QPointF> automatic(QPointF src, QPointF dst) {
         return simplified({src, src+QPointF(20,0), {src.x()+20,y},
             {dst.x()-20,y}, {dst.x()-20,dst.y()}, dst});
     }
-    const auto x = (src.x()+dst.x())/2;
+    const auto x = qBound(src.x(), CanvasGrid::snap((src.x()+dst.x())/2), dst.x());
     return simplified({src, {x, src.y()}, {x, dst.y()}, dst});
 }
 inline QList<QPointF> finish(const QList<QPointF>& route, QPointF end, bool outputEnd) {
@@ -83,7 +84,8 @@ inline QList<QPointF> anchored(QList<QPointF> route, QPointF src, QPointF dst) {
     if (route.size() == 2) {
         if(qAbs(route.first().x()-route.last().x())<.01) {
             auto result=automatic({src.y(),src.x()},{dst.y(),dst.x()});
-            for(auto& p : result) p={p.y(),p.x()}; return result;
+            for(auto& p : result) p={p.y(),p.x()};
+            return result;
         }
         return automatic(src,dst);
     }
@@ -95,7 +97,7 @@ inline QList<QPointF> anchored(QList<QPointF> route, QPointF src, QPointF dst) {
     route.first() = src; route.last() = dst;
     if (firstHorizontal) route[1].setY(src.y()); else route[1].setX(src.x());
     if (lastHorizontal) route[route.size()-2].setY(dst.y()); else route[route.size()-2].setX(dst.x());
-    return route;
+    return simplified(route);
 }
 inline QList<QPointF> moveSegment(QList<QPointF> route, int index, QPointF delta) {
     const auto src = route.first(), dst = route.last();

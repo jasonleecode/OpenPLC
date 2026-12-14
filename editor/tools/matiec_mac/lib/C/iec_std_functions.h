@@ -138,6 +138,7 @@ static inline BOOL TYPENAME##_TO_BOOL(EN_ENO_PARAMS TYPENAME op){\
 }
 __ANY_NUM(__convert_num_to_bool)
 __ANY_NBIT(__convert_num_to_bool)
+__convert_num_to_bool(BOOL)
 
 /******** [TIME | ANY_DATE]_TO_BOOL   ************/
 #define __convert_time_to_bool(TYPENAME) \
@@ -485,6 +486,15 @@ __ANY_REAL(__acos)
 #define __atan(TYPENAME) __numeric(ATAN_, TYPENAME, atan)
 __ANY_REAL(__atan)
 
+static inline REAL ATAN2__REAL__REAL__REAL(EN_ENO_PARAMS REAL Y, REAL X){
+  TEST_EN(REAL)
+  return atan2f(Y, X);
+}
+static inline LREAL ATAN2__LREAL__LREAL__LREAL(EN_ENO_PARAMS LREAL Y, LREAL X){
+  TEST_EN(LREAL)
+  return atan2(Y, X);
+}
+
 
 
 /*****************************************************/
@@ -776,7 +786,7 @@ __xorbool_expand(XOR__BOOL__BOOL) /* Overloaded function */
 
 #define __iec_(TYPENAME) \
 __arith_expand(XOR_##TYPENAME, TYPENAME, ^) /* The explicitly typed standard functions */\
-__arith_expand(XOR__##TYPENAME##__##TYPENAME, TYPENAME, ^) /* Overloaded function */\
+__arith_expand(XOR__##TYPENAME##__##TYPENAME, TYPENAME, ^) /* Overloaded function */
 __ANY_NBIT(__iec_)
 #undef __iec_
 
@@ -1521,6 +1531,24 @@ static inline TIME SUB_DT_DT(EN_ENO_PARAMS DT IN1, DT IN2){
   return __time_sub(IN1, IN2);
 }
 
+
+/* TiZi short names use the same date/time arithmetic as IEC SUB. */
+static inline TIME SUB_DT(EN_ENO_PARAMS DT IN1, DT IN2){
+  TEST_EN(TIME)
+  return __time_sub(IN1, IN2);
+}
+static inline TIME SUB_TOD(EN_ENO_PARAMS TOD IN1, TOD IN2){
+  TEST_EN(TIME)
+  return __time_sub(IN1, IN2);
+}
+static inline TIME SUB_DATE(EN_ENO_PARAMS DATE IN1, DATE IN2){
+  TEST_EN(TIME)
+  return __time_sub(IN1, IN2);
+}
+static inline DT ADD_DATE_TIME(EN_ENO_PARAMS DATE IN1, TIME IN2){
+  TEST_EN(DT)
+  return __time_add(IN1, IN2);
+}
 
 /***  MULTIME  ***/
 #define __iec_(TYPENAME)\

@@ -12,6 +12,7 @@
 
 // LadderScene 是基类，同时提供 EditorMode、编辑状态、undo stack
 #include "LadderScene.h"
+#include "WireRouter.h"
 
 class QGraphicsPathItem;
 class QGraphicsTextItem;
@@ -49,6 +50,7 @@ public:
     void setOnlineValues(const QMap<QString,QVariant>& values);
     void setMode(EditorMode mode) override;
     bool isSfc() const { return m_bodyLanguage == "SFC"; }
+    bool inputConnected(int id, const QString& pin) const override;
     bool canStartRung(int id) const override;
     void startRung(int id) override;
     void addSfcItem(const QString& tag, const QPointF& pos);
@@ -88,8 +90,10 @@ private:
         int    srcId;    QString srcParam;  // 源输出端口 localId + 参数名
         int    dstId;    QString dstParam;  // 目标输入端口 localId + 参数名
         QGraphicsPathItem* wire = nullptr;  // 可视导线（由 scene 管理生命周期）
-        QList<QPointF> route; // Committed geometry; item motion only adapts its endpoints.
+        QList<QPointF> route; // Preferred bends, independent of temporary obstacles.
         QDomElement sourceConnection {};   // Preserve unexposed connection metadata.
+        QPainterPath resolved{}; // Committed display path, never the drag preview.
+        bool detoured = false;
     };
 
     // 端口反向查找结果（场景坐标 → 最近的 item 端口）
@@ -108,10 +112,15 @@ private:
     QHash<int, QString> m_importedTags;
 
     // 端口反向查找
+    struct Pin { PortRef ref; QPointF position; };
+    QList<Pin> pins(QGraphicsItem* item) const;
+    QPointF snapItemPosition(QGraphicsItem* item, QPointF pos) const override;
+    QPointF snapWirePoint(QPointF pos, const QList<QPointF>& route) const;
     PortRef findPortAt(const QPointF& pos, qreal radius = 20.0) const;
     QPointF portPosition(const PortRef& port) const;
     QPointF portDirection(const PortRef& port) const;
     bool compatiblePorts(const PortRef& a, const PortRef& b, int ignoredConnection = -1) const;
+    WireRouter::Terminal terminal(const PortRef& port) const;
     QList<QPointF> finishRoute(const PortRef& end) const;
     QList<QPointF> automaticRoute(const FbdConn& connection) const;
     qreal sceneTolerance(qreal pixels) const;
