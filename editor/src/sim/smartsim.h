@@ -65,6 +65,8 @@ private:
 
     struct UcodeSimulation;
     std::unique_ptr<UcodeSimulation> m_ucode;
+    QByteArray m_retainRecord;
+    QString m_retainProject;
     bool loadUcode(const QByteArray& image, const QJsonObject& mapping);
     bool scanUcode();
     void publishUcode();

@@ -195,6 +195,10 @@ private slots:
         QTest::newRow("fault") << QString("fault");
         QTest::newRow("bistable ST") << QString("bistable_st");
         QTest::newRow("bistable LD") << QString("bistable_ld");
+        QTest::newRow("mod ST") << QString("mod_st");
+        QTest::newRow("mod LD") << QString("mod_ld");
+        QTest::newRow("shifts ST") << QString("shifts_st");
+        QTest::newRow("shifts LD") << QString("shifts_ld");
         QTest::newRow("bits ST") << QString("bits_st");
         QTest::newRow("bits LD") << QString("bits_ld");
         QTest::newRow("math ST") << QString("math_st");
@@ -280,6 +284,33 @@ private slots:
             QTRY_VERIFY(errors.join("\n").contains("SQRT"));
             QVERIFY(errors.join("\n").contains("project.st:"));
             if (fixture == "math_ld") QVERIFY(errors.join("\n").contains("LD #11"));
+            QVERIFY(values.isEmpty());
+        } else if (fixture.startsWith("mod_")) {
+            quint64 tick = 0;
+            for (int expected : {-2, -2, 0, 0, -2}) {
+                session.control("step");
+                ++tick;
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QVERIFY(values.contains("REMAINDER"));
+                QCOMPARE(values.value("REMAINDER").toInt(), expected);
+                QCOMPARE(values.value("WIDERESULT").toInt(), 1);
+            }
+            QVERIFY(errors.isEmpty());
+        } else if (fixture.startsWith("shifts_")) {
+            for (quint64 tick = 1; tick <= 2; ++tick) {
+                session.control("step");
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QCOMPARE(values.value("LEFTBYTE").toUInt(), 2u);
+                QCOMPARE(values.value("RIGHTWORD").toUInt(), 0x4000u);
+                QCOMPARE(values.value("ROTATEDLEFT").toUInt(), 3u);
+                QCOMPARE(values.value("ROTATEDRIGHT").toUInt(), 0x80000000u);
+            }
+            QVERIFY(errors.isEmpty());
+            session.control("step");
+            QTRY_VERIFY(errors.join("\n").contains("N=-1"));
+            QVERIFY(errors.join("\n").contains("32-bit"));
+            QVERIFY(errors.join("\n").contains("project.st:"));
+            if (fixture == "shifts_ld") QVERIFY(errors.join("\n").contains("LD #14"));
             QVERIFY(values.isEmpty());
         } else if (fixture.startsWith("bits_")) {
             quint64 tick = 0;

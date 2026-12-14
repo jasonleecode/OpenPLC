@@ -26,13 +26,14 @@ def compare(native, tmp, compiler="arm-none-eabi-gcc", emulator="qemu-system-arm
              f"static const uint32_t first_ms = {first}u;"]
     cases = []
     paths = sorted((RUNTIME / "examples").glob("*.tzil"))
-    paths.extend(HERE.parent / name for name in ("bistable.st", "functions.st", "mux.st", "repeated.st", "real.st", "math.st", "bits.st"))
+    paths.extend(HERE.parent / name for name in ("bistable.st", "functions.st", "mux.st", "repeated.st", "real.st", "math.st", "bits.st", "retain.st", "shifts.st", "mod.st"))
     for k, path in enumerate(paths):
         source = path.read_text()
         blob = compile_st(source, di=8, do=8)[0] if path.suffix == ".st" else assemble(source)
         resource = tmp / path.with_suffix(".tzr").name
         resource.write_bytes(blob)
-        result = subprocess.run([native, resource, "--state-crc"], input=trace, text=True, capture_output=True,
+        option = "--warm-trace" if path.name == "retain.st" else "--state-crc"
+        result = subprocess.run([native, resource, option], input=trace, text=True, capture_output=True,
                                 check=True, timeout=5)
         expected, state_crc = zip(*(map(int, row.split()) for row in result.stdout.splitlines()))
         assert len(expected) == len(inputs)
@@ -59,7 +60,7 @@ def run_cortex(tmp, compiler, emulator, math_enabled):
                           "-semihosting-config", "enable=on,target=native", "-kernel", elf],
                          check=True, timeout=10, capture_output=True, text=True)
     assert "verified all outputs" in emu.stderr, emu
-    print("Full VM" if math_enabled else "Compact VM (v7 and v8 rejected)")
+    print("Full VM" if math_enabled else "Compact VM (v7-v11 rejected)")
     print(emu.stderr.replace("\0", ""), end="")
 
 

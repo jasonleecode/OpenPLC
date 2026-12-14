@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Mod_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="ZeroDivisor" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Remainder" class="Local" type="INT"/>
+      <var name="WideResult" class="Local" type="DINT"/>
+    </variables>
+    <code><![CDATA[Remainder := INT#-17 MOD SEL(ZeroDivisor, INT#5, INT#0);
+WideResult := MOD(DINT#70001, DINT#-5);]]></code>
+  </pou>
+</TiZiProject>

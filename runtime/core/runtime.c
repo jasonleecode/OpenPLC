@@ -194,7 +194,7 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
     case TZ_UCODE_FAULT:
         if (len || !r->fault) return TZ_INVALID;
         if (mode(r) != TZ_MODE_UCODE || !debug(r, TZ_UCODE_FAULT, 0, b, &n)) return TZ_UNSUPPORTED;
-        if (n < 35 || (b[32] == TZ_VM_MUX_RANGE ? (n != 40 || !b[39]) : n != 35))
+        if (n < 35 || (tz_resource_fault_detail(b[32]) ? (n != 40 || !b[39]) : n != 35))
             return TZ_INVALID;
         a->length = n;
         return TZ_OK;

@@ -2514,6 +2514,11 @@ static QStringList ucodeMemoryLines(const QJsonObject& memory)
     lines << MainWindow::tr("M bits in fixed storage — variables %1, instances %2, graph %3, scratch %4")
              .arg(bits["variables"].toInt()).arg(bits["instances"].toInt())
              .arg(bits["graph"].toInt()).arg(bits["scratch"].toInt());
+    const auto retain = memory["retain"].toObject();
+    if (retain["record_bytes"].toInt())
+        lines << MainWindow::tr("RETAIN — %1 B of values, %2 B per record, layout %3")
+                 .arg(retain["data_bytes"].toInt()).arg(retain["record_bytes"].toInt())
+                 .arg(retain["layout_id"].toString());
     QStringList counts;
     for (const auto& key : QStringList{"M", "T", "C", "E", "W", "D", "MS", "F", "B", "UW", "UD"}) {
         const auto bank = banks[key].toObject();
@@ -2779,6 +2784,7 @@ void MainWindow::buildProject()
         m_consoleEdit->appendPlainText(tr("[ 3/3 ] Compiling ST to UCODE ..."));
         QProcess compiler;
         QStringList arguments{"-B", script, stFile, "-o", image,
+                              "--project=" + m_project->projectName,
                               "--instruction-limit", QString::number(limits.instructionVersion),
                               "--di", QString::number(di), "--do", QString::number(dout),
                               "--image-limit", QString::number(limits.imageBytes),

@@ -5,6 +5,7 @@
 #include <limits.h>
 typedef struct {
     pid_t worker;
+    bool restored;
     int rpc;
     uint8_t mode, inputs, outputs;
     const uint8_t *input_sequence;

@@ -11,6 +11,7 @@ from integration import ROOT, server, tcp
 
 sys.path.insert(0, str(ROOT / "tools"))
 from tizi_resource import assemble
+from tizi_ucode import compile_st
 
 MODE = 8
 
@@ -38,6 +39,74 @@ def check_program(client):
     assert client.call(0x12) == bytes([1, 0])
 
 
+def check_retain(binary, store):
+    text = Path(__file__).with_name("retain.st").read_text()
+    image = compile_st(text)[0]
+    record = store / "retain.bin"
+
+    def check(c, count, local, bits, output=0):
+        s = c.call(0x34)
+        assert s[16] == output and s[52:54] == bytes([output, bits]), s.hex()
+        assert struct.unpack_from("<hh", s, 58) == (count, local), s.hex()
+
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        c.download(image, MODE)
+        check(c, 7, -3, 2)
+        c.call(0x25, b"\1")
+        check(c, 8, -2, 1, 1)
+        saved = record.read_bytes()
+        assert len(saved) == 54 and saved[:4] == b"TZR1" and saved[4:28] == image[22:46]
+        assert saved[28:-4] == struct.pack("<BhiifBHI", 1, 8, -123454, 30, 1.75, 90, 0x7ace, 0x800000ff)
+        c.download(image[:-1] + bytes([image[-1] ^ 1]), MODE, wrong_crc=True)
+        assert record.read_bytes() == saved
+        c.call(0x43)
+        c.close()
+
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        check(c, 8, -3, 3)
+        assert c.call(0x34)[49:52] == bytes([1, 0, 3])
+        changed = text.replace(":= 7;", ":= 41;").replace("motor := sticky;", "motor := sticky; localCount := 1 / 0;")
+        c.download(compile_st(changed)[0], MODE)
+        check(c, 8, -3, 3)
+        c.call(0x25, b"\1", status=9)
+        assert record.read_bytes() == saved and c.call(0x12)[1] == 0
+        c.download(image, MODE)
+        check(c, 8, -3, 3)
+        c.call(0x25, b"\0")
+        check(c, 7, -3, 2)
+        assert not record.exists()
+        c.call(0x25, b"\1")
+        c.download(compile_st(text.replace("total", "otherTotal"))[0], MODE)
+        check(c, 7, -3, 2)
+        assert not record.exists()
+        c.download(image, MODE)
+        check(c, 7, -3, 2)
+        c.close()
+
+    record.write_bytes(saved[:-1] + bytes([saved[-1] ^ 1]))
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        check(c, 7, -3, 2)
+        c.call(0x25, b"\1")
+        assert record.read_bytes() == saved
+        # Refuse to publish outputs if the checkpoint cannot be replaced.
+        record.rename(store / "previous")
+        record.mkdir()
+        c.call(0x25, b"\1", status=9)
+        assert c.call(0x12)[1] == 0
+        record.rmdir()
+        (store / "previous").rename(record)
+        c.call(0x25, b"\0")
+        check(c, 7, -3, 2)
+        assert not record.exists()
+        c.close()
+
+
 def run(binary, root):
     source = (ROOT / "runtime/examples/latch.tzil").read_text()
     image = assemble(source)
@@ -51,17 +120,26 @@ def run(binary, root):
         except ValueError:
             continue
         raise AssertionError(invalid)
+    check_retain(binary, root / "retain")
     store = root / "installed"
     with server(binary, store) as (_, port):
         c = tcp(port)
         hello, caps = c.hello(), c.call(0x13)
         assert len(hello) == len(caps) == 16 and hello[0] & MODE and caps[5] & 0x18 == 0x18
         assert struct.unpack_from("<I", hello, 3)[0] == 1048576
-        limits = struct.pack("<BBBBII", 1, 1, 1, 8, 4096, 134)
+        limits = struct.pack("<BBBBII", 1, 1, 1, 11, 4096, 134)
         assert c.call(0x36) == limits and c.status()[0] == 4
         c.call(0x36, b"x", status=1)
         c.call(0x40, struct.pack("<BII", 9, 43, 0), status=2)
         c.call(0x40, struct.pack("<BII", MODE, 4097, 0), status=10)
+        for n in (-1, -2147483648):
+            shift = assemble(f"LD DINT:{n}\nST D0\nLD DWORD:1\nROR D0\nEND")
+            c.download(shift, MODE)
+            c.call(0x25, b"\1", status=9)
+            assert c.call(0x35) == hashlib.sha256(shift).digest() + struct.pack("<BHiB", 5, 14, n, 32)
+            assert c.call(0x12)[1] == 0
+            c.call(0x25, b"\0")
+            c.call(0x35, status=1)
         # Maximum-size image exercises multiple frames and initial memory.
         full = assemble("LD M0\n" + "NOT\n" * 4067 + "ST Q0\nEND", 25, 0)
         assert len(full) == 4096

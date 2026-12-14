@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Mod_LD" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="LD">
+    <variables>
+      <var name="ZeroDivisor" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Remainder" class="Local" type="INT"/>
+      <var name="WideResult" class="Local" type="DINT"/>
+    </variables>
+    <graphical><![CDATA[LD
+<LD>
+  <inVariable localId="1" width="150" height="30"><position x="40" y="135"/><connectionPointOut><relPosition x="150" y="15"/></connectionPointOut><expression>ZeroDivisor</expression></inVariable>
+  <inVariable localId="2" width="150" height="30"><position x="40" y="175"/><connectionPointOut><relPosition x="150" y="15"/></connectionPointOut><expression>INT#5</expression></inVariable>
+  <inVariable localId="3" width="150" height="30"><position x="40" y="215"/><connectionPointOut><relPosition x="150" y="15"/></connectionPointOut><expression>INT#0</expression></inVariable>
+  <block localId="10" typeName="SEL" width="100" height="140">
+    <position x="250" y="110"/>
+    <inputVariables>
+      <variable formalParameter="G"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="1"/></connectionPointIn></variable>
+      <variable formalParameter="IN0"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="2"/></connectionPointIn></variable>
+      <variable formalParameter="IN1"><connectionPointIn><relPosition x="0" y="120"/><connection refLocalId="3"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <inVariable localId="4" width="160" height="30"><position x="250" y="65"/><connectionPointOut><relPosition x="160" y="15"/></connectionPointOut><expression>INT#-17</expression></inVariable>
+  <inVariable localId="5" width="160" height="30"><position x="250" y="295"/><connectionPointOut><relPosition x="160" y="15"/></connectionPointOut><expression>DINT#70001</expression></inVariable>
+  <inVariable localId="6" width="160" height="30"><position x="250" y="335"/><connectionPointOut><relPosition x="160" y="15"/></connectionPointOut><expression>DINT#-5</expression></inVariable>
+  <block localId="11" typeName="MOD" width="100" height="100">
+    <position x="480" y="40"/>
+    <inputVariables>
+      <variable formalParameter="IN1"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="4"/></connectionPointIn></variable>
+      <variable formalParameter="IN2"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="10" formalParameter="OUT"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <outVariable localId="21" width="160" height="30"><position x="650" y="65"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="11" formalParameter="OUT"/></connectionPointIn><expression>Remainder</expression></outVariable>
+  <block localId="12" typeName="MOD" width="100" height="100">
+    <position x="480" y="270"/>
+    <inputVariables>
+      <variable formalParameter="IN1"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="5"/></connectionPointIn></variable>
+      <variable formalParameter="IN2"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="6"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <outVariable localId="22" width="160" height="30"><position x="650" y="295"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="12" formalParameter="OUT"/></connectionPointIn><expression>WideResult</expression></outVariable>
+</LD>]]></graphical>
+  </pou>
+</TiZiProject>

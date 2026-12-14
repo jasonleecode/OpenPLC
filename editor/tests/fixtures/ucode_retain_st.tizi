@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Retain_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="Total" class="Local" type="INT" qualifier="RETAIN" init="7"/>
+      <var name="Latched" class="Local" type="BOOL" qualifier="RETAIN"/>
+      <var name="LocalCount" class="Local" type="INT" qualifier="NON_RETAIN" init="-3"/>
+      <var name="Motor" class="Local" type="BOOL" address="%QX0.0"/>
+    </variables>
+    <code><![CDATA[Total := Total + 1;
+Latched := NOT Latched;
+LocalCount := LocalCount + 1;
+Motor := Latched;]]></code>
+  </pou>
+</TiZiProject>

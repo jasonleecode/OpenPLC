@@ -4,6 +4,8 @@
 
 后续编译器、SmartSim 和跨平台运行时开发以 UCODE 为主。优先打通 ST 和 LD 到 UCODE 的编译，让仿真和设备加载同一份 `.tzr`。NCC 和 XCODE 继续维护，用于现有项目和逐周期结果对照。
 
+按建议顺序排列的[后续 TODO 与验收条件](../docs/ucode-roadmap.md#后续-todo)覆盖 U01～U10。
+
 设计依据见 [OpenPCS 调研和 TiZi 候选方案](../docs/infoteam-openpcs-resource-and-ucode.md)。[R1～R3 的格式、运行命令与验收记录](../docs/runtime-resource-v1.md)已整理。首轮用独立样例验证新路径，保留现有 NCC、XCODE 和 LPC824 分区。
 
 - [x] R1 定义最小资源文件和加载器。声明版本、后端、扫描周期、I/O、状态大小和初值，验证长度、指令边界、CRC 和目标能力。
@@ -29,6 +31,9 @@
   - [x] R6f 验证[MUX 和功能块重复调用](../docs/ucode-mux.md)，对照不同调用点的预置值与内部状态，检查动态索引越界定位和复位恢复。
   - [x] R6g 对照[REAL 运算与转换](../docs/ucode-real.md)的 ST、LD 工程和在线监视，验证舍入、截断、溢出、正负零除法与复位。
   - [x] R6h 对照 [SQRT、SIN、COS、EXP](../docs/ucode-math.md)，验证负数开方和指数溢出的定位与恢复，记录 Cortex-M0 完整与精简 VM 开销。
+  - [x] R6i 实现 [UCODE v9 保持变量](../docs/ucode-retain.md)，检查 SmartSim 重下载、Linux 进程重启、布局变化、记录损坏、写盘失败和复位。
+  - [x] R6j 验证 [UCODE v10 移位与循环移位](../docs/ucode-shifts.md)，覆盖 ST、LD、SmartSim、Linux Runtime 和 Cortex-M0 仿真。
+  - [x] R6k 验证 [UCODE v11 整数 MOD](../docs/ucode-mod.md)，覆盖 INT、DINT、零除数、负数和最小负数边界。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
 
 ## 既有任务与复核基线
@@ -103,7 +108,7 @@
 | ID | 待办 | 当前边界与依赖 | 完成标准 |
 |---|---|---|---|
 | P2-01 | 可编辑 Configuration / Resource / Task / 全局变量 | PLCopen 导入编译已处理配置与全局变量；原生项目默认 10ms、绑定首个 Program。完整模型/UI 缺失；依赖 P0 | 可配置周期、资源、实例、全局变量，保存往返正确；多任务/多实例有行为测试；不再用“完全不能调度”描述现状 |
-| P2-02 | 物理 I/O 映射与目标运行时验收 | P1-04 已支持 AT 编辑/保存/生成；SmartSim 已补定位变量绑定、XCODE 已接 BOOL I/O；2026-11-05 Linux NCC 与 LPC824 wrapper 已接 BOOL AT/SystemAPI 绑定，Linux NCC/XCODE 的输入→逻辑→输出已回归；RETAIN 只有声明与标志，未实现断电保持。面向真机交付时升 P1 | 输入→PLC 变量→逻辑→输出闭环；构建前明确诊断目标未支持的 AT/保持能力；验证周期、启停、下载/校验/复位；保持变量需保存/恢复策略及重启验收 |
+| P2-02 | 物理 I/O 映射与目标运行时验收 | P1-04 已支持 AT 编辑/保存/生成；SmartSim 已补定位变量绑定、XCODE 已接 BOOL I/O；2026-11-05 Linux NCC 与 LPC824 wrapper 已接 BOOL AT/SystemAPI 绑定，Linux NCC/XCODE 的输入→逻辑→输出已回归；UCODE v9 已验证 Linux 进程重启恢复，NCC、XCODE 和真机断电保持仍待实现。面向真机交付时升 P1 | 输入→PLC 变量→逻辑→输出闭环；构建前明确诊断目标未支持的 AT/保持能力；验证周期、启停、下载/校验/复位；保持变量需保存/恢复策略及重启验收 |
 | P2-05 | 库与 UDT 可用性 | XML 标准库、搜索、拖放已实现；User-defined POU 未动态填充；UDT 编辑与生成未完整实现 | 项目函数/FB 可动态放置并按声明生成端口；UDT、数组、枚举有支持边界和往返/编译验证；先满足使用需求，再抽插件接口 |
 | P2-06 | 驱动包安装可靠性 | 已实现 TZDR 格式 .cab 安装与 driver.json 加载；路径约束、截断读、失败回滚需补齐 | 安装目录与文件路径不得越界；路径判断有目录边界；检查读长/大小；损坏包不留下半安装状态；补打包安装回归 |
 | P2-07 | 目标平台工具链验证 | 2026-11-04 已修复 SDK 安装、字节码构建、WAMR API/可写缓冲及内存不足诊断；LPC824 只支持 NCC；Linux 参考 Runtime 已完成 NCC/XCODE、TCP/串口与独立工作进程；其他资源充足目标需具体板级移植 | 完成支持 XCODE 的真实目标平台层、调度/存储/内存预算与固件验收；软件回归见已完成 P1-08；桌面通过不等于 MCU 通过 |

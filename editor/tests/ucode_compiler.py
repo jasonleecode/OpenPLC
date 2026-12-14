@@ -124,6 +124,123 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(decl=decl, body=body), self.assertRaisesRegex(ValueError, error):
                 compile_st(source(body, decl))
 
+    def test_retain_layout(self):
+        text = (Path(__file__).resolve().parents[2] / "runtime/tests/retain.st").read_text()
+        image, meta = compile_st(text)
+        self.assertEqual(image[5], 9)
+        self.assertEqual(image[22:30], bytes([1] * 8))
+        retain = meta["memory"]["retain"]
+        self.assertEqual(retain["layout_id"], image[30:46].hex())
+        self.assertEqual((retain["data_bytes"], retain["record_bytes"]), (22, 54))
+        self.assertEqual(meta["memory"]["image"]["header_bytes"], 46)
+        self.assertEqual(meta["memory"]["image"]["initial_bytes"], 23)
+        self.assertEqual(image[46:50], bytes.fromhex("07 00 fd ff"))
+        for before, after in (("total + 1", "total + 3"), (":= 7;", ":= 99;"), ("total", "TOTAL")):
+            self.assertEqual(compile_st(text.replace(before, after))[0][22:46], image[22:46])
+        for before, after in (("total", "renamed"), ("sticky : BOOL", "sticky AT %MX0.0 : BOOL"),
+                              ("inst WITH", "another WITH"), ("total : INT", "total : DINT")):
+            self.assertNotEqual(compile_st(text.replace(before, after))[0][30:46], image[30:46])
+        self.assertNotEqual(compile_st(text, project="Other")[0][30:46], image[30:46])
+        with self.assertRaisesRegex(ValueError, "instruction version: 9 required"):
+            compile_st(text, instruction_limit=8)
+        plain = source("motor := run;", "v : INT := 0;")
+        self.assertEqual(compile_st(plain)[0], compile_st(plain.replace("VAR\n", "VAR NON_RETAIN\n", 1))[0])
+        initialized, info = compile_st(plain.replace(":= 0;", ":= -32768;"))
+        self.assertEqual(initialized[22:48], bytes(25) + b"\x80")
+        self.assertEqual(info["memory"]["retain"]["record_bytes"], 0)
+
+    def test_retain_errors(self):
+        for decl in ("t : TON;", "x AT %QX0.1 : BOOL;", "x AT %IX0.1 : BOOL;"):
+            with self.assertRaisesRegex(ValueError, "RETAIN requires an internal scalar"):
+                compile_st(source("motor := run;", "END_VAR VAR RETAIN " + decl))
+        for decl in ("x : INT := 32768;", "x : DINT := -2147483649;", "x : INT := DINT#1;"):
+            with self.assertRaisesRegex(ValueError, "initializer"):
+                compile_st(source("motor := run;", decl))
+
+    def test_shifts(self):
+        code = source("""
+            b := SHL(16#81, 1);
+            d := ROR(N := k + DINT#1, IN := ROL(d, k));
+            motor := SHR(run, 0);
+        """, "b : BYTE; d : DWORD; k : DINT;")
+        image, info = compile_st(code)
+        self.assertEqual(image, assemble("""
+            LD BYTE:129
+            SHL INT:1
+            ST B0
+            LD D0
+            ADD DINT:1
+            ST D1
+            LD UD0
+            ROL D0
+            ROR D1
+            ST UD0
+            LD I0
+            SHR INT:0
+            ST Q0
+            END
+        """))
+        self.assertEqual(image[5], 10)
+        self.assertEqual(info["memory"]["state"]["allocated_bytes"]["scratch"], 4)
+        self.assertEqual(info["memory"]["image"]["inline_literal_bytes"], 9)
+        self.assertEqual(info["memory"]["retain"]["record_bytes"], 0)
+        with self.assertRaisesRegex(ValueError, "instruction version: 10 required"):
+            compile_st(code, instruction_limit=9)
+        large, _ = compile_st(source("motor := ROL(run, 2147483647);"))
+        self.assertEqual(large, assemble("LD I0\nROL DINT:2147483647\nST Q0\nEND"))
+
+    def test_shift_diagnostics(self):
+        for body, error in (
+                ("x := ROL(x, -1);", "N=-1"),
+                ("x := SHR(x, DINT#-2147483648);", "N=-2147483648"),
+                ("x := SHL(x, run);", "INT or DINT"),
+                ("x := ROR(x, BYTE#1);", "INT or DINT"),
+                ("x := ROR(x, 2147483648);", "out of range"),
+                ("x := SHL(INT#1, 1);", "BOOL or a bit string"),
+                ("x := SHR(DWORD#1, 1);", "expected WORD"),
+                ("x := ROL(IN := x);", "requires IN, N"),
+                ("x := SHL(IN := x, N := 1, N := 2);", "duplicate SHL input"),
+                ("k := SHR(1, 1);", "BOOL or a bit string")):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, error):
+                compile_st(source(body, "x : WORD; k : INT;"))
+
+    def test_mod(self):
+        decl = "a : INT; b : INT; result : INT;"
+        expected = assemble("LD W0\nMOD W1\nST W2\nLD I0\nST Q0\nEND")
+        self.assertEqual(expected[5], 11)
+        for expr in ("a MOD b", "mod(a, b)", "MOD(IN2 := b, IN1 := a)"):
+            image, _ = compile_st(source(f"result := {expr}; motor := run;", decl))
+            self.assertEqual(image, expected)
+        image, _ = compile_st(source("result := 2 + 7 * a MOD b MOD 5; motor := run;", decl))
+        self.assertEqual(image, assemble("""
+            LD INT:7
+            MUL W0
+            MOD W1
+            MOD INT:5
+            ST W3
+            LD INT:2
+            ADD W3
+            ST W2
+            LD I0
+            ST Q0
+            END
+        """))
+        with self.assertRaisesRegex(ValueError, "instruction version: 11 required"):
+            compile_st(source("result := a MOD b;", decl), instruction_limit=10)
+
+    def test_mod_diagnostics(self):
+        for stmt, message in (
+                ("x := x MOD DINT#1;", "expected INT"),
+                ("x := MOD(IN1 := x);", "requires IN1, IN2"),
+                ("x := MOD(x, 2, 3);", "requires IN1, IN2"),
+                ("f := MOD(1, 2);", "MOD requires INT or DINT"),
+                ("f := f MOD 3.5;", "MOD requires INT or DINT"),
+                ("motor := run MOD run;", "MOD requires INT or DINT"),
+                ("t := t MOD T#5ms;", "MOD requires INT or DINT"),
+                ("d := MOD(d, DWORD#1);", "MOD requires INT or DINT")):
+            with self.subTest(stmt=stmt), self.assertRaisesRegex(ValueError, message):
+                compile_st(source(stmt, "x : INT; f : REAL; t : TIME; d : DWORD;"))
+
     def test_memory_report(self):
         image, meta = compile_st(source("""
             t(IN := run, PT := T#50ms);

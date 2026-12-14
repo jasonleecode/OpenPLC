@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Shifts_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="InvalidCount" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="LeftByte" class="Local" type="BYTE"/>
+      <var name="RightWord" class="Local" type="WORD"/>
+      <var name="RotatedLeft" class="Local" type="DWORD"/>
+      <var name="RotatedRight" class="Local" type="DWORD"/>
+    </variables>
+    <code><![CDATA[LeftByte := SHL(BYTE#16#81, 1);
+RightWord := SHR(WORD#16#8001, 1);
+RotatedLeft := ROL(DWORD#16#8000_0001, 1);
+RotatedRight := ROR(IN := DWORD#1, N := SEL(InvalidCount, 1, -1));]]></code>
+  </pou>
+</TiZiProject>

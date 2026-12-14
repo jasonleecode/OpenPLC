@@ -163,6 +163,9 @@ private slots:
     void ucodeFunctions();
     void ucodeReal();
     void ucodeBits();
+    void ucodeShifts();
+    void ucodeMod();
+    void ucodeRetain();
     void ucodeMath();
     void ucodeMux();
     void smartSimBackends();
@@ -2857,6 +2860,132 @@ void EditorPersistenceTest::ucodeBistable()
         for (const auto& v : w.m_lastDebugValues)
             if (v.name.endsWith(".FALLING.Q")) sawPulse = v.value.toBool();
         QVERIFY(sawPulse);
+    }
+}
+
+void EditorPersistenceTest::ucodeRetain()
+{
+    QTemporaryDir tmp;
+    const auto path = tmp.filePath("retain.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_retain_st.tizi", path));
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(path));
+    w.openPouTab(w.m_project->pous.first());
+    w.m_monitorEnabled = true;
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    const auto image = read(w.m_lastBuildOutput);
+    QCOMPARE(image.at(5), char(9));
+    checkUcodeMemory(image, w.m_lastUcodeMap);
+    QVERIFY(w.m_consoleEdit->toPlainText().contains("35 B per record"));
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    const auto check = [&](int total, bool latched, int local, bool motor) {
+        QMap<QString, QVariant> values;
+        for (const auto& v : w.m_lastDebugValues) values[v.name.section('.', 1)] = v.value;
+        QCOMPARE(values.value("TOTAL").toInt(), total);
+        QCOMPARE(values.value("LATCHED").toBool(), latched);
+        QCOMPARE(values.value("LOCALCOUNT").toInt(), local);
+        QCOMPARE(values.value("MOTOR").toBool(), motor);
+    };
+    check(7, false, -3, false);
+    QVERIFY(sim->stepProgram());
+    check(8, true, -2, true);
+    sim->stopProgram();
+    check(8, true, -2, false);
+    w.downloadProject();
+    check(8, true, -3, false);
+    QVERIFY(sim->stepProgram());
+    check(9, false, -2, false);
+    QVERIFY(sim->resetProgram());
+    check(7, false, -3, false);
+    w.downloadProject();
+    check(7, false, -3, false);
+}
+
+void EditorPersistenceTest::ucodeMod()
+{
+    QTemporaryDir tmp;
+    for (const auto& lang : QStringList{"st", "ld"}) {
+        const auto path = tmp.filePath(lang + ".tizi");
+        QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_mod_" +
+                            lang + ".tizi", path));
+        MainWindow w;
+        QVERIFY(w.m_projectManager->openProject(path));
+        w.openPouTab(w.m_project->pous.first());
+        w.m_monitorEnabled = true;
+        w.buildProject();
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+        const auto image = read(w.m_lastBuildOutput);
+        QCOMPARE(image.at(5), char(11));
+        checkUcodeMemory(image, w.m_lastUcodeMap);
+        const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+        if (!dir.isEmpty()) {
+            const QString base = dir + "/mod_" + lang;
+            write(base + ".tzr", image);
+            write(base + ".map.json", QJsonDocument(w.m_lastUcodeMap).toJson());
+        }
+        w.openSmartSim();
+        w.downloadProject();
+        auto* sim = w.m_smartSimWindow;
+        QVERIFY(sim && sim->programReady());
+        for (int expected : {-2, 0, -2}) {
+            QVERIFY(sim->stepProgram());
+            QMap<QString, QVariant> values;
+            for (const auto& v : w.m_lastDebugValues) values[v.name.section('.', 1)] = v.value;
+            QVERIFY(values.contains("REMAINDER"));
+            QCOMPARE(values.value("REMAINDER").toInt(), expected);
+            QCOMPARE(values.value("WIDERESULT").toInt(), 1);
+            toggleUcodeInput(sim, 0);
+        }
+    }
+}
+
+void EditorPersistenceTest::ucodeShifts()
+{
+    QTemporaryDir tmp;
+    for (const auto& lang : QStringList{"st", "ld"}) {
+        const auto path = tmp.filePath(lang + ".tizi");
+        QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_shifts_" +
+                            lang + ".tizi", path));
+        MainWindow w;
+        QVERIFY(w.m_projectManager->openProject(path));
+        w.openPouTab(w.m_project->pous.first());
+        w.m_monitorEnabled = true;
+        w.buildProject();
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+        const auto image = read(w.m_lastBuildOutput);
+        QCOMPARE(image.at(5), char(10));
+        checkUcodeMemory(image, w.m_lastUcodeMap);
+        const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+        if (!dir.isEmpty()) {
+            const QString base = dir + "/shifts_" + lang;
+            write(base + ".tzr", image);
+            write(base + ".map.json", QJsonDocument(w.m_lastUcodeMap).toJson());
+        }
+        w.openSmartSim();
+        w.downloadProject();
+        auto* sim = w.m_smartSimWindow;
+        QVERIFY(sim && sim->programReady());
+        QVERIFY(sim->stepProgram());
+        QMap<QString, QVariant> values;
+        for (const auto& v : w.m_lastDebugValues) values[v.name.section('.', 1)] = v.value;
+        QCOMPARE(values.value("LEFTBYTE").toUInt(), 2u);
+        QCOMPARE(values.value("RIGHTWORD").toUInt(), 0x4000u);
+        QCOMPARE(values.value("ROTATEDLEFT").toUInt(), 3u);
+        QCOMPARE(values.value("ROTATEDRIGHT").toUInt(), 0x80000000u);
+        toggleUcodeInput(sim, 0);
+        QVERIFY(!sim->stepProgram());
+        QVERIFY(w.m_lastDebugValues.isEmpty());
+        const auto log = w.m_plcLogEdit->toPlainText();
+        QVERIFY2(log.contains("N=-1") && log.contains("32-bit") && log.contains("project.st:"), qPrintable(log));
+        if (lang == "ld") QVERIFY(log.contains("LD #14"));
+        QVERIFY(w.jumpToUcodeDiagnostic(log));
+        toggleUcodeInput(sim, 0);
+        QVERIFY(sim->resetProgram());
+        QVERIFY(sim->stepProgram());
     }
 }
 

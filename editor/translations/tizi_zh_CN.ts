@@ -2488,6 +2488,10 @@ Reopen Project Settings to use the new driver.</source>
         <translation>状态区 — 固定区 %1 B，变量 %2 B，实例 %3 B，图形中间变量 %4 B，表达式临时槽 %5 B，剩余 %6 B</translation>
     </message>
     <message>
+        <source>RETAIN — %1 B of values, %2 B per record, layout %3</source>
+        <translation>RETAIN 保持变量值占 %1 B，每条记录占 %2 B，布局标识 %3</translation>
+    </message>
+    <message>
         <source>M bits in fixed storage — variables %1, instances %2, graph %3, scratch %4</source>
         <translation>固定区内的 M 位 — 变量 %1，实例 %2，图形中间变量 %3，表达式临时槽 %4</translation>
     </message>
@@ -3132,6 +3136,14 @@ Reopen Project Settings to use the new driver.</source>
         <translation>请先构建当前 UCODE 工程，再下载到 SmartSim。</translation>
     </message>
     <message>
+        <source>UCODE warm start. RETAIN values restored.</source>
+        <translation>UCODE 暖启动，已恢复 RETAIN 保持变量。</translation>
+    </message>
+    <message>
+        <source>UCODE cold start. Using declared initial values.</source>
+        <translation>UCODE 冷启动，使用声明初值。</translation>
+    </message>
+    <message>
         <source>UCODE scan failed. Outputs cleared. Reset before running again.</source>
         <translation>UCODE 扫描失败，输出已清零。请复位后重新运行。</translation>
     </message>
@@ -3153,6 +3165,10 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>SQRT input is negative</source>
         <translation>SQRT 的输入为负数</translation>
+    </message>
+    <message>
+        <source>Negative shift count N=%1 for %2-bit input</source>
+        <translation>移位量 N=%1 为负数，输入位宽为 %2 位</translation>
     </message>
     <message>
         <source>MUX index K=%1 outside 0..%2</source>

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Shifts_LD" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="LD">
+    <variables>
+      <var name="InvalidCount" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="LeftByte" class="Local" type="BYTE"/>
+      <var name="RightWord" class="Local" type="WORD"/>
+      <var name="RotatedLeft" class="Local" type="DWORD"/>
+      <var name="RotatedRight" class="Local" type="DWORD"/>
+    </variables>
+    <graphical><![CDATA[LD
+<LD>
+  <inVariable localId="1" width="220" height="30"><position x="260" y="75"/><connectionPointOut><relPosition x="220" y="15"/></connectionPointOut><expression>BYTE#16#81</expression></inVariable>
+  <inVariable localId="2" width="220" height="30"><position x="260" y="115"/><connectionPointOut><relPosition x="220" y="15"/></connectionPointOut><expression>1</expression></inVariable>
+  <block localId="10" typeName="SHL" width="100" height="100">
+    <position x="540" y="50"/>
+    <inputVariables>
+      <variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="1"/></connectionPointIn></variable>
+      <variable formalParameter="N"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="2"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <outVariable localId="21" width="160" height="30"><position x="700" y="75"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="10" formalParameter="OUT"/></connectionPointIn><expression>LeftByte</expression></outVariable>
+  <inVariable localId="3" width="220" height="30"><position x="260" y="215"/><connectionPointOut><relPosition x="220" y="15"/></connectionPointOut><expression>WORD#16#8001</expression></inVariable>
+  <inVariable localId="4" width="220" height="30"><position x="260" y="255"/><connectionPointOut><relPosition x="220" y="15"/></connectionPointOut><expression>1</expression></inVariable>
+  <block localId="11" typeName="SHR" width="100" height="100">
+    <position x="540" y="190"/>
+    <inputVariables>
+      <variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="3"/></connectionPointIn></variable>
+      <variable formalParameter="N"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="4"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <outVariable localId="22" width="160" height="30"><position x="700" y="215"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="11" formalParameter="OUT"/></connectionPointIn><expression>RightWord</expression></outVariable>
+  <inVariable localId="5" width="220" height="30"><position x="260" y="355"/><connectionPointOut><relPosition x="220" y="15"/></connectionPointOut><expression>DWORD#16#8000_0001</expression></inVariable>
+  <inVariable localId="6" width="220" height="30"><position x="260" y="395"/><connectionPointOut><relPosition x="220" y="15"/></connectionPointOut><expression>1</expression></inVariable>
+  <block localId="12" typeName="ROL" width="100" height="100">
+    <position x="540" y="330"/>
+    <inputVariables>
+      <variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="5"/></connectionPointIn></variable>
+      <variable formalParameter="N"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="6"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <outVariable localId="23" width="160" height="30"><position x="700" y="355"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="12" formalParameter="OUT"/></connectionPointIn><expression>RotatedLeft</expression></outVariable>
+  <inVariable localId="7" width="220" height="30"><position x="260" y="495"/><connectionPointOut><relPosition x="220" y="15"/></connectionPointOut><expression>DWORD#1</expression></inVariable>
+  <inVariable localId="30" width="150" height="30"><position x="50" y="535"/><connectionPointOut><relPosition x="150" y="15"/></connectionPointOut><expression>InvalidCount</expression></inVariable>
+  <inVariable localId="31" width="150" height="30"><position x="50" y="575"/><connectionPointOut><relPosition x="150" y="15"/></connectionPointOut><expression>1</expression></inVariable>
+  <inVariable localId="32" width="150" height="30"><position x="50" y="615"/><connectionPointOut><relPosition x="150" y="15"/></connectionPointOut><expression>-1</expression></inVariable>
+  <block localId="13" typeName="SEL" width="100" height="140">
+    <position x="260" y="510"/>
+    <inputVariables>
+      <variable formalParameter="G"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="30"/></connectionPointIn></variable>
+      <variable formalParameter="IN0"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="31"/></connectionPointIn></variable>
+      <variable formalParameter="IN1"><connectionPointIn><relPosition x="0" y="120"/><connection refLocalId="32"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <block localId="14" typeName="ROR" width="100" height="100">
+    <position x="540" y="470"/>
+    <inputVariables>
+      <variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="7"/></connectionPointIn></variable>
+      <variable formalParameter="N"><connectionPointIn><relPosition x="0" y="80"/><connection refLocalId="13" formalParameter="OUT"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="100" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <outVariable localId="24" width="160" height="30"><position x="700" y="495"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="14" formalParameter="OUT"/></connectionPointIn><expression>RotatedRight</expression></outVariable>
+</LD>]]></graphical>
+  </pou>
+</TiZiProject>

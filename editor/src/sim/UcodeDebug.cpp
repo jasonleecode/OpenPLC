@@ -119,6 +119,8 @@ QString UcodeDebug::faultMessage(quint8 code, quint16 pc, qint32 index, quint8 c
     if (code == TZ_VM_DIV_ZERO) reason = QCoreApplication::translate("UcodeDebug", "Division by zero");
     if (code == TZ_VM_OVERFLOW) reason = QCoreApplication::translate("UcodeDebug", "Arithmetic overflow");
     if (code == TZ_VM_SQRT_DOMAIN) reason = QCoreApplication::translate("UcodeDebug", "SQRT input is negative");
+    if (code == TZ_VM_SHIFT_RANGE)
+        reason = QCoreApplication::translate("UcodeDebug", "Negative shift count N=%1 for %2-bit input").arg(index).arg(count);
     if (code == TZ_VM_MUX_RANGE)
         reason = QCoreApplication::translate("UcodeDebug", "MUX index K=%1 outside 0..%2").arg(index).arg(count - 1);
     QString message = QString("UCODE PC=%1  %2").arg(pc).arg(reason);

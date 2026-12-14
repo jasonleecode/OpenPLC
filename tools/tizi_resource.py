@@ -14,8 +14,11 @@ FUNCTIONS = {"MIN": 44, "MAX": 45, "ABS": 46, "SEL": 48, "LIMIT": 49, "MUX": 50}
 SEL_BIT, MUX_BIT = 24, 25
 NUMERIC = {name: i for i, name in enumerate(
     "LD ST ADD SUB MUL DIV EQ NE LT LE GT GE".split(), 32)}
+NUMERIC["MOD"] = 84
 BIT_BANKS = {"BYTE": "B", "WORD": "UW", "DWORD": "UD"}
 BIT_OPS = {"AND": 65, "OR": 66, "XOR": 67}
+SHIFT_OPS = {"SHL": 68, "SHR": 72, "ROL": 76, "ROR": 80}
+SHIFT_TYPES = ("BOOL", "BYTE", "WORD", "DWORD")
 BANKS = ("W", "D", "MS", "F", *BIT_BANKS.values())
 TYPES = ("INT", "DINT", "TIME", "REAL", *BIT_BANKS)
 CONVERSIONS = {
@@ -49,6 +52,8 @@ class Assembler:
     def __init__(self):
         self.code = bytearray()
         self.slot_initial = {}
+        self.retain_masks = bytearray(8)
+        self.layout_id = bytes(16)
         self.literal_bytes = 0
         self.count = dict.fromkeys(("I", "Q", "M", "T", "E", "C", *BANKS), 0)
         self.instances = {}
@@ -127,7 +132,12 @@ class Assembler:
             self.require_version(8)
             if op in ("ADD", "SUB", "MUL", "DIV"):
                 raise ValueError(f"{op} does not accept {TYPES[bank]}")
-        if op not in ("LD", "MUX"):
+        if op in SHIFT_OPS:
+            if TYPES[bank] not in ("INT", "DINT"):
+                raise ValueError(f"{op} requires INT or DINT for N")
+            if literal and int(literal[2]) < 0:
+                raise ValueError(f"{op} shift count N must be non-negative")
+        elif op not in ("LD", "MUX"):
             self.require(TYPES[bank])
         if bank == 2 and op == "ST":
             if value in self.instances:
@@ -212,7 +222,7 @@ class Assembler:
             self.code.append(opcode)
             self.acc = target
             return
-        if self.ended or (op not in OPS and op not in NUMERIC and op not in FUNCTIONS):
+        if self.ended or (op not in OPS and op not in NUMERIC and op not in FUNCTIONS and op not in SHIFT_OPS):
             raise ValueError(f"unexpected {op}")
         if not self.code and op not in ("LD", "LDN"):
             raise ValueError("first instruction must be LD or LDN")
@@ -224,6 +234,13 @@ class Assembler:
                  "CTU": 3, "CTD": 3, "TON": 2, "TOF": 2, "TP": 2}.get(op, 1)
         if len(args) != arity:
             raise ValueError(f"{op} expects {arity} operands")
+        if op in SHIFT_OPS:
+            if self.acc not in SHIFT_TYPES:
+                raise ValueError(f"{op} requires BOOL or a bit string for IN")
+            self.require_version(10)
+            self.code.append(SHIFT_OPS[op] + SHIFT_TYPES.index(self.acc))
+            self.numeric_operand(op, args[0])
+            return
         if self.acc in BIT_BANKS and (op in BIT_OPS or op == "NOT"):
             if op == "NOT":
                 width = SLOT_BYTES[BIT_BANKS[self.acc]]
@@ -235,9 +252,13 @@ class Assembler:
             self.function(op, args)
             return
         if op in NUMERIC and (op not in OPS or not re.fullmatch("[IQM][0-7]", args[0])):
+            if op == "MOD":
+                if self.acc not in ("INT", "DINT"):
+                    raise ValueError("MOD requires INT or DINT")
+                self.require_version(11)
             self.code.append(NUMERIC[op])
             kind = self.numeric_operand(op, args[0])
-            self.acc = "BOOL" if NUMERIC[op] >= NUMERIC["EQ"] else kind
+            self.acc = "BOOL" if NUMERIC["EQ"] <= NUMERIC[op] <= NUMERIC["GE"] else kind
             return
 
         self.code.append(OPS[op])
@@ -295,10 +316,13 @@ class Assembler:
         return offset, sections
 
     def header_size(self):
-        return HEADER_BYTES + (2 if self.version >= 8 else 0)
+        return HEADER_BYTES + (2 if self.version >= 8 else 0) + (24 if self.version >= 9 else 0)
+
+    def initial_banks(self):
+        return BANKS if self.version >= 9 else BANKS[3:]
 
     def initial_size(self):
-        return sum(self.count[bank] * SLOT_BYTES[bank] for bank in BANKS[3:])
+        return sum(self.count[bank] * SLOT_BYTES[bank] for bank in self.initial_banks())
 
     def image_size(self):
         return self.header_size() + self.initial_size() + len(self.code) + CRC_BYTES
@@ -309,7 +333,7 @@ class Assembler:
         n = self.count
         state, _ = self.state_layout()
         initial = b"".join(self.slot_initial.get(f"{bank}{i}", bytes(SLOT_BYTES[bank]))
-                           for bank in BANKS[3:] for i in range(n[bank]))
+                           for bank in self.initial_banks() for i in range(n[bank]))
         size = self.image_size()
         if size > MAX_IMAGE:
             raise ValueError(f"image bytes: {size} required, target limit {MAX_IMAGE}")
@@ -320,6 +344,8 @@ class Assembler:
                              initial_memory, state, n["W"] | n["D"] << 4, n["MS"] | n["C"] << 4)
         if self.version >= 8:
             header += bytes((n["B"] | n["UW"] << 4, n["UD"]))
+        if self.version >= 9:
+            header += self.retain_masks + self.layout_id
         body = header + initial + self.code
         return body + struct.pack("<I", zlib.crc32(body))
 

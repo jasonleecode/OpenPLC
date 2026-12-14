@@ -65,6 +65,87 @@ static uint32_t real_bits(REAL value)
     return bits;
 }
 
+static void compare_mod(TzResource *vm)
+{
+    for (int i = 1; i <= 1024; ++i) {
+        uint8_t in = i & 7, out;
+        INT sample = (in & 1) ? -i : i;
+        INT divisor = (in & 4) ? 0 : (in & 2) ? -7 : 7;
+        DINT wide = sample * 100003;
+        DINT wide_divisor = (in & 4) ? 0 : (in & 2) ? -65537 : 65537;
+        INT result = MOD_INT(1, NULL, sample, divisor);
+        DINT wide_result = MOD_DINT(1, NULL, wide, wide_divisor);
+        assert(tz_resource_scan(vm, i * vm->period_ms, in, &out));
+        assert(out == ((result < 0) | ((wide_result == 0) << 1)));
+        assert(tz_u16(vm->state + vm->offsets[0] + 4) == (uint16_t)result);
+        assert(tz_u32(vm->state + vm->offsets[1] + 8) == (uint32_t)wide_result);
+        /* Do not evaluate DINT_MIN % -1 in native signed 32-bit C. */
+        assert(tz_u32(vm->state + vm->offsets[1] + 12) == 0);
+    }
+}
+
+static void compare_shifts(TzResource *vm)
+{
+    assert(!vm->retain);
+    for (unsigned i = 0; i < 1024; ++i) {
+        INT n = i % 66;
+        uint8_t in = (i ^ (i >> 1)) & 1, out;
+        DWORD value = in ? 0x89abcdefu : 0x01234567u;
+        /* matiec uses C shifts. Avoid counts >= 32 and full-width
+         * complementary shifts when a rotation's remainder is zero. */
+        DWORD left = n < 32 ? SHL__DWORD__DWORD__INT(1, NULL, value, n) : 0;
+        DWORD right = n < 32 ? SHR__DWORD__DWORD__DINT(1, NULL, value, n) : 0;
+        DWORD rol = n % 32 ? ROL__DWORD__DWORD__INT(1, NULL, value, n) : value;
+        DWORD ror = n % 32 ? ROR__DWORD__DWORD__DINT(1, NULL, value, n) : value;
+        BYTE small = n < 8 ? SHL__BYTE__BYTE__INT(1, NULL, 0x81, n) : 0;
+        WORD medium = n % 16 ? ROR__WORD__WORD__DINT(1, NULL, 0x8001, n) : 0x8001;
+        assert(tz_resource_scan(vm, i * vm->period_ms, in, &out));
+        assert(out == ((ror >> 31) | (!!(left | right) << 1)));
+        const uint8_t *data = vm->state + vm->offsets[6];
+        assert(tz_u32(data) == value && tz_u32(data + 4) == left && tz_u32(data + 8) == right);
+        assert(tz_u32(data + 12) == rol && tz_u32(data + 16) == ror);
+        assert(vm->state[vm->offsets[4]] == small);
+        assert(tz_u16(vm->state + vm->offsets[5]) == medium);
+    }
+}
+
+static void compare_retain(TzResource *vm)
+{
+    uint8_t record[TZ_RETAIN_MAX], original[TZ_RESOURCE_MAX_STATE], out;
+    assert(tz_resource_scan(vm, 10, 1, &out) && out == 1);
+    memcpy(original, vm->state, vm->state_size);
+    assert(!tz_resource_checkpoint(vm, record, 53));
+    size_t n = tz_resource_checkpoint(vm, record, sizeof record);
+    assert(n == 54);
+    for (size_t i = 0; i < n; ++i) {
+        assert(!tz_resource_warm_start(vm, record, i));
+        record[i] ^= 1;
+        assert(!tz_resource_warm_start(vm, record, n));
+        record[i] ^= 1;
+    }
+    /* A valid CRC cannot make a different layout, non-selected M bit or
+     * non-finite REAL acceptable. Invalid records leave live outputs alone. */
+    for (unsigned i = 0; i < 3; ++i) {
+        uint8_t bad[TZ_RETAIN_MAX];
+        memcpy(bad, record, n);
+        if (i == 0) bad[12] ^= 1;
+        if (i == 1) bad[28] |= 2;
+        if (i == 2) tz_p32(bad + 39, 0x7fc00000u);
+        tz_p32(bad + n - 4, tz_crc(bad, n - 4));
+        assert(!tz_resource_warm_start(vm, bad, n));
+        assert(!memcmp(original, vm->state, vm->state_size));
+    }
+    assert(tz_resource_scan(vm, 20, 1, &out));
+    assert(tz_resource_warm_start(vm, record, n));
+    assert(!vm->state[0] && vm->state[1] == 3);
+    assert(tz_u16(vm->state + vm->offsets[0]) == 8);
+    assert(tz_u16(vm->state + vm->offsets[0] + 2) == (uint16_t)-3);
+    assert(!memcmp(original + vm->offsets[1], vm->state + vm->offsets[1],
+                   vm->state_size - vm->offsets[1]));
+    tz_resource_reset(vm);
+    assert(vm->state[1] == 2 && tz_u16(vm->state + vm->offsets[0]) == 7);
+}
+
 static void compare_bits(TzResource *vm)
 {
     BYTE mask = 0;
@@ -209,6 +290,18 @@ int main(int argc, char **argv)
     assert(tz_resource_load(&vm, image, size, 8, 8, state, sizeof state) == TZ_RES_OK);
     if (argc == 2 && !strcmp(argv[1], "bistable")) {
         compare_bistable(&vm);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "mod")) {
+        compare_mod(&vm);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "shifts")) {
+        compare_shifts(&vm);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "retain")) {
+        compare_retain(&vm);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "bits")) {

@@ -9,6 +9,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from tizi_resource import assemble
+from tizi_ucode import compile_st
 
 
 def sample(name):
@@ -188,7 +189,47 @@ GT {kind}:{high}
 ST Q0
 END""")
         trace(blob, [0, 1], [1, 1])
-    for invalid in ("LD BYTE:256", "LD WORD:-1", "LD DWORD:4294967296", "LD B0\nADD B1",
+    # Compare every width, including a one-bit BOOL, with unbounded Python
+    # integers. Use both full-width multiples and the largest signed count.
+    for kind, width in (("BOOL", 1), ("BYTE", 8), ("WORD", 16), ("DWORD", 32)):
+        value = 1 | (1 << (width - 1))
+        mask = (1 << width) - 1
+        for n in sorted({0, 1, width - 1, width, width + 1, 2 * width, 2147483647}):
+            r = n % width
+            expected = (value << n & mask if n < width else 0, value >> n,
+                        ((value << r) | (value >> (width - r))) & mask,
+                        ((value >> r) | (value << (width - r))) & mask)
+            lines = []
+            for i, op in enumerate(("SHL", "SHR", "ROL", "ROR")):
+                lines.append("LD I0" if kind == "BOOL" else f"LD {kind}:{value}")
+                lines.append(f"{op} DINT:{n}")
+                if kind != "BOOL":
+                    lines.append(f"EQ {kind}:{expected[i]}")
+                lines.append(f"ST Q{i}")
+            trace(assemble("\n".join(lines + ["END"])), [1],
+                  [sum(v << i for i, v in enumerate(expected)) if kind == "BOOL" else 15])
+    trace(assemble("LD I0\nCTU C0 I1 3\nLD BYTE:1\nSHL CV0\nEQ BYTE:2\nST Q0\nEND"),
+          [1, 0, 1], [1, 1, 0])
+    trace(assemble("LD INT:-1\nST W0\nLD I0\nIF\nLD I0\nSHL W0\nEND_IF\nEND"), [0, 1], [0], 3)
+
+    for kind, minimum in (("INT", -32768), ("DINT", -2147483648)):
+        for a, b, result in ((17, 5, 2), (17, -5, 2), (-17, 5, -2), (-17, -5, -2),
+                             (minimum, -1, 0), (minimum, 0, 0), (minimum, 3, -2),
+                             (-1, minimum, -1), (0, 0, 0)):
+            trace(assemble(f"LD {kind}:{a}\nMOD {kind}:{b}\nEQ {kind}:{result}\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD I0\nCTU C0 I1 5\nLD INT:7\nMOD CV0\nEQ INT:1\nST Q0\nEND"),
+          [0, 1, 0, 1], [0, 0, 0, 1])
+    for invalid in ("LD I0\nMOD INT:1", "LD W0\nMOD D0", "LD MS0\nMOD MS0",
+                    "LD F0\nMOD F1", "LD B0\nMOD B1", "LD W0\nMOD", "LD W0\nMOD W1 W2"):
+        try:
+            assemble(invalid + "\nEND")
+        except ValueError:
+            continue
+        raise AssertionError(invalid)
+
+    for invalid in ("LD I0\nSHL INT:-1", "LD D0\nROR INT:1", "LD UD0\nSHR F0",
+                    "LD B0\nROL TIME:1", "LD UW0\nSHL B0", "LD UD0\nSHL", "LD F0\nSHR W0",
+                    "LD BYTE:256", "LD WORD:-1", "LD DWORD:4294967296", "LD B0\nADD B1",
                     "LD UW0\nOR UD0", "LD UD0\nST W0", "LD W0\nAND W1",
                     "LD W0\nCOS", "LD I0\nSQRT", "LD MS0\nEXP", "LD F0\nSIN F1",
                     "LD REAL:NAN", "LD REAL:1E39", "LD REAL:1E-50", "LD F8", "LD F0\nST D0",
@@ -233,7 +274,31 @@ END""")
     real = assemble("LD REAL:1.0\nST F0\nLD F0\nABS\nEND")
     assert real[5] == 6 and real[14] == 16
     # Reseal prefixes ending inside the initialization table or instruction stream.
-    for blob in (real, bits):
+    retained = compile_st(Path(__file__).with_name("retain.st").read_text())[0]
+    trace(retained, [1, 0, 1], [1, 1, 0])
+    # No undeclared slots, absent layout ID, invalid REAL or truncated table.
+    for i in range(23, 30):
+        reject(retained, i, 0x80)
+    reject(retained, 61, 0x7f)
+    no_layout = bytearray(retained)
+    no_layout[30:46] = bytes(16)
+    reject(no_layout, 22, 1)
+    shifted = assemble("LD DWORD:1\nROR INT:1\nEND")
+    assert shifted[5] == 10 and shifted[52] == 83
+    # Version downgrade, mismatched IN width, unknown opcode, undeclared slot,
+    # non-integer N, malformed literal tag and negative immediate.
+    for offset, value in ((5, 9), (52, 82), (52, 84), (53, 0), (53, 176), (53, 129), (55, 128)):
+        reject(shifted, offset, value)
+    mod = assemble("LD INT:9\nMOD INT:5\nEND")
+    assert mod[5] == 11 and mod[50] == 84
+    for offset, value in ((5, 10), (50, 85), (51, 0), (51, 129)):
+        reject(mod, offset, value)
+    # Equal-sized payloads keep the program structurally valid for each mutation.
+    for operand in (136, 144, 160, 184):
+        altered = bytearray(assemble("LD DINT:9\nMOD DINT:5\nEND"))
+        altered[47] = operand if operand != 136 else 144
+        reject(altered, 53, operand)
+    for blob in (real, bits, retained, shifted, mod):
         for length in range(20, len(blob) - 4):
             body = bytearray(blob[:length])
             struct.pack_into("<I", body, 8, length + 4)
@@ -275,7 +340,7 @@ END""")
                     "LD I0\nSEL I0 I0", "LD W0\nSEL I0 W0", "LD W0\nLIMIT W0 W0"):
         blob = assemble(program + "\nEND")
         reject(blob, 5, 3)
-        reject(blob, 5, 9)
+        reject(blob, 5, 12)
     reject(assemble("LD W0\nABS\nEND"), 22, 47)
     reject(assemble("LD D0\nABS\nEND"), 22, 46)
     reject(assemble("LD I0\nSEL I1 I0\nEND"), 23, 2)

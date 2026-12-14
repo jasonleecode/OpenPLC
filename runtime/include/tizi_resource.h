@@ -14,17 +14,26 @@
  * eight slots each for counters, INT, DINT and TIME. REAL and bit strings share this budget. */
 #define TZ_RESOURCE_MAX_STATE (6u + 4u * TZ_RESOURCE_MAX_TIMERS + 8u * (2u + 2u + 4u + 4u))
 
-enum { TZ_VM_OK, TZ_VM_DIV_ZERO, TZ_VM_OVERFLOW, TZ_VM_MUX_RANGE, TZ_VM_SQRT_DOMAIN };
+#define TZ_RETAIN_DESCRIPTOR 24u
+#define TZ_RETAIN_MAX (32u + TZ_RESOURCE_MAX_STATE)
+
+enum { TZ_VM_OK, TZ_VM_DIV_ZERO, TZ_VM_OVERFLOW, TZ_VM_MUX_RANGE, TZ_VM_SQRT_DOMAIN, TZ_VM_SHIFT_RANGE };
+
+static inline bool tz_resource_fault_detail(uint8_t fault)
+{
+    return fault == TZ_VM_MUX_RANGE || fault == TZ_VM_SHIFT_RANGE;
+}
 
 typedef struct {
     const uint8_t *code;
+    const uint8_t *retain; /* NULL unless the image selects RETAIN slots */
     size_t code_size;
     uint8_t *state;
     uint16_t period_ms, state_size, fault_pc;
     int32_t fault_index;
     uint8_t fault, fault_count;
     uint8_t initial_memory, inputs, outputs, timers;
-    uint8_t counters, slot_counts[7], offsets[7];
+    uint8_t initial_offset, counters, slot_counts[7], offsets[7];
 } TzResource;
 
 typedef enum {
@@ -41,6 +50,10 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
                                   uint8_t di_count, uint8_t do_count,
                                   uint8_t *state, size_t capacity);
 void tz_resource_reset(TzResource *vm);
+/* Checkpoint after a successful scan only. Zero means no record was produced.
+ * Warm start validates before resetting. On rejection the VM remains untouched. */
+size_t tz_resource_checkpoint(const TzResource *vm, uint8_t *record, size_t capacity);
+bool tz_resource_warm_start(TzResource *vm, const uint8_t *record, size_t size);
 bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8_t *outputs);
 
 #endif

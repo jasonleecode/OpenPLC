@@ -37,13 +37,20 @@ int main(int argc, char **argv)
                argv[1], size, vm.state_size, sizeof vm, sum / 100000.0, max);
         return 0;
     }
+    bool warm = argc == 3 && !strcmp(argv[2], "--warm-trace");
+    unsigned scans = 0;
     uint32_t ms;
     unsigned di;
     while (scanf("%" SCNu32 " %u", &ms, &di) == 2) {
         if (di > 255) return 1;
+        if (warm && scans++ == 64) {
+            uint8_t record[TZ_RETAIN_MAX];
+            size_t n = tz_resource_checkpoint(&vm, record, sizeof record);
+            if (!tz_resource_warm_start(&vm, record, n)) return 5;
+        }
         uint8_t previous = out;
         if (!tz_resource_scan(&vm, ms, (uint8_t)di, &out)) return previous == out ? 3 : 4;
-        if (argc == 3 && !strcmp(argv[2], "--state-crc"))
+        if (warm || (argc == 3 && !strcmp(argv[2], "--state-crc")))
             printf("%u %" PRIu32 "\n", out, tz_crc(state, vm.state_size));
         else printf("%u\n", out);
     }

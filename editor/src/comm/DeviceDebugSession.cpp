@@ -215,15 +215,15 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         return;
     }
     if (cmd == TZ_UCODE_FAULT) {
-        const bool mux = data.size() >= 35 && quint8(data[32]) == TZ_VM_MUX_RANGE;
-        if (!m_ucodeActive || data.size() != (mux ? 40 : 35) || data.left(32) != m_ucode.digest() ||
-            (mux && !data[39])) {
+        const bool detailed = data.size() >= 35 && tz_resource_fault_detail(quint8(data[32]));
+        if (!m_ucodeActive || data.size() != (detailed ? 40 : 35) || data.left(32) != m_ucode.digest() ||
+            (detailed && !data[39])) {
             fail(tr("UCODE snapshot does not match the current build."));
             return;
         }
         const auto pc = qFromLittleEndian<quint16>(data.constData() + 33);
-        const auto index = mux ? qFromLittleEndian<qint32>(data.constData() + 35) : 0;
-        emit errorOccurred(m_ucode.faultMessage(quint8(data[32]), pc, index, mux ? quint8(data[39]) : 0));
+        const auto index = detailed ? qFromLittleEndian<qint32>(data.constData() + 35) : 0;
+        emit errorOccurred(m_ucode.faultMessage(quint8(data[32]), pc, index, detailed ? quint8(data[39]) : 0));
         return;
     }
     if (cmd == TZ_UCODE_SNAPSHOT) {

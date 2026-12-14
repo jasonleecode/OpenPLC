@@ -107,6 +107,16 @@ bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mappi
         appendLog(tr("Build the current UCODE project before downloading to SmartSim."));
         return false;
     }
+    const auto path = QFileInfo(m_project->filePath).absoluteFilePath();
+    if (path == m_retainProject && tz_resource_warm_start(&sim->vm,
+            reinterpret_cast<const uint8_t*>(m_retainRecord.constData()), m_retainRecord.size())) {
+        appendLog(tr("UCODE warm start. RETAIN values restored."));
+    } else {
+        m_retainRecord.clear();
+        if (mapping["memory"]["retain"]["record_bytes"].toInt())
+            appendLog(tr("UCODE cold start. Using declared initial values."));
+    }
+    m_retainProject = path;
     m_symbols = sim->debug.manifest();
     m_cycleMs = sim->vm.period_ms;
     m_ucode = std::move(sim);
@@ -134,6 +144,11 @@ bool SmartSimWidget::scanUcode()
         appendLog(tr("UCODE scan failed. Outputs cleared. Reset before running again."));
         publishUcode();
         return false;
+    }
+    if (sim.vm.retain) {
+        uint8_t record[TZ_RETAIN_MAX];
+        const auto size = tz_resource_checkpoint(&sim.vm, record, sizeof record);
+        m_retainRecord = QByteArray(reinterpret_cast<const char*>(record), size);
     }
     ++m_tick;
     m_scanTimeUs = int(elapsed.nsecsElapsed() / 1000);
@@ -286,6 +301,7 @@ bool SmartSimWidget::downloadProgram(const QByteArray& image, const QJsonObject&
     if (!loaded)
         return false;
 
+    if (!m_ucode) m_retainRecord.clear();
     m_loadedMode=m_project->mode;
     m_runtimeText->setText(m_ucode ? "UCODE" : m_loadedMode=="XCODE" ? "XCODE / WASM" : tr("NCC / Native"));
     m_programLoaded = true;m_loadedFingerprint=fingerprint();
@@ -350,6 +366,7 @@ void SmartSimWidget::pauseProgram() {
 bool SmartSimWidget::resetProgram() {
     if(!ensureSimulator())return false;
     if (m_ucode) {
+        m_retainRecord.clear();
         tz_resource_reset(&m_ucode->vm);
         m_ucode->fault = false;
         m_ucode->outputs = 0;

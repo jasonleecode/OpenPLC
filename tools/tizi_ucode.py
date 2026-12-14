@@ -9,8 +9,8 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from tizi_resource import (Assembler, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, MAX_IMAGE, MAX_STATE,
-                           REAL_MATH, SLOT_BYTES, real_bytes)
+from tizi_resource import (Assembler, BANKS, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, MAX_IMAGE, MAX_STATE,
+                           REAL_MATH, SHIFT_OPS, SHIFT_TYPES, SLOT_BYTES, real_bytes)
 
 TOKEN = re.compile(r"\s+|\(\*.*?\*\)|//[^\n]*|(?:T|TIME)#[0-9]+(?:MS|S|M|H)\b|"
                    r"(?:REAL#[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?|"
@@ -26,12 +26,13 @@ BISTABLE_INPUTS = {"SR": ("R", "S1"), "RS": ("S", "R1")}
 BLOCK = {"TON": "T", "TOF": "T", "TP": "T", "R_TRIG": "E", "F_TRIG": "E",
          **dict.fromkeys(COUNTER_INPUTS, "C"), **dict.fromkeys(BISTABLE_INPUTS, "M")}
 FUNCTION_INPUTS = {**dict.fromkeys((*CONVERSIONS, *REAL_MATH), ("IN",)), "TRUNC": ("IN",),
-                   "MUX": (), "ABS": ("IN",), "SEL": ("G", "IN0", "IN1"),
+                   **dict.fromkeys(SHIFT_OPS, ("IN", "N")),
+                   "MOD": ("IN1", "IN2"), "MUX": (), "ABS": ("IN",), "SEL": ("G", "IN0", "IN1"),
                    "LIMIT": ("MN", "IN", "MX"), "MIN": (), "MAX": ()}
 BINARY = {"OR": (1, "OR"), "XOR": (2, "XOR"), "AND": (3, "AND"),
           "=": (4, "EQ"), "<>": (4, "NE"), "<": (5, "LT"), "<=": (5, "LE"),
           ">": (5, "GT"), ">=": (5, "GE"), "+": (6, "ADD"), "-": (6, "SUB"),
-          "*": (7, "MUL"), "/": (7, "DIV")}
+          "*": (7, "MUL"), "/": (7, "DIV"), "MOD": (7, "MOD")}
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,7 @@ class Frontend:
         self.occupied = {}
         self.initial = 0
         self.slot_initial = {}
+        self.retained = set()
         self.used = set()
         # Unlike the live set, keep scratch addresses after release. The VM
         # reserves each physical slot once, however many times it is reused.
@@ -212,18 +214,25 @@ class Frontend:
     def declarations(self):
         pending = []
         while self.accept("VAR"):
+            retain = self.accept("RETAIN")
+            if not retain:
+                self.accept("NON_RETAIN")
             while not self.accept("END_VAR"):
                 name = self.name()
                 location = self.take() if self.accept("AT") else None
                 self.take(":")
                 kind = self.name().text
                 init = self.take() if self.accept(":=") else None
-                if init and kind == "REAL" and init.text in ("+", "-"):
+                if init and kind in ("REAL", "INT", "DINT") and init.text in ("+", "-"):
                     init = Token(init.text + self.take().text, init.line, init.column, init.node)
                 self.take(";")
                 if kind not in BANK and kind not in BLOCK:
                     raise name.error(f"unsupported type {kind}")
                 addr = self.locate(name, kind, location) if location else ""
+                if retain:
+                    if kind in BLOCK or (location and not location.text.startswith("%M")):
+                        raise name.error("RETAIN requires an internal scalar variable")
+                    self.retained.add(name.text)
                 pending.append((name, kind, addr, init))
         # Reserve explicit AT locations before assigning any unlocated variable.
         for name, kind, addr, init in pending:
@@ -256,10 +265,19 @@ class Frontend:
                         self.slot_initial[addr] = real_bytes(init.text[5:] if init.text.startswith("REAL#") else init.text)
                     except ValueError as exc:
                         raise init.error(str(exc)) from None
-                elif kind in ("INT", "DINT") and init.text == "0":
-                    continue
-                elif kind == "TIME" and duration(init) == 0:
-                    continue
+                elif kind in ("INT", "DINT", "TIME"):
+                    if kind == "TIME":
+                        value = duration(init)
+                    else:
+                        literal = re.fullmatch(rf"(?:{kind}#)?([+-]?[0-9]{{1,10}})", init.text)
+                        if not literal:
+                            raise init.error(f"expected {kind} initializer")
+                        value = int(literal[1])
+                    if value:
+                        try:
+                            self.slot_initial[addr] = value.to_bytes(SLOT_BYTES[BANK[kind]], "little", signed=True)
+                        except OverflowError:
+                            raise init.error(f"{kind} initializer out of range") from None
                 else:
                     raise init.error(f"unsupported initializer for {name.text}")
 
@@ -302,6 +320,19 @@ class Frontend:
         if count != len(pins) or (named and set(named) != set(pins)):
             raise token.error(f"{op} requires {', '.join(pins)}")
         args = tuple(named[key] for key in pins) if named else tuple(positional)
+        if op in SHIFT_OPS:
+            value, count = args
+            if value.kind not in (*SHIFT_TYPES, "INTEGER"):
+                raise value.token.error(f"{op} requires BOOL or a bit string for IN")
+            if count.kind not in ("INTEGER", "INT", "DINT"):
+                raise count.token.error(f"{op} requires INT or DINT for N")
+            if not count.args and (count.kind == "INTEGER" or ":" in count.op):
+                n = int(count.op.split(":")[-1])
+                if n < 0:
+                    raise count.token.error(f"{op} shift count N={n} must be non-negative")
+                if count.kind == "INTEGER" and n > 32767:
+                    count = Expr(count.token, "DINT", f"DINT:{n}")
+            return Expr(token, value.kind, op, (value, count))
         if op in REAL_MATH:
             return Expr(token, "REAL", op, args)
         if op in CONVERSIONS or op == "TRUNC":
@@ -498,10 +529,26 @@ class Frontend:
 
 
 class Backend:
-    def __init__(self, frontend):
+    def __init__(self, frontend, project):
         self.src = frontend
         self.asm = Assembler()
         self.asm.slot_initial = frontend.slot_initial
+        self.retain_bytes = 0
+        if any(addr[:-1] in ("W", "D", "MS") for addr in frontend.slot_initial):
+            self.asm.require_version(9)
+        if frontend.retained:
+            self.asm.require_version(9)
+            entries = []
+            for name in sorted(frontend.retained):
+                kind, addr = frontend.symbols[name]
+                entries.append([name, kind, addr, frontend.addresses.get(name, "")])
+                bank = addr[:-1]
+                self.asm.retain_masks[("M", *BANKS).index(bank)] |= 1 << int(addr[-1])
+                self.retain_bytes += SLOT_BYTES.get(bank, 0)
+            self.retain_bytes += int(bool(self.asm.retain_masks[0]))
+            layout = ["TZR1", project, frontend.program, frontend.instance, entries]
+            canonical = json.dumps(layout, separators=(",", ":")).encode("ascii")
+            self.asm.layout_id = hashlib.sha256(canonical).digest()[:16]
         self.mapping = []
         # A single configured preset is static metadata. Repeated calls need
         # the value from the last executed call, including across skipped scans.
@@ -554,6 +601,15 @@ class Backend:
         if op in CONVERSIONS:
             self.evaluate(args[0], CONVERSIONS[op][1])
             self.emit(op)
+        elif op in SHIFT_OPS:
+            if kind not in SHIFT_TYPES:
+                raise expr.token.error(f"{op} requires BOOL or a bit string for IN")
+            value, count = args
+            temporary = []
+            operand = self.materialize(count, "INT" if count.kind == "INTEGER" else count.kind, temporary)
+            self.evaluate(value, kind)
+            self.emit(op, operand)
+            self.src.used.difference_update(temporary)
         elif op == "MUX":
             temporary = []
             choices = [arg.op if arg.op in ("TRUE", "FALSE") else self.materialize(arg, kind, temporary)
@@ -600,7 +656,7 @@ class Backend:
             self.emit("EQ" if op == "TRUE" else "NE", "INT:0")
         elif not expr.args:
             self.emit("LD", op)
-        elif op in FUNCTION_INPUTS:
+        elif op in FUNCTION_INPUTS and op != "MOD":
             self.emit_function(expr, expected)
         elif op in ("NOT", "NEG_REAL"):
             self.evaluate(expr.args[0], expected)
@@ -616,6 +672,8 @@ class Backend:
                     if op not in ("EQ", "NE"):
                         raise expr.token.error("unsupported BOOL comparison")
                     op = "XOR"
+            if op == "MOD" and kind not in ("INT", "DINT"):
+                raise expr.token.error("MOD requires INT or DINT")
             if kind == "BOOL" and op not in ("AND", "OR", "XOR"):
                 raise expr.token.error(f"invalid BOOL operation {op}")
             # Expressions have no side effects. Spill a compound RHS before loading LHS.
@@ -754,11 +812,14 @@ class Backend:
                      layout=layout, banks=banks)
         # The accumulator VM has no operand stack in the resource. Native stack
         # requirements depend on the linked firmware and cannot be inferred here.
-        return dict(image=image, state=state, operand_stack_bytes=0, native_stack_bytes=None)
+        retain = dict(variables=sorted(self.src.retained), data_bytes=self.retain_bytes,
+                      record_bytes=32 + self.retain_bytes if self.retain_bytes else 0,
+                      layout_id=asm.layout_id.hex() if self.retain_bytes else None)
+        return dict(image=image, state=state, retain=retain, operand_stack_bytes=0, native_stack_bytes=None)
 
 
 def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STATE, instruction_limit=255,
-               partition_bytes=None, reserved_bytes=0):
+               partition_bytes=None, reserved_bytes=0, project=""):
     if not 1 <= instruction_limit <= 255:
         raise ValueError("instruction limit must be in 1..255")
     if reserved_bytes < 0 or (partition_bytes is None and reserved_bytes) or (
@@ -766,7 +827,7 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
         raise ValueError("reserved bytes require a larger program partition")
     front = Frontend(source)
     front.parse()
-    backend = Backend(front)
+    backend = Backend(front, project)
     backend.build()
     memory = backend.memory_report(image_limit, state_limit, partition_bytes, reserved_bytes)
     rom, ram = memory["image"], memory["state"]
@@ -796,6 +857,7 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
+    cli.add_argument("--project", default="", help="stable project name for RETAIN isolation")
     cli.add_argument("-o", "--output", type=Path, required=True)
     for key, limit in (("di", 4), ("do", 4), ("image_limit", MAX_IMAGE), ("state_limit", MAX_STATE),
                        ("instruction_limit", 255), ("partition_bytes", None), ("reserved_bytes", 0)):
@@ -807,7 +869,7 @@ def main():
             raise ValueError("expected a separate .tzr output file")
         image, metadata = compile_st(args.source.read_text(encoding="utf-8"), di=args.di, do=args.do,
                                      image_limit=args.image_limit, state_limit=args.state_limit,
-                                     instruction_limit=args.instruction_limit,
+                                     instruction_limit=args.instruction_limit, project=args.project,
                                      partition_bytes=args.partition_bytes, reserved_bytes=args.reserved_bytes)
         with TemporaryDirectory(dir=target.parent) as tmp:
             binary = Path(tmp) / target.name

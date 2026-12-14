@@ -65,6 +65,13 @@ void run_cases(void)
 #endif
         if (result != TZ_RES_OK) finish(1);
         for (unsigned i = 0; i < sizeof inputs; ++i) {
+#ifndef TZ_RESOURCE_NO_MATH
+            if (vm.retain && i == 64) {
+                static uint8_t checkpoint[TZ_RETAIN_MAX];
+                size_t n = tz_resource_checkpoint(&vm, checkpoint, sizeof checkpoint);
+                if (!tz_resource_warm_start(&vm, checkpoint, n)) finish(5);
+            }
+#endif
             uint8_t out;
             if (!tz_resource_scan(&vm, first_ms + i * 10u, inputs[i], &out) || out != cases[k].expected[i] ||
                 tz_crc(state, vm.state_size) != cases[k].state_crc[i])

@@ -4,6 +4,7 @@
 #include "tizi_resource.h"
 #ifdef TIZI_WITH_UCODE
 #include <openssl/sha.h>
+#include "retain.h"
 #endif
 #ifdef TIZI_WITH_XCODE
 #include "app/xcode_runner.h"
@@ -69,7 +70,7 @@ static bool module_debug(uint8_t mode, const UserLogic_t*u, uint8_t op, uint16_t
     return false;
 #endif
 }
-static void worker(int fd, const char*path, uint8_t mode)
+static void worker(int fd, const char*path, uint8_t mode, const char *store)
 {
     /* Isolate faults/hangs in user code. The parent remains the transport/scheduling supervisor. */
     for (int i = 3; i < 4096; i++) if (i != fd) close(i);
@@ -78,8 +79,11 @@ static void worker(int fd, const char*path, uint8_t mode)
     const UserLogic_t*u = NULL;
 #ifdef TIZI_WITH_UCODE
     TzResource vm = {0};
+    TzRetainFile retain = {.store = store};
     uint8_t digest[SHA256_DIGEST_LENGTH], prior_q = 0, prior_m = 0;
     uint8_t resource[TZ_RESOURCE_MAX_IMAGE + 1], state[TZ_RESOURCE_MAX_STATE];
+#else
+    (void)store;
 #endif
 #ifdef TIZI_WITH_XCODE
     uint8_t *image = NULL;
@@ -110,7 +114,8 @@ static void worker(int fd, const char*path, uint8_t mode)
         if (!complete || tz_resource_load(&vm, resource, length, 4, 4, state, sizeof state) != TZ_RES_OK)
             goto done;
         if (!SHA256(resource, length, digest)) goto done;
-        prior_m = vm.initial_memory;
+        reply.index = tz_retain_restore(&retain, &vm);
+        prior_m = state[1];
         reply.ms = vm.period_ms;
     }
 #endif
@@ -163,6 +168,11 @@ static void worker(int fd, const char*path, uint8_t mode)
                 prior_q = state[0];
                 prior_m = state[1];
                 reply.ok = tz_resource_scan(&vm, clock_ms, inputs, &outputs);
+                if (reply.ok && vm.retain && !tz_retain_save(&retain, &vm)) {
+                    fprintf(stderr, "UCODE RETAIN storage failure, stopping worker\n");
+                    reply.ok = 0;
+                    outputs = 0;
+                }
                 if (!reply.ok && vm.fault) {
                     // The RPC completed. Keep this worker for fault inspection and reset.
                     reply.ok = 1;
@@ -185,6 +195,8 @@ static void worker(int fd, const char*path, uint8_t mode)
             }
 #ifdef TIZI_WITH_UCODE
             else if (mode == TZ_MODE_UCODE) {
+                if (vm.retain && !tz_retain_clear(store)) goto done;
+                retain.size = 0;
                 tz_resource_reset(&vm);
                 inputs = prior_q = 0;
                 prior_m = vm.initial_memory;
@@ -209,7 +221,7 @@ static void worker(int fd, const char*path, uint8_t mode)
                 reply.data[32] = vm.fault;
                 tz_p16(reply.data + 33, vm.fault_pc);
                 reply.length = 35;
-                if (vm.fault == TZ_VM_MUX_RANGE) {
+                if (tz_resource_fault_detail(vm.fault)) {
                     tz_p32(reply.data + 35, (uint32_t)vm.fault_index);
                     reply.data[39] = vm.fault_count;
                     reply.length = 40;
@@ -302,7 +314,7 @@ bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
     }
     if (!child) {
         close(pair[0]);
-        worker(pair[1], path, mode);
+        worker(pair[1], path, mode, h->store);
     }
     close(pair[1]);
     TzHost candidate = *h;
@@ -312,6 +324,7 @@ bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
     if (!receive(&candidate, &reply, 3000)) return false;
     kill_worker(h);
     h->worker = candidate.worker;
+    h->restored = reply.index != 0;
     h->rpc = candidate.rpc;
     h->mode = mode;
     rewind_inputs(h);
@@ -333,7 +346,8 @@ static bool engine_reset(void*ctx)
     if (h->rpc < 0) {
         char path[PATH_MAX];
         snprintf(path, sizeof path, "%s", h->loaded);
-        return tz_host_load(h, path, h->mode);
+        if (!tz_host_load(h, path, h->mode)) return false;
+        if (h->mode != TZ_MODE_UCODE) return true;
     }
     Rpc r = {
         0
@@ -474,6 +488,11 @@ static bool commit_upload(void*ctx, uint32_t expected)
     h->worker = candidate.worker;
     h->rpc = candidate.rpc;
     h->mode = candidate.mode;
+#ifdef TIZI_WITH_UCODE
+    /* Only the committed image can invalidate the previous layout. */
+    if (!candidate.restored && !tz_retain_clear(h->store))
+        fprintf(stderr, "Cannot remove previous UCODE RETAIN record\n");
+#endif
     rewind_inputs(h);
     h->period = candidate.period;
     snprintf(h->loaded, sizeof h->loaded, "%s", target);
