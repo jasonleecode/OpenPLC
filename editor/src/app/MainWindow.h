@@ -66,6 +66,7 @@ protected:
 private:
     // ---- 初始化各区域 ----
     void setupMenuBar();
+    void bindActionTranslations();
     void setupToolBar();
     void setupProjectPanel();
     void setupLibraryPanel();
@@ -116,6 +117,7 @@ private:
 
     // ---- 窗口标题 ----
     void updateWindowTitle();
+    void updateConnectionText();
     QStringList recentProjectPaths() const;
     void addRecentProject(const QString& path);
     void removeRecentProject(const QString& path);

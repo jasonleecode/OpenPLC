@@ -1,3 +1,4 @@
+#include "../../app/UiLanguage.h"
 #include "../../utils/UndoStack.h"
 #include "FunctionBlockItem.h"
 #include "../../app/BlockPropertiesDialog.h"
@@ -18,7 +19,7 @@ FunctionBlockItem::FunctionBlockItem(const QString& blockType,
       m_instanceName(instanceName)
 {
     rebuildPorts();
-    setToolTip(QString("%1 — Double-click to edit").arg(blockType));
+    UiLanguage::bind(this, [this] { refreshToolTip(); });
 }
 
 void FunctionBlockItem::rebuildPorts() {
@@ -259,7 +260,7 @@ void FunctionBlockItem::setBlockType(const QString& t) {
     m_blockType = t;
     m_hasXmlGeom = false;
     rebuildPorts();
-    setToolTip(QString("%1 — Double-click to edit").arg(t));
+    refreshToolTip();
     update();
     emit contentChanged();
 }
@@ -277,9 +278,14 @@ void FunctionBlockItem::setSharedInstance(bool shared)
 {
     if (m_sharedInstance == shared) return;
     m_sharedInstance = shared;
-    setToolTip(shared ? tr("同一实例被多次调用，内部状态共享。双击可修改实例名。")
-                      : tr("%1 — Double-click to edit").arg(m_blockType));
+    refreshToolTip();
     update();
+}
+
+void FunctionBlockItem::refreshToolTip()
+{
+    setToolTip(m_sharedInstance ? tr("Multiple calls share this instance and its state. Double-click to change the instance name.")
+                      : tr("%1 — Double-click to edit").arg(m_blockType));
 }
 
 void FunctionBlockItem::setInstanceName(const QString& n) {
@@ -293,7 +299,8 @@ void FunctionBlockItem::editProperties() {
     auto* owner = qobject_cast<LadderScene*>(scene());
     const auto def = BlockLibrary::lookup(m_blockType, owner ? owner->project() : nullptr);
     const bool function = def.name.isEmpty() ? m_instanceName.isEmpty() : def.function;
-    BlockPropertiesDialog dlg(m_blockType, function ? "function" : "functionBlock", def.comment,
+    BlockPropertiesDialog dlg(m_blockType, function ? "function" : "functionBlock",
+                              def.user ? def.comment : UiLanguage::libraryText(def.comment),
                               m_inputs, def.types(true,m_inputs), m_outputs, def.types(false,m_outputs),
                               QApplication::activeWindow(), function ? QString() : QStringLiteral("") + m_instanceName);
     if (dlg.exec() != QDialog::Accepted || function) return;
@@ -301,6 +308,6 @@ void FunctionBlockItem::editProperties() {
     if (name == m_instanceName) return;
     if (owner) {
         const auto error = owner->renameInstance(this,name);
-        if (!error.isEmpty()) QMessageBox::warning(QApplication::activeWindow(),tr("实例名"),error);
+        if (!error.isEmpty()) QMessageBox::warning(QApplication::activeWindow(),tr("Instance Name"),error);
     } else if (!name.isEmpty()) setInstanceName(name);
 }

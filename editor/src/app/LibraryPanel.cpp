@@ -1,3 +1,4 @@
+#include "UiLanguage.h"
 #include "LibraryPanel.h"
 #include "BlockPropertiesDialog.h"
 #include "../utils/TreeBranchStyle.h"
@@ -5,6 +6,7 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMenu>
+#include <QStyleOptionFrame>
 #include <QMimeData>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -14,7 +16,32 @@ Q_DECLARE_METATYPE(Definition)
 
 namespace {
 constexpr auto blockMime = "application/x-tizi-blocktype";
-enum { DefinitionRole = Qt::UserRole + 1, ExpandedRole, SearchRole };
+enum { DefinitionRole = Qt::UserRole + 1, ExpandedRole, SearchRole, CategoryRole };
+
+class LibrarySearch final : public QLineEdit {
+public:
+    void refreshHint() {
+        const auto full = LibraryPanel::tr("Search names, categories, descriptions, pins or types");
+        const auto brief = LibraryPanel::tr("Search library…");
+        QStyleOptionFrame frame;
+        initStyleOption(&frame);
+        const auto area = style()->subElementRect(QStyle::SE_LineEditContents, &frame, this);
+        setPlaceholderText(fontMetrics().horizontalAdvance(full) + 6 <= area.width() ? full : brief);
+        setToolTip(full);
+        setAccessibleName(brief);
+        setAccessibleDescription(full);
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QLineEdit::resizeEvent(event);
+        refreshHint();
+    }
+    void changeEvent(QEvent* event) override {
+        QLineEdit::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+            refreshHint();
+    }
+};
 
 class LibraryTree final : public QTreeWidget {
     void startDrag(Qt::DropActions) override {
@@ -32,20 +59,26 @@ QTreeWidgetItem* folder(QTreeWidgetItem* parent, const QString& name) {
     for (int i = 0; i < parent->childCount(); ++i)
         if (parent->child(i)->text(0) == name) return parent->child(i);
     auto* item = new QTreeWidgetItem(parent, {name});
+    item->setData(0, CategoryRole, name);
     item->setIcon(0, QIcon(":/images/FOLDER.png"));
     item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
     return item;
 }
 
+QString description(const Definition& d) {
+    return d.user ? d.comment : UiLanguage::libraryText(d.comment);
+}
+
 bool setEntry(QTreeWidgetItem* item, const Definition& d) {
     const auto kind = d.function ? "function" : "functionBlock";
-    const QStringList fields{d.name, kind, d.comment, d.inputs.join(" "), d.outputs.join(" "),
+    const QStringList fields{d.name, kind, d.comment, description(d),
+                             d.function ? LibraryPanel::tr("Function") : LibraryPanel::tr("Function Block"), d.inputs.join(" "), d.outputs.join(" "),
                              d.types(true, d.inputs).join(" "), d.types(false, d.outputs).join(" ")};
     const auto search = fields.join('\n');
     if (item->data(0, SearchRole).toString() == search) return false;
     item->setText(0, d.name);
     item->setIcon(0, QIcon(d.function ? ":/images/FUNCTION.png" : ":/images/FUNCTIONBLOCK.png"));
-    item->setToolTip(0, d.comment.toHtmlEscaped());
+    item->setToolTip(0, description(d).toHtmlEscaped());
     item->setData(0, Qt::UserRole, kind);
     item->setData(0, DefinitionRole, QVariant::fromValue(d));
     item->setData(0, SearchRole, search);
@@ -57,9 +90,8 @@ LibraryPanel::LibraryPanel(QWidget* parent) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
-    auto* search = new QLineEdit;
+    auto* search = new LibrarySearch;
     search->setObjectName("librarySearch");
-    search->setPlaceholderText(tr("搜索名称、分类、说明、端口或类型"));
     search->setClearButtonEnabled(true);
     layout->addWidget(search);
     m_tree = new LibraryTree;
@@ -81,7 +113,18 @@ LibraryPanel::LibraryPanel(QWidget* parent) : QWidget(parent) {
     m_preview->setObjectName("libraryPreview");
     m_preview->setMaximumHeight(168);
     m_preview->setMinimumHeight(80);
-    m_preview->setPlaceholderText(tr("选中条目查看端口，双击或拖动插入，右键查看属性。"));
+    UiLanguage::bind(this, [this, search] {
+        search->refreshHint();
+        m_preview->setPlaceholderText(tr("Select to preview pins. Double-click or drag to insert. Right-click for properties."));
+        for (QTreeWidgetItemIterator it(m_tree); *it; ++it) {
+            auto* item = *it;
+            if (item == m_users) item->setText(0, tr("User-defined POU"));
+            else if (item->data(0, CategoryRole).isValid())
+                item->setText(0, UiLanguage::libraryText(item->data(0, CategoryRole).toString()));
+            else setEntry(item, item->data(0, DefinitionRole).value<Definition>());
+        }
+        filter(m_query);
+    });
     layout->addWidget(m_preview);
     connect(search, &QLineEdit::textChanged, this, &LibraryPanel::filter);
     connect(m_tree, &QTreeWidget::currentItemChanged, this, &LibraryPanel::preview);
@@ -94,12 +137,12 @@ LibraryPanel::LibraryPanel(QWidget* parent) : QWidget(parent) {
         if (!item || !item->data(0, DefinitionRole).isValid()) return;
         const auto d = item->data(0, DefinitionRole).value<Definition>();
         QMenu menu;
-        auto* insert = menu.addAction(tr("插入"));
-        auto* props = menu.addAction(tr("查看属性…"));
+        auto* insert = menu.addAction(tr("Insert"));
+        auto* props = menu.addAction(tr("View Properties…"));
         auto* action = menu.exec(m_tree->viewport()->mapToGlobal(pos));
         if (action == insert) emit insertRequested(d.name);
         if (action == props) {
-            BlockPropertiesDialog dlg(d.name, d.function ? "function" : "functionBlock", d.comment,
+            BlockPropertiesDialog dlg(d.name, d.function ? "function" : "functionBlock", description(d),
                 d.inputs, d.types(true, d.inputs), d.outputs, d.types(false, d.outputs), this);
             dlg.exec();
         }
@@ -135,7 +178,7 @@ void LibraryPanel::filter(const QString& query) {
     m_query = text;
     auto visit = [&](auto&& self, QTreeWidgetItem* item, bool parentMatch) -> bool {
         const bool group = !item->data(0, DefinitionRole).isValid();
-        const auto fields = group ? item->text(0) : item->data(0, SearchRole).toString();
+        const auto fields = group ? item->text(0) + "\n" + item->data(0, CategoryRole).toString() : item->data(0, SearchRole).toString();
         const bool match = parentMatch || fields.contains(text, Qt::CaseInsensitive);
         bool visible = match;
         if (group) {
@@ -161,15 +204,15 @@ void LibraryPanel::preview() {
     }
     const auto d = item->data(0, DefinitionRole).value<Definition>();
     QStringList lines{QString("<b>%1</b> · %2").arg(d.name.toHtmlEscaped(),
-                      d.function ? "Function" : "Function Block")};
-    if (!d.comment.isEmpty()) lines << d.comment.toHtmlEscaped();
+                      d.function ? tr("Function") : tr("Function Block"))};
+    if (!d.comment.isEmpty()) lines << description(d).toHtmlEscaped();
     for (bool input : {true, false}) {
         QStringList pins;
         for (const auto& pin : input ? d.inputs : d.outputs)
             pins << pin.toHtmlEscaped() + " : " + d.type(input, pin).toHtmlEscaped();
-        if (!pins.isEmpty()) lines << (input ? "<b>IN</b> " : "<b>OUT</b> ") + pins.join(", ");
+        if (!pins.isEmpty()) lines << (input ? tr("<b>Inputs</b> ") : tr("<b>Outputs</b> ")) + pins.join(", ");
     }
-    if (d.extensible) lines << tr("画布上右键可增减输入端口");
+    if (d.extensible) lines << tr("Right-click the block on the canvas to add or remove inputs.");
     m_preview->setHtml(lines.join("<br>"));
 }
 
@@ -189,7 +232,7 @@ void LibraryTextEdit::insertBlock(const QString& name) {
     if (!m_project || !m_project->pous.contains(m_pou) || isReadOnly()) return;
     const auto d = BlockLibrary::lookup(name, m_project);
     if (d.name.isEmpty() || (d.user && !d.name.compare(m_pou->name, Qt::CaseInsensitive))) {
-        emit message(tr("无法插入未知的库条目或调用当前 POU 自身"));
+        emit message(tr("Unknown library entry or recursive POU call"));
         return;
     }
     auto cursor = textCursor();
@@ -201,7 +244,7 @@ void LibraryTextEdit::insertBlock(const QString& name) {
         for (const auto& v : m_pou->variables)
             if (!v.name.compare(selected, Qt::CaseInsensitive) && sources.contains(v.type.toUpper()))
                 type = v.type.toUpper();
-        if (type.isEmpty()) type = QInputDialog::getItem(this, callee, tr("输入类型"), sources, sources.indexOf("INT"), false);
+        if (type.isEmpty()) type = QInputDialog::getItem(this, callee, tr("Input type"), sources, sources.indexOf("INT"), false);
         if (type.isEmpty()) return;
         callee.replace(0, 1, type);
     }

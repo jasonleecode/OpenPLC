@@ -93,7 +93,7 @@ class AddBlockCmd final : public AddItemCmd {
     VariableDecl declaration;
 public:
     AddBlockCmd(LadderScene* owner, PouModel* model, FunctionBlockItem* block)
-        : AddItemCmd(owner, block, QObject::tr("添加功能块")), scene(owner), pou(model)
+        : AddItemCmd(owner, block, QObject::tr("Add Function Block")), scene(owner), pou(model)
     {
         declaration.name = block->instanceName();
         declaration.type = block->blockType();
@@ -159,12 +159,12 @@ bool LadderScene::addFunctionBlock(const QString& typeName, const QPointF& scene
 
 QString LadderScene::renameInstance(FunctionBlockItem* block, const QString& name)
 {
-    if (m_readOnly || !block || block->scene()!=this || block->isFunction()) return tr("无法编辑该实例");
+    if (m_readOnly || !block || block->scene()!=this || block->isFunction()) return tr("Cannot edit this instance");
     const auto before = block->instanceName();
     if (name==before) return {};
     static const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]*$");
     if (!identifier.match(name).hasMatch() || (m_pou && !name.compare(m_pou->name,Qt::CaseInsensitive)))
-        return tr("请填写有效的 IEC 实例名");
+        return tr("Enter a valid IEC instance name");
     bool shared = false;
     for (auto* item : m_items) {
         const auto* other = dynamic_cast<FunctionBlockItem*>(item);
@@ -177,7 +177,7 @@ QString LadderScene::renameInstance(FunctionBlockItem* block, const QString& nam
             declaration = v;
         else if (!v.name.compare(name,Qt::CaseInsensitive)) {
             if (v.type.compare(block->blockType(),Qt::CaseInsensitive))
-                return tr("变量 %1 已声明为 %2").arg(name,v.type);
+                return tr("Variable %1 is already declared as %2").arg(name,v.type);
             bindExisting = true;
         }
     }
@@ -262,7 +262,7 @@ void LadderScene::addVariableBox(EditorMode mode, const QPointF& pos)
         auto* item = new ConnectorItem(name, continuation);
         item->setData(0, m_nextLocalId++);
         item->setPos(snapItemPosition(item, pos));
-        m_undoStack->push(new AddItemCmd(this, item, tr("添加连接器或延续点")));
+        m_undoStack->push(new AddItemCmd(this, item, tr("Add Connector or Continuation")));
         return;
     }
     const auto role = mode == Mode_AddInputVar ? VarBoxItem::InVar :
@@ -270,14 +270,14 @@ void LadderScene::addVariableBox(EditorMode mode, const QPointF& pos)
     QStringList choices;
     if (m_pou) for (const auto& v : m_pou->variables) choices << v.name;
     bool ok = false;
-    const auto value = QInputDialog::getItem(nullptr, tr("添加变量框"),
-        role == VarBoxItem::InVar ? tr("输入变量、表达式或常量") : tr("写入变量"),
+    const auto value = QInputDialog::getItem(nullptr, tr("Add Variable Box"),
+        role == VarBoxItem::InVar ? tr("Input variable, expression or constant") : tr("Write variable"),
         choices, 0, true, &ok).trimmed();
     if (!ok || value.isEmpty()) return;
     auto* box = new VarBoxItem(value, role);
     box->setPos(snapItemPosition(box, pos));
     box->setData(0, m_nextLocalId++);
-    m_undoStack->push(new AddItemCmd(this, box, tr("添加变量框")));
+    m_undoStack->push(new AddItemCmd(this, box, tr("Add Variable Box")));
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -662,19 +662,19 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
 
     if (hitItem) {
         // ── 元件右键 ────────────────────────────────────────
-        auto* editAct = menu.addAction(QIcon(":/images/edit.png"), tr("编辑属性…"));
+        auto* editAct = menu.addAction(QIcon(":/images/edit.png"), tr("Edit Properties…"));
         menu.addSeparator();
-        auto* delAct  = menu.addAction(QIcon(":/images/Delete.png"), "Delete");
+        auto* delAct  = menu.addAction(QIcon(":/images/Delete.png"), tr("Delete"));
 
         const int id = hitItem->data(0).toInt();
-        auto* start = canStartRung(id) ? menu.addAction(tr("设为梯级起点（接入 TRUE）")) : nullptr;
+        auto* start = canStartRung(id) ? menu.addAction(tr("Set as Rung Start (TRUE input)")) : nullptr;
         QAction *addPin=nullptr, *removePin=nullptr;
         auto* expandable=dynamic_cast<FunctionBlockItem*>(hitItem);
         if (expandable) {
             const auto def=BlockLibrary::lookup(expandable->blockType(),m_project);
             if (def.extensible) {
-                addPin=menu.addAction(tr("增加输入端口"));
-                removePin=menu.addAction(tr("删除末尾输入端口"));
+                addPin=menu.addAction(tr("Add Input"));
+                removePin=menu.addAction(tr("Remove Last Input"));
                 const auto last=expandable->inputPortName(expandable->inputCount()-1);
                 removePin->setEnabled(!def.inputs.contains(last,Qt::CaseInsensitive) &&
                     !inputConnected(id,last) && !expandable->portNegated(true,last));
@@ -684,7 +684,7 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
         auto addInversion = [&](QMenu* target, bool input, const QString& name) {
             auto* block = dynamic_cast<FunctionBlockItem*>(hitItem);
             if (block && block->isInOutPort(name)) return;
-            auto* action = target->addAction((input ? tr("输入取反 ") : tr("输出取反 ")) + name);
+            auto* action = target->addAction((input ? tr("Negate Input %1") : tr("Negate Output %1")).arg(name));
             action->setCheckable(true);
             action->setChecked(hitItem->portNegated(input, name));
             inversions[action] = {input, name};
@@ -693,7 +693,7 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
             if (box->role() != VarBoxItem::InVar) addInversion(&menu, true, {});
             if (box->role() != VarBoxItem::OutVar) addInversion(&menu, false, {});
         } else if (auto* fb = dynamic_cast<FunctionBlockItem*>(hitItem)) {
-            auto* pins = menu.addMenu(tr("端口取反"));
+            auto* pins = menu.addMenu(tr("Negate Pin"));
             for (int i = 0; i < fb->inputCount(); ++i) addInversion(pins, true, fb->inputPortName(i));
             for (int i = 0; i < fb->outputCount(); ++i) addInversion(pins, false, fb->outputPortName(i));
         }
@@ -703,7 +703,7 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
                 auto* peer = dynamic_cast<ConnectorItem*>(gi);
                 if (peer && link->isContinuation() != peer->isContinuation() &&
                     !link->name().compare(peer->name(), Qt::CaseInsensitive))
-                    peers[menu.addAction(tr("定位 %1 · #%2").arg(peer->name()).arg(peer->data(0).toInt()))] = peer;
+                    peers[menu.addAction(tr("Locate %1 · #%2").arg(peer->name()).arg(peer->data(0).toInt()))] = peer;
             }
         }
         QAction* chosen = menu.exec(event->screenPos());
@@ -728,23 +728,23 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
 
     } else {
         // ── 空白区域右键：快速添加元件 ──────────────────────
-        auto* input = menu.addAction(tr("输入变量 / 常量"));
-        auto* output = menu.addAction(tr("输出变量"));
-        auto* inOut = menu.addAction(tr("双向变量"));
-        auto* connector = menu.addAction(tr("连接器"));
-        auto* continuation = menu.addAction(tr("延续点"));
+        auto* input = menu.addAction(tr("Input Variable / Constant"));
+        auto* output = menu.addAction(tr("Output Variable"));
+        auto* inOut = menu.addAction(tr("In-Out Variable"));
+        auto* connector = menu.addAction(tr("Connector"));
+        auto* continuation = menu.addAction(tr("Continuation"));
         menu.addSeparator();
-        auto* addNO  = menu.addAction(QIcon(":/images/add_contact.png"), "Add Contact (NO)");
-        auto* addNC  = menu.addAction(QIcon(":/images/add_contact.png"), "Add Contact (NC)");
+        auto* addNO  = menu.addAction(QIcon(":/images/add_contact.png"), tr("Add Contact (NO)"));
+        auto* addNC  = menu.addAction(QIcon(":/images/add_contact.png"), tr("Add Contact (NC)"));
         menu.addSeparator();
-        auto* addOut = menu.addAction(QIcon(":/images/add_coil.png"), "Add Coil (Output)");
-        auto* addSet = menu.addAction(QIcon(":/images/add_coil.png"), "Add Set Coil (S)");
-        auto* addRst = menu.addAction(QIcon(":/images/add_coil.png"), "Add Reset Coil (R)");
+        auto* addOut = menu.addAction(QIcon(":/images/add_coil.png"), tr("Add Coil (Output)"));
+        auto* addSet = menu.addAction(QIcon(":/images/add_coil.png"), tr("Add Set Coil (S)"));
+        auto* addRst = menu.addAction(QIcon(":/images/add_coil.png"), tr("Add Reset Coil (R)"));
         menu.addSeparator();
-        auto* rising = menu.addAction(tr("上升沿线圈 (P)"));
-        auto* falling = menu.addAction(tr("下降沿线圈 (N)"));
+        auto* rising = menu.addAction(tr("Rising Edge Coil (P)"));
+        auto* falling = menu.addAction(tr("Falling Edge Coil (N)"));
         menu.addSeparator();
-        auto* addFb  = menu.addAction(QIcon(":/images/add_block.png"), "Add Function Block...");
+        auto* addFb  = menu.addAction(QIcon(":/images/add_block.png"), tr("Add Function Block..."));
 
         QAction* chosen = menu.exec(event->screenPos());
 
@@ -786,7 +786,7 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
             choices.sort(Qt::CaseInsensitive);
             bool ok;
             const QString fbType = QInputDialog::getItem(
-                nullptr, "Add Function Block", "Block type:", choices, choices.indexOf("TON"), false, &ok);
+                nullptr, tr("Add Function Block"), tr("Block type:"), choices, choices.indexOf("TON"), false, &ok);
             if (ok) addFunctionBlock(fbType, scenePos);
             event->accept();
             return;

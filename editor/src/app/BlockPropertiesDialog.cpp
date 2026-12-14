@@ -186,7 +186,7 @@ BlockPropertiesDialog::BlockPropertiesDialog(
 {
     const bool editable = !instanceName.isNull();
 
-    setWindowTitle("Block Properties");
+    setWindowTitle(tr("Block Properties"));
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setModal(true);
 
@@ -208,9 +208,9 @@ BlockPropertiesDialog::BlockPropertiesDialog(
     if (editable) {
         auto* nameLay = new QHBoxLayout();
         nameLay->setSpacing(6);
-        nameLay->addWidget(new QLabel("Name:"));
+        nameLay->addWidget(new QLabel(tr("Name:")));
         m_nameEdit = new QLineEdit(instanceName);
-        m_nameEdit->setPlaceholderText("Instance name…");
+        m_nameEdit->setPlaceholderText(tr("Instance name…"));
         nameLay->addWidget(m_nameEdit);
         infoLay->addLayout(nameLay);
 
@@ -227,8 +227,8 @@ BlockPropertiesDialog::BlockPropertiesDialog(
     infoLay->addWidget(nameLabel);
 
     // 种类
-    const QString kindStr = (kind == "functionBlock") ? "Function Block" : "Function";
-    auto* kindLabel = new QLabel(QString("Kind: <i>%1</i>").arg(kindStr));
+    const QString kindStr = (kind == "functionBlock") ? tr("Function Block") : tr("Function");
+    auto* kindLabel = new QLabel(tr("Kind: <i>%1</i>").arg(kindStr));
     infoLay->addWidget(kindLabel);
 
     // 分隔线
@@ -239,7 +239,7 @@ BlockPropertiesDialog::BlockPropertiesDialog(
 
     // 描述
     if (!comment.isEmpty()) {
-        auto* descTitle = new QLabel("<b>Description:</b>");
+        auto* descTitle = new QLabel(tr("<b>Description:</b>"));
         infoLay->addWidget(descTitle);
         auto* descLabel = new QLabel(comment);
         descLabel->setWordWrap(true);
@@ -254,7 +254,7 @@ BlockPropertiesDialog::BlockPropertiesDialog(
         sep2->setFrameShadow(QFrame::Sunken);
         infoLay->addWidget(sep2);
 
-        infoLay->addWidget(new QLabel("<b>Inputs:</b>"));
+        infoLay->addWidget(new QLabel(tr("<b>Inputs:</b>")));
         for (int i = 0; i < inNames.size(); ++i) {
             const QString t = (i < inTypes.size()) ? inTypes[i] : "";
             auto* pl = new QLabel(
@@ -272,7 +272,7 @@ BlockPropertiesDialog::BlockPropertiesDialog(
         sep3->setFrameShadow(QFrame::Sunken);
         infoLay->addWidget(sep3);
 
-        infoLay->addWidget(new QLabel("<b>Outputs:</b>"));
+        infoLay->addWidget(new QLabel(tr("<b>Outputs:</b>")));
         for (int i = 0; i < outNames.size(); ++i) {
             const QString t = (i < outTypes.size()) ? outTypes[i] : "";
             auto* pl = new QLabel(
@@ -288,7 +288,7 @@ BlockPropertiesDialog::BlockPropertiesDialog(
     // ── 右侧：Preview ──────────────────────────────────────
     auto* previewGroup = new QVBoxLayout();
     previewGroup->setSpacing(4);
-    previewGroup->addWidget(new QLabel("<b>Preview:</b>"));
+    previewGroup->addWidget(new QLabel(tr("<b>Preview:</b>")));
 
     auto* preview = new BlockPreviewWidget();
     preview->setBlock(name, inNames, inTypes, outNames, outTypes, instanceName);
@@ -314,18 +314,18 @@ BlockPropertiesDialog::BlockPropertiesDialog(
     auto* btnLay = new QHBoxLayout();
     btnLay->addStretch();
     if (editable) {
-        auto* cancelBtn = new QPushButton("Cancel");
+        auto* cancelBtn = new QPushButton(tr("Cancel"));
         cancelBtn->setFixedWidth(80);
         connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
         btnLay->addWidget(cancelBtn);
 
-        auto* okBtn = new QPushButton("OK");
+        auto* okBtn = new QPushButton(tr("OK"));
         okBtn->setFixedWidth(80);
         okBtn->setDefault(true);
         connect(okBtn, &QPushButton::clicked, this, &QDialog::accept);
         btnLay->addWidget(okBtn);
     } else {
-        auto* closeBtn = new QPushButton("Close");
+        auto* closeBtn = new QPushButton(tr("Close"));
         closeBtn->setFixedWidth(80);
         closeBtn->setDefault(true);
         connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);

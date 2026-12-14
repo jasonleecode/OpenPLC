@@ -7,6 +7,9 @@
 #include <QSaveFile>
 #include <QMessageBox>
 #include <QMenu>
+#include <QMenuBar>
+#include <QScopeGuard>
+#include "../src/app/UiLanguage.h"
 #include <QAbstractButton>
 #include <QFileDialog>
 #include <QInputDialog>
@@ -130,6 +133,7 @@ private slots:
     void disconnectedRung();
     void connectorEditing();
     void blockDeclarations();
+    void switchLanguage();
     void libraryPanel();
     void libraryTemplates();
     void libraryBlockEditing();
@@ -732,9 +736,9 @@ void EditorPersistenceTest::blockDeclarations()
     auto* imported = item<FunctionBlockItem>(*scene, 1);
     QVERIFY(added && imported);
     added->setInstanceName("ctu_0");
-    QVERIFY(imported->toolTip().contains("共享") && added->toolTip().contains("共享"));
+    QVERIFY(imported->toolTip().contains("share this instance") && added->toolTip().contains("share this instance"));
     added->setInstanceName("CTU_2");
-    QVERIFY(!imported->toolTip().contains("共享"));
+    QVERIFY(!imported->toolTip().contains("share this instance"));
     QCOMPARE(table->rowCount(), 2);
     QCOMPARE(table->item(1, 1)->text(), QString("CTU_2"));
     scene->undoStack()->undo();
@@ -744,6 +748,111 @@ void EditorPersistenceTest::blockDeclarations()
     QCOMPARE(pou->variables.size(), 2);
     scene->addFunctionBlock("ADD", {800, 300});
     QCOMPARE(pou->variables.size(), 2);
+}
+
+void EditorPersistenceTest::switchLanguage()
+{
+    auto& language = UiLanguage::instance();
+    const auto restore = qScopeGuard([&] { language.select("en"); });
+    MainWindow window;
+    window.show();
+    auto* chinese = window.findChild<QAction*>("language_zh_CN");
+    auto* english = window.findChild<QAction*>("language_en");
+    auto* menu = window.findChild<QMenu*>("languageMenu");
+    auto* tree = window.findChild<QTreeWidget*>("libraryTree");
+    auto* search = window.findChild<QLineEdit*>("librarySearch");
+    auto* preview = window.findChild<QTextBrowser*>("libraryPreview");
+    QVERIFY(chinese && english && menu && tree && search && preview);
+    auto* ton = tree->findItems("TON", Qt::MatchRecursive | Qt::MatchExactly).value(0);
+    QVERIFY(ton);
+    auto* pou = window.m_project->addPou("LanguageTest", PouType::Program, PouLanguage::FBD);
+    auto* user = window.m_project->addPou("UserFB", PouType::FunctionBlock, PouLanguage::ST);
+    user->description = "Absolute value";
+    window.m_project->markDirty();
+    window.openPouTab(pou);
+    auto* scene = window.m_sceneMap.value(pou);
+    auto* table = window.m_mdiArea->activeSubWindow()->findChild<QTableWidget*>("varTable");
+    QVERIFY(scene && table && scene->addFunctionBlock("TON", {300, 200}));
+    auto* timer = item<FunctionBlockItem>(*scene);
+    QVERIFY(timer);
+    auto captions = [scene](QPointF pos) {
+        QStringList result;
+        QTimer::singleShot(0, [&result] {
+            auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!popup) qFatal("Expected canvas menu");
+            for (auto* action : popup->actions()) result << action->text();
+            popup->close();
+        });
+        QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
+        event.setScenePos(pos);
+        event.setScreenPos({100,100});
+        QApplication::sendEvent(scene, &event);
+        return result;
+    };
+    tree->setCurrentItem(ton);
+    search->setText("TON");
+    window.m_project->clearDirty();
+    const auto xml = scene->toXmlString();
+    const int history = scene->undoStack()->index();
+    window.setPlcConnState(PlcConnState::Connected);
+    window.setPlcRunState(PlcRunState::Running);
+    chinese->trigger();
+    QCOMPARE(language.current(), QString("zh_CN"));
+    QCOMPARE(QSettings().value("ui/language").toString(), QString("zh_CN"));
+    QVERIFY(chinese->isChecked() && !english->isChecked());
+    QCOMPARE(menu->title(), QString("语言"));
+    QCOMPARE(window.menuBar()->actions().first()->text(), QString("文件(&F)"));
+    QCOMPARE(window.m_libraryTabs->tabText(0), QString("元件库"));
+    QCOMPARE(window.m_aConnect->toolTip(), QString("断开 PLC 连接"));
+    QCOMPARE(window.m_stateLabel->text(), QString("运行中"));
+    QCOMPARE(window.m_ldModeActions[Mode_AddContact_NO]->text(), QString("常开触点  -| |-"));
+    QCOMPARE(window.m_ldModeActions[Mode_SfcStep]->text(), QString("步"));
+    QCOMPARE(table->horizontalHeaderItem(2)->text(), QString("类别"));
+    QCOMPARE(table->item(0,2)->text(), QString("Local"));
+    QCOMPARE(ton->parent()->text(0), QString("定时器"));
+    QCOMPARE(tree->currentItem(), ton);
+    QCOMPARE(search->text(), QString("TON"));
+    const QString hint = "搜索名称、分类、说明、端口或类型";
+    QCOMPARE(search->toolTip(), hint);
+    QCOMPARE(search->accessibleDescription(), hint);
+    QCOMPARE(search->placeholderText(), hint);
+    QVERIFY(preview->toPlainText().contains("接通延时定时器"));
+    QVERIFY(timer->toolTip().contains("双击编辑"));
+    QVERIFY(captions({10,10}).contains("添加常开触点（NO）"));
+    QVERIFY(captions(timer->sceneBoundingRect().center()).contains("删除"));
+    search->setText("接通延时");
+    QVERIFY(!ton->isHidden());
+    search->setText("定时器");
+    QVERIFY(!ton->isHidden());
+    search->clear();
+    search->setFixedWidth(120);
+    QTRY_COMPARE(search->placeholderText(), QString("搜索元件库…"));
+    QCOMPARE(search->toolTip(), hint);
+    QCOMPARE(tree->findItems("UserFB", Qt::MatchRecursive | Qt::MatchExactly).first()->toolTip(0),
+             QString("Absolute value"));
+    for (const auto& d : BlockLibrary::standard()) {
+        QVERIFY2(UiLanguage::libraryText(d.comment) != d.comment, qPrintable(d.name));
+        for (const auto& key : d.category) QVERIFY2(UiLanguage::libraryText(key) != key, qPrintable(key));
+    }
+    {
+        MainWindow second;
+        QCOMPARE(second.findChild<QMenu*>("languageMenu")->title(), QString("语言"));
+        QCOMPARE(second.m_libraryTabs->tabText(0), QString("元件库"));
+    }
+    english->trigger();
+    QCOMPARE(menu->title(), QString("Language"));
+    QCOMPARE(search->toolTip(), QString("Search names, categories, descriptions, pins or types"));
+    QVERIFY(search->placeholderText().startsWith("Search"));
+    QCOMPARE(window.m_libraryTabs->tabText(0), QString("Library"));
+    QCOMPARE(ton->parent()->text(0), QString("Timers"));
+    QCOMPARE(window.m_aConnect->toolTip(), QString("Disconnect from PLC"));
+    QCOMPARE(window.m_stateLabel->text(), QString("Running"));
+    QVERIFY(preview->toPlainText().contains("On-delay timer"));
+    QVERIFY(captions({10,10}).contains("Add Contact (NO)"));
+    QVERIFY(captions(timer->sceneBoundingRect().center()).contains("Edit Properties…"));
+    QCOMPARE(scene->toXmlString(), xml);
+    QCOMPARE(scene->undoStack()->index(), history);
+    QVERIFY(!window.m_project->isDirty());
 }
 
 void EditorPersistenceTest::libraryPanel()
@@ -1462,10 +1571,10 @@ void EditorPersistenceTest::wireRouteEditing()
         event.setScenePos(pos); event.setScreenPos({100,100});
         QApplication::sendEvent(&scene,&event);
     };
-    menuAction(QStringLiteral("添加绕行折点"),midpoint);
+    menuAction(QStringLiteral("Add Wire Detour"),midpoint);
     QVERIFY(wire->path().elementCount()>original.elementCount()); QVERIFY(orthogonal(wire->path()));
     scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
-    menuAction(QStringLiteral("重置连线路径"),midpoint);
+    menuAction(QStringLiteral("Reset Wire Route"),midpoint);
     QVERIFY(wire->path()!=original);
     scene.undoStack()->undo(); QCOMPARE(wire->path(),original);
     // Multi-item moves translate the entire route; undo is exact.
@@ -2323,6 +2432,7 @@ int main(int argc, char** argv)
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
     app.setOrganizationName("TiZiTests"); app.setApplicationName("Persistence");
+    UiLanguage::instance().select("en");
     EditorPersistenceTest test;
     return QTest::qExec(&test, argc, argv);
 }

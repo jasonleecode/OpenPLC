@@ -41,7 +41,7 @@ void ProjectManager::newProject()
     if (!confirmSaveChanges()) return;
 
     const QString name = QInputDialog::getText(
-        m_parent, "New Project", "Project name:", QLineEdit::Normal, "Untitled");
+        m_parent, tr("New Project"), tr("Project name:"), QLineEdit::Normal, "Untitled");
     if (name.trimmed().isEmpty()) return;
 
     auto* proj = new ProjectModel(nullptr);
@@ -61,8 +61,8 @@ void ProjectManager::newProject()
 void ProjectManager::openProject()
 {
     const QString path = QFileDialog::getOpenFileName(
-        m_parent, "Open Project", QString(),
-        "TiZi Project (*.tizi);;XML Files (*.xml);;All Files (*)");
+        m_parent, tr("Open Project"), QString(),
+        tr("TiZi Project (*.tizi);;XML Files (*.xml);;All Files (*)"));
     if (path.isEmpty()) return;
 
     openProject(path);
@@ -75,8 +75,8 @@ bool ProjectManager::openProject(const QString& path)
     if (!confirmSaveChanges()) return false;
     auto* proj = new ProjectModel(nullptr);
     if (!proj->loadFromFile(path)) {
-        QMessageBox::critical(m_parent, "Open Error",
-            QString("Failed to open:\n%1").arg(path));
+        QMessageBox::critical(m_parent, tr("Open Error"),
+            tr("Failed to open:\n%1").arg(path));
         delete proj;
         return false;
     }
@@ -86,7 +86,7 @@ bool ProjectManager::openProject(const QString& path)
     if (!proj->pous.isEmpty())
         emit firstPouReady(proj->pous.first());
     emit titleUpdateNeeded();
-    emit statusMessage(QString("Opened: %1").arg(path), 3000);
+    emit statusMessage(tr("Opened: %1").arg(path), 3000);
     return true;
 }
 
@@ -104,8 +104,8 @@ bool ProjectManager::saveProjectAs()
 {
     if (!m_project) return false;
     const QString path = QFileDialog::getSaveFileName(
-        m_parent, "Save Project As", m_project->projectName + ".tizi",
-        "TiZi Project (*.tizi);;XML Files (*.xml);;All Files (*)");
+        m_parent, tr("Save Project As"), m_project->projectName + ".tizi",
+        tr("TiZi Project (*.tizi);;XML Files (*.xml);;All Files (*)"));
     if (path.isEmpty()) return false;
     return doSaveTo(path);
 }
@@ -113,8 +113,8 @@ bool ProjectManager::saveProjectAs()
 bool ProjectManager::confirmSaveChanges()
 {
     if (!m_project || !m_project->isDirty()) return true;
-    const auto choice = QMessageBox::warning(m_parent, "Unsaved Changes",
-        "Save changes to " + m_project->projectName + "?",
+    const auto choice = QMessageBox::warning(m_parent, tr("Unsaved Changes"),
+        tr("Save changes to %1?").arg(m_project->projectName),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     if (choice == QMessageBox::Save) return saveProject();
     return choice == QMessageBox::Discard;
@@ -124,14 +124,14 @@ bool ProjectManager::doSaveTo(const QString& path)
 {
     if (m_sceneMap) syncScenesBeforeSave(*m_sceneMap);
     if (!m_project->saveToFile(path)) {
-        QMessageBox::critical(m_parent, "Save Error",
-            QString("Failed to save:\n%1\n%2").arg(path, m_project->errorString()));
+        QMessageBox::critical(m_parent, tr("Save Error"),
+            tr("Failed to save:\n%1\n%2").arg(path, m_project->errorString()));
         return false;
     }
     if (m_sceneMap)
         for (auto* scene : *m_sceneMap) if (scene) scene->undoStack()->setClean();
     emit titleUpdateNeeded();
-    emit statusMessage("Saved.", 3000);
+    emit statusMessage(tr("Saved."), 3000);
     return true;
 }
 

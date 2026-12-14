@@ -1,3 +1,4 @@
+#include "../../app/UiLanguage.h"
 #include "ConnectorItem.h"
 #include "../scene/LadderScene.h"
 #include "../../utils/UndoStack.h"
@@ -9,12 +10,15 @@ ConnectorItem::ConnectorItem(QString name, bool continuation, QSizeF size)
     : m_continuation(continuation), m_size(size.expandedTo({44, 22}))
 {
     setName(name);
+    connect(&UiLanguage::instance(), &UiLanguage::changed, this, [this] {
+        setToolTip((m_continuation ? tr("Continuation · %1") : tr("Connector · %1")).arg(m_name));
+    });
 }
 
 void ConnectorItem::setName(const QString& name)
 {
     m_name = name;
-    setToolTip((m_continuation ? tr("延续点 · %1") : tr("连接器 · %1")).arg(name));
+    setToolTip((m_continuation ? tr("Continuation · %1") : tr("Connector · %1")).arg(name));
     update();
     emit contentChanged();
 }
@@ -48,18 +52,18 @@ QString ConnectorItem::askName(QGraphicsScene* scene, bool continuation, Connect
     QString value = current ? current->name() : QString();
     if (continuation) {
         if (names.isEmpty()) {
-            QMessageBox::information(nullptr, tr("延续点"), tr("请先在当前图中放置连接器。"));
+            QMessageBox::information(nullptr, tr("Continuation"), tr("Place a connector in the current diagram first."));
             return {};
         }
         int index = 0;
         for (int i = 0; i < names.size(); ++i)
             if (!names[i].compare(value, Qt::CaseInsensitive)) index = i;
-        value = QInputDialog::getItem(nullptr, tr("延续点"), tr("信号来源"), names, index, false, &ok);
+        value = QInputDialog::getItem(nullptr, tr("Continuation"), tr("Signal source"), names, index, false, &ok);
     } else {
-        value = QInputDialog::getText(nullptr, tr("连接器"), tr("名称（同名延续点将同步更新）"),
+        value = QInputDialog::getText(nullptr, tr("Connector"), tr("Name (matching continuations will also be renamed)"),
                                       QLineEdit::Normal, value, &ok).trimmed();
         if (ok && names.contains(value, Qt::CaseInsensitive)) {
-            QMessageBox::warning(nullptr, tr("连接器"), tr("当前图中已经存在同名连接器。"));
+            QMessageBox::warning(nullptr, tr("Connector"), tr("A connector with this name already exists."));
             return {};
         }
     }
@@ -73,7 +77,7 @@ void ConnectorItem::editProperties()
     const auto value = askName(graph, m_continuation, this);
     if (value.isEmpty() || value == m_name) return;
     const auto old = m_name;
-    graph->undoStack()->beginMacro(tr("修改连接器"));
+    graph->undoStack()->beginMacro(tr("Edit Connector"));
     for (auto* gi : graph->items()) {
         auto* item = dynamic_cast<ConnectorItem*>(gi);
         if (!item || (item != this && (m_continuation || !item->isContinuation() ||

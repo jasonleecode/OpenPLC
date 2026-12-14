@@ -114,6 +114,7 @@ private:
     QString m_simBinary;
     QStringList m_simArguments;
     QString m_loadedMode;
+    QString m_programName;
     QString m_runtimeBackend;
     bool m_runtimeReady = false;
     bool m_programLoaded = false;

@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include "DebugValue.h"
 class DebugTraceView : public QWidget {
+    Q_OBJECT
 public:
     explicit DebugTraceView(QWidget* parent = nullptr) : QWidget(parent)
     {
@@ -32,7 +33,7 @@ protected:
         QPainter p(this);
         p.fillRect(rect(), palette().base());
         p.setPen(palette().text().color());
-        p.drawText(8, 16, m_name.isEmpty() ? "Select a variable to trace" : m_name);
+        p.drawText(8, 16, m_name.isEmpty() ? tr("Select a variable to trace") : m_name);
         QVector<QPointF> points;
         QString latest;
         for (const auto& sample:m_samples) {
@@ -48,7 +49,7 @@ protected:
                 if (ok && std::isfinite(y)) points << QPointF(x, y);
             }
         }
-        p.drawText(8, height() - 8, "Latest: " + latest);
+        p.drawText(8, height() - 8, tr("Latest: %1").arg(latest));
         if (points.isEmpty()) return;
         double lo = points[0].y(), hi = lo;
         for (const auto& v:points) {

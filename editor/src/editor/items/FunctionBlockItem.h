@@ -81,6 +81,7 @@ public:
     QVector<QPointF>  m_xmlOutPorts;
 
 private:
+    void refreshToolTip();
     void rebuildPorts();
     int  boxHeight() const;
 

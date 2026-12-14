@@ -27,6 +27,7 @@ set(CMAKE_AUTORCC ON)
 # PrintSupport: 用于打印梯形图
 find_package(Qt6 COMPONENTS
     Widgets
+    LinguistTools
     Core
     Gui
     Svg
@@ -48,6 +49,8 @@ set(PROJECT_SOURCES
     src/main.cpp
     
     # App 层 (主窗口 + 项目管理)
+    src/app/UiLanguage.cpp
+    src/app/UiLanguage.h
     src/app/LibraryPanel.cpp
     src/app/LibraryPanel.h
     src/app/MainWindow.cpp
@@ -87,6 +90,7 @@ set(PROJECT_SOURCES
     src/sim/simdebugsession.h
     src/sim/simdebugsession.cpp
     src/sim/smartsim.h
+    src/sim/DebugTraceView.h
     src/sim/smartsim.cpp
 
     # Editor 元件（新增）
@@ -135,6 +139,22 @@ if(WIN32)
 else()
     add_executable(TiZi ${PROJECT_SOURCES})
 endif()
+
+# English is the source language. Embed the compiled Chinese catalog so
+# installed applications do not depend on the source/build directory.
+qt6_add_lrelease(TiZi TS_FILES translations/tizi_zh_CN.ts QM_FILES_OUTPUT_VARIABLE TIZI_QM)
+get_target_property(QMAKE_EXECUTABLE Qt6::qmake IMPORTED_LOCATION)
+execute_process(COMMAND "${QMAKE_EXECUTABLE}" -query QT_INSTALL_TRANSLATIONS
+    OUTPUT_VARIABLE QT_TRANSLATIONS_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+set(QTBASE_ZH "${QT_TRANSLATIONS_DIR}/qtbase_zh_CN.qm")
+if(EXISTS "${QTBASE_ZH}")
+    list(APPEND TIZI_QM "${QTBASE_ZH}")
+endif()
+foreach(qm IN LISTS TIZI_QM)
+    get_filename_component(filename "${qm}" NAME)
+    set_source_files_properties("${qm}" PROPERTIES QT_RESOURCE_ALIAS "${filename}")
+endforeach()
+qt6_add_resources(TiZi editor_translations PREFIX "/i18n" FILES ${TIZI_QM})
 
 # ==========================================
 # 4b. 编译时宏：工具路径（源码目录绝对路径，仅开发时使用）
@@ -197,6 +217,8 @@ if(TIZI_BUILD_TESTS)
     # The editor and SmartSim both compile the saved model via StGenerator.
     add_executable(TiZiPersistenceTests tests/editor_persistence_test.cpp
         src/core/compiler/CodeGenerator.cpp src/core/compiler/CodeGenerator.h ${TEST_SOURCES})
+    add_dependencies(TiZiPersistenceTests TiZi_lrelease)
+    qt6_add_resources(TiZiPersistenceTests test_translations PREFIX "/i18n" FILES ${TIZI_QM})
     get_target_property(EDITOR_DEFINITIONS TiZi COMPILE_DEFINITIONS)
     get_target_property(EDITOR_LIBRARIES TiZi LINK_LIBRARIES)
     target_compile_definitions(TiZiPersistenceTests PRIVATE ${EDITOR_DEFINITIONS}

@@ -28,7 +28,7 @@
 DownloadDialog::DownloadDialog(QWidget* parent)
     : QDialog(parent)
 {
-    setWindowTitle("Download Program to PLC");
+    setWindowTitle(tr("Download Program to PLC"));
     setMinimumSize(580, 520);
     setupUi();
 }
@@ -58,19 +58,19 @@ void DownloadDialog::setupUi()
     auto* portRow = new QHBoxLayout;
     m_portCombo = new QComboBox;
     m_portCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_btnRefresh = new QPushButton("Refresh");
+    m_btnRefresh = new QPushButton(tr("Refresh"));
     m_btnRefresh->setFixedWidth(70);
     portRow->addWidget(m_portCombo);
     portRow->addWidget(m_btnRefresh);
-    serialForm->addRow("Port:", portRow);
+    serialForm->addRow(tr("Port:"), portRow);
 
     m_baudCombo = new QComboBox;
     for (int baud : {9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600})
         m_baudCombo->addItem(QString::number(baud), baud);
     m_baudCombo->setCurrentText("115200");
-    serialForm->addRow("Baud rate:", m_baudCombo);
+    serialForm->addRow(tr("Baud rate:"), m_baudCombo);
 
-    m_transportTabs->addTab(serialWidget, "Serial");
+    m_transportTabs->addTab(serialWidget, tr("Serial"));
 
     // ---- Ethernet 标签页 ----
     auto* tcpWidget = new QWidget;
@@ -79,15 +79,15 @@ void DownloadDialog::setupUi()
     tcpForm->setSpacing(6);
 
     m_hostEdit = new QLineEdit("192.168.1.100");
-    tcpForm->addRow("Host:", m_hostEdit);
+    tcpForm->addRow(tr("Host:"), m_hostEdit);
 
     m_tcpPortSpin = new QSpinBox;
     m_tcpPortSpin->setRange(1, 65535);
     m_tcpPortSpin->setValue(6699);
-    tcpForm->addRow("Port:", m_tcpPortSpin);
+    tcpForm->addRow(tr("Port:"), m_tcpPortSpin);
 
-    auto* tcpNote = new QLabel("<i>Uses the same TiZi download protocol over TCP.<br>"
-                               "The PLC runtime must expose the matching TCP service.</i>");
+    auto* tcpNote = new QLabel(tr("<i>Uses the same TiZi download protocol over TCP.<br>"
+                               "The PLC runtime must expose the matching TCP service.</i>"));
     tcpNote->setWordWrap(true);
     tcpNote->setStyleSheet("color: gray;");
 
@@ -95,24 +95,24 @@ void DownloadDialog::setupUi()
     tcpLayout->addWidget(tcpNote);
     tcpLayout->addStretch();
 
-    m_transportTabs->addTab(tcpWidget, "Ethernet");
+    m_transportTabs->addTab(tcpWidget, tr("Ethernet"));
 
     root->addWidget(m_transportTabs);
 
     // ── Binary 文件 ───────────────────────────────────────────
-    auto* fileGroup  = new QGroupBox("Binary File");
+    auto* fileGroup  = new QGroupBox(tr("Binary File"));
     auto* fileLayout = new QVBoxLayout(fileGroup);
     fileLayout->setSpacing(4);
 
     auto* fileRow = new QHBoxLayout;
     m_binPathEdit = new QLineEdit;
-    m_binPathEdit->setPlaceholderText("Path to user_logic.bin ...");
-    auto* btnBrowse = new QPushButton("Browse...");
+    m_binPathEdit->setPlaceholderText(tr("Path to user_logic.bin ..."));
+    auto* btnBrowse = new QPushButton(tr("Browse..."));
     btnBrowse->setFixedWidth(80);
     fileRow->addWidget(m_binPathEdit);
     fileRow->addWidget(btnBrowse);
 
-    m_flashAddrLbl = new QLabel("Target partition and image mode are checked before erase.");
+    m_flashAddrLbl = new QLabel(tr("Target partition and image mode are checked before erase."));
     m_flashAddrLbl->setStyleSheet("color: #555; font-size: 11px;");
 
     fileLayout->addLayout(fileRow);
@@ -139,10 +139,10 @@ void DownloadDialog::setupUi()
     // ── 按钮行 ────────────────────────────────────────────────
     auto* btnRow = new QHBoxLayout;
     btnRow->addStretch();
-    m_btnDownload = new QPushButton("Download");
+    m_btnDownload = new QPushButton(tr("Download"));
     m_btnDownload->setDefault(true);
     m_btnDownload->setMinimumWidth(100);
-    m_btnClose = new QPushButton("Close");
+    m_btnClose = new QPushButton(tr("Close"));
     m_btnClose->setMinimumWidth(80);
     btnRow->addWidget(m_btnDownload);
     btnRow->addWidget(m_btnClose);
@@ -165,8 +165,8 @@ void DownloadDialog::setupUi()
 void DownloadDialog::onBrowse()
 {
     QString path = QFileDialog::getOpenFileName(
-        this, "Select Binary File", QString(),
-        "PLC Download Images (*.bin *.xcode.bin *.so);;All Files (*)");
+        this, tr("Select Binary File"), QString(),
+        tr("PLC Download Images (*.bin *.xcode.bin *.so);;All Files (*)"));
     if (!path.isEmpty())
         m_binPathEdit->setText(path);
 }
@@ -177,7 +177,7 @@ void DownloadDialog::onRefreshPorts()
     for (const QString& p : SerialTransport::availablePorts())
         m_portCombo->addItem(p);
     if (m_portCombo->count() == 0)
-        m_portCombo->addItem("(no ports found)");
+        m_portCombo->addItem(tr("(no ports found)"), true);
 }
 
 void DownloadDialog::onTransportTabChanged(int /*index*/)
@@ -190,20 +190,20 @@ void DownloadDialog::onDownload()
     // 读取 binary 文件
     QString binPath = m_binPathEdit->text().trimmed();
     if (binPath.isEmpty()) {
-        QMessageBox::warning(this, "Download", "Please select a binary file.");
+        QMessageBox::warning(this, tr("Download"), tr("Please select a binary file."));
         return;
     }
     QFile f(binPath);
     if (!f.open(QIODevice::ReadOnly)) {
-        QMessageBox::critical(this, "Download",
-            QString("Cannot open file:\n%1").arg(f.errorString()));
+        QMessageBox::critical(this, tr("Download"),
+            tr("Cannot open file:\n%1").arg(f.errorString()));
         return;
     }
     QByteArray binData = f.readAll();
     f.close();
 
     if (binData.isEmpty()) {
-        QMessageBox::warning(this, "Download", "Binary file is empty.");
+        QMessageBox::warning(this, tr("Download"), tr("Binary file is empty."));
         return;
     }
     if (!validateBinary(binPath, binData))
@@ -215,8 +215,8 @@ void DownloadDialog::onDownload()
 
     if (m_transportTabs->currentIndex() == 0) {
         // Serial
-        if (m_portCombo->currentText().startsWith("(")) {
-            QMessageBox::warning(this, "Download", "No serial port available.");
+        if (m_portCombo->currentData().toBool()) {
+            QMessageBox::warning(this, tr("Download"), tr("No serial port available."));
             return;
         }
         auto* serial = new SerialTransport(this);
@@ -232,14 +232,14 @@ void DownloadDialog::onDownload()
     }
 
     // 打开传输
-    appendLog(QString("[%1] Opening %2 ...")
+    appendLog(tr("[%1] Opening %2 ...")
               .arg(QDateTime::currentDateTime().toString("hh:mm:ss"))
               .arg(m_transport->displayName()));
 
     if (!m_transport->open()) {
-        appendLog("[ERROR] Failed to open transport.");
-        QMessageBox::critical(this, "Download",
-            QString("Cannot open transport:\n%1").arg(m_transport->displayName()));
+        appendLog(tr("[ERROR] Failed to open transport."));
+        QMessageBox::critical(this, tr("Download"),
+            tr("Cannot open transport:\n%1").arg(m_transport->displayName()));
         delete m_transport; m_transport = nullptr;
         return;
     }
@@ -259,7 +259,7 @@ void DownloadDialog::onDownload()
     // 连接 Abort 按钮（下载期间变成 Abort）
     disconnect(m_btnDownload, nullptr, nullptr, nullptr);
     connect(m_btnDownload, &QPushButton::clicked, this, &DownloadDialog::onAbort);
-    m_btnDownload->setText("Abort");
+    m_btnDownload->setText(tr("Abort"));
 
     m_progress->setValue(0);
     setUiBusy(true);
@@ -275,7 +275,7 @@ void DownloadDialog::onAbort()
     // 恢复按钮
     disconnect(m_btnDownload, nullptr, nullptr, nullptr);
     connect(m_btnDownload, &QPushButton::clicked, this, &DownloadDialog::onDownload);
-    m_btnDownload->setText("Download");
+    m_btnDownload->setText(tr("Download"));
     setUiBusy(false);
 }
 
@@ -309,17 +309,17 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
 {
     const BinaryKind kind = inferBinaryKind(path, data);
     if (kind == BinaryKind::Unknown) {
-        QMessageBox::critical(this, "Download",
-            "Unsupported download file. Select an NCC .so host module, ARM .bin image, or .xcode.bin bytecode image.");
+        QMessageBox::critical(this, tr("Download"),
+            tr("Unsupported download file. Select an NCC .so host module, ARM .bin image, or .xcode.bin bytecode image."));
         return false;
     }
 
     if (!(m_allowedModes & (kind==BinaryKind::XcodeImage ? 2 : 1))) {
-        QMessageBox::critical(this,"Download","Selected target does not support this image mode."); return false;
+        QMessageBox::critical(this,tr("Download"),tr("Selected target does not support this image mode.")); return false;
     }
     if (quint64(data.size()) > m_imageLimit) {
-        QMessageBox::critical(this, "Download",
-            QString("Binary exceeds the selected target image limit.\n\n"
+        QMessageBox::critical(this, tr("Download"),
+            tr("Binary exceeds the selected target image limit.\n\n"
                     "File: %1 bytes\nLimit: %2 bytes")
                 .arg(data.size())
                 .arg(m_imageLimit));
@@ -330,8 +330,8 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
         const quint32 magic = readLe32(data, 0);
         if(!m_legacy && data.startsWith("\177ELF") && data.size()>=64)return true;
         if (magic != PlcProtocol::USER_LOGIC_MAGIC) {
-            QMessageBox::critical(this, "Download",
-                QString("Invalid NCC image.\n\n"
+            QMessageBox::critical(this, tr("Download"),
+                tr("Invalid NCC image.\n\n"
                         "Expected UserLogic magic 0x%1 at offset 0.\n"
                         "Actual: 0x%2")
                     .arg(PlcProtocol::USER_LOGIC_MAGIC, 8, 16, QChar('0'))
@@ -345,8 +345,8 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
         const quint32 magic = readLe32(data, 0);
         const quint32 wasmSize = readLe32(data, 4);
         if (magic != PlcProtocol::XCODE_WASM_MAGIC) {
-            QMessageBox::critical(this, "Download",
-                QString("Invalid XCODE image.\n\n"
+            QMessageBox::critical(this, tr("Download"),
+                tr("Invalid XCODE image.\n\n"
                         "Expected XCODE magic 0x%1 at offset 0.\n"
                         "Actual: 0x%2")
                     .arg(PlcProtocol::XCODE_WASM_MAGIC, 8, 16, QChar('0'))
@@ -354,8 +354,8 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
             return false;
         }
         if (wasmSize < 8 || quint64(data.size()) != quint64(wasmSize) + 8 || data.mid(8,8) != QByteArray::fromHex("0061736d01000000")) {
-            QMessageBox::critical(this, "Download",
-                QString("Invalid XCODE image size.\n\n"
+            QMessageBox::critical(this, tr("Download"),
+                tr("Invalid XCODE image size.\n\n"
                         "Header wasm size: %1 bytes\n"
                         "File size: %2 bytes")
                     .arg(wasmSize)
@@ -399,12 +399,12 @@ void DownloadDialog::onDownloadComplete()
 
     disconnect(m_btnDownload, nullptr, nullptr, nullptr);
     connect(m_btnDownload, &QPushButton::clicked, this, &DownloadDialog::onDownload);
-    m_btnDownload->setText("Download");
+    m_btnDownload->setText(tr("Download"));
     setUiBusy(false);
 
-    appendLog(QString("[%1] Transfer successful.")
+    appendLog(tr("[%1] Transfer successful.")
               .arg(QDateTime::currentDateTime().toString("hh:mm:ss")));
-    QMessageBox::information(this, "Download", m_legacy?"Program downloaded successfully!\nPLC has been restarted.":"Program installed successfully.\nRuntime is stopped; use Run to start.");
+    QMessageBox::information(this, tr("Download"), m_legacy?tr("Program downloaded successfully!\nPLC has been restarted."):tr("Program installed successfully.\nRuntime is stopped; use Run to start."));
 }
 
 void DownloadDialog::onDownloadFailed(const QString& reason)
@@ -414,13 +414,13 @@ void DownloadDialog::onDownloadFailed(const QString& reason)
 
     disconnect(m_btnDownload, nullptr, nullptr, nullptr);
     connect(m_btnDownload, &QPushButton::clicked, this, &DownloadDialog::onDownload);
-    m_btnDownload->setText("Download");
+    m_btnDownload->setText(tr("Download"));
     setUiBusy(false);
 
-    appendLog(QString("[%1] FAILED: %2")
+    appendLog(tr("[%1] FAILED: %2")
               .arg(QDateTime::currentDateTime().toString("hh:mm:ss"))
               .arg(reason));
-    QMessageBox::critical(this, "Download Failed", reason);
+    QMessageBox::critical(this, tr("Download Failed"), reason);
 }
 
 void DownloadDialog::setTargetUri(const QString& uri) {

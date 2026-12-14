@@ -34,6 +34,7 @@ editor/
 │   ├── utils/          工具 (StHighlighter, UndoStack)
 │   └── conf/           配置文件 (library.xml — IEC 标准函数库定义)
 ├── resources/          QSS 主题, 图标资源
+├── translations/       Qt Linguist 翻译目录和提取脚本
 ├── tests/
 │   ├── drivers/        目标平台 Driver 配置
 │   │   ├── linux/      Linux x86_64 (NCC + XCODE)
@@ -62,9 +63,25 @@ open build/TiZi.app
 ./build/TiZi
 ```
 
-**依赖**：Qt6（Widgets / Core / Gui / Xml / Svg / SerialPort / Network / PrintSupport）、CMake 3.16+
+**依赖**：Qt6（Widgets / Core / Gui / Xml / Svg / SerialPort / Network / PrintSupport / LinguistTools）、CMake 3.16+
 
 ---
+
+## 界面语言
+
+在 **显示 → 语言**（**Display → Language**）中选择 **简体中文** 或 **English**。首次启动时，中文系统使用简体中文，其他系统使用英文。切换立即生效，偏好通过 QSettings 的 `ui/language` 保存。项目文件、IEC 标识符、用户注释和设备协议字段保持原值。
+
+元件库可按名称、分类、说明、端口和类型搜索。中文界面可以搜索“定时器”“接通延时”，也保留英文原文搜索。搜索框空间不足时会缩短提示，鼠标悬停可查看完整说明。
+
+界面以英文为源文案。修改 `tr()`、`QT_TR_NOOP()` 或 `src/conf/library.xml` 后，在 `editor` 目录执行以下命令更新翻译。脚本需要 Python 3，可传入 Qt 的 `lupdate` 路径。
+
+```bash
+python3 translations/update.py
+linguist translations/tizi_zh_CN.ts
+cmake --build build --parallel
+```
+
+CMake 调用 `lrelease` 并将生成的 QM 文件嵌入程序。Qt 安装目录中存在 `qtbase_zh_CN.qm` 时也会一起嵌入，用于标准对话框和按钮。
 
 ## 编译流水线
 

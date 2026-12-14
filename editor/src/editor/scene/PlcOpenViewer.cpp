@@ -2,6 +2,7 @@
 // 继承 LadderScene，增加 PLCopen XML 导入/导出及 FBD/SFC 渲染
 
 #include "PlcOpenViewer.h"
+#include "../../app/UiLanguage.h"
 #include "WireGeometry.h"
 #include "../../sim/DebugValue.h"
 #include <QMenu>
@@ -123,7 +124,12 @@ PlcOpenViewer::PlcOpenViewer(QObject* parent)
         if (m_wireDrag.connection >= 0) cancelWireGesture();
     });
 
-    // m_undoStack 已由 LadderScene 构造函数创建
+    connect(&UiLanguage::instance(), &UiLanguage::changed, this, [this] {
+        for (const auto& c : m_connections) {
+            if (c.wire && !c.wire->toolTip().isEmpty())
+                c.wire->setToolTip(tr("Invalid source %1 %2. Reconnect or delete the wire.").arg(c.srcId).arg(c.srcParam));
+        }
+    });
 }
 
 PlcOpenViewer::~PlcOpenViewer()
@@ -251,16 +257,16 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
     auto importError = [&](const QString& reason) {
         m_unparsedBody = xmlBody;
         m_readOnly = true;
-        addText(tr("图形只读，已保留原文。%1").arg(reason));
+        addText(tr("Diagram is read-only. Original content preserved. %1").arg(reason));
     };
     if (!m_bodyDoc.setContent(xml)) {
-        importError(tr("无法解析图形 XML"));
+        importError(tr("Cannot parse diagram XML"));
         return;
     }
 
     QDomElement body = m_bodyDoc.documentElement();
     if (body.isNull()) {
-        importError(tr("图形内容为空"));
+        importError(tr("Empty diagram"));
         return;
     }
 
@@ -271,7 +277,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
         bool ok = false;
         const int id = e.attribute("localId").toInt(&ok);
         if (!ok || id < 0 || id == INT_MAX || ids.contains(id)) {
-            importError(tr("localId 无效或重复：%1").arg(e.attribute("localId")));
+            importError(tr("Invalid or duplicate localId %1").arg(e.attribute("localId")));
             return;
         }
         if (e.tagName() == "block" && !e.attribute("typeName").compare("RTC", Qt::CaseInsensitive))
@@ -287,7 +293,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
         const auto ref = refs.at(i).toElement().attribute("refLocalId");
         const int id = ref.toInt(&ok);
         if (!ok || id < 0 || id == INT_MAX) {
-            importError(tr("refLocalId 无效：%1").arg(ref));
+            importError(tr("Invalid refLocalId %1").arg(ref));
             return;
         }
         m_nextLocalId = qMax(m_nextLocalId, id + 1);
@@ -712,25 +718,25 @@ void PlcOpenViewer::addSfcItem(const QString& tag,const QPointF& pos)
 
 QString PlcOpenViewer::changeSfcProperties(SfcItem* item,const QString& xml)
 {
-    QDomDocument doc; if(!doc.setContent(xml)) return tr("无效的 SFC 属性");
+    QDomDocument doc; if(!doc.setContent(xml)) return tr("Invalid SFC properties");
     const auto next=doc.documentElement(); const auto tag=item->tag();
     const auto oldName=item->element().attribute("name"), newName=next.attribute("name");
     const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]*$");
     if(tag=="step") {
-        if(!identifier.match(newName).hasMatch()) return tr("步名称须为有效的 IEC 标识符");
+        if(!identifier.match(newName).hasMatch()) return tr("Use a valid IEC identifier for the step name");
         for(auto* gi : m_items) if(auto* other=dynamic_cast<SfcItem*>(gi); other && other!=item && other->tag()=="step" &&
-            other->element().attribute("name").compare(newName,Qt::CaseInsensitive)==0) return tr("步名称已存在");
+            other->element().attribute("name").compare(newName,Qt::CaseInsensitive)==0) return tr("Step name already exists");
     }
     if(tag=="jumpStep") {
         bool found=false;
         for(auto* gi : m_items) if(auto* other=dynamic_cast<SfcItem*>(gi); other && other->tag()=="step" &&
             other->element().attribute("name").compare(next.attribute("targetName"),Qt::CaseInsensitive)==0) found=true;
-        if(!found) return tr("跳转目标步不存在");
+        if(!found) return tr("Target step does not exist");
     }
     SfcItem candidate(next);
     for(const auto& c : m_connections) if(c.wire && c.wire->scene()==this) {
-        if(c.srcId==item->data(0).toInt() && !candidate.outputKeys().contains(c.srcParam)) return tr("请先删除将被移除端口上的连线");
-        if(c.dstId==item->data(0).toInt() && !candidate.inputKeys().contains(c.dstParam)) return tr("请先删除将被移除端口上的连线");
+        if(c.srcId==item->data(0).toInt() && !candidate.outputKeys().contains(c.srcParam)) return tr("Disconnect the wires from the pins to be removed first");
+        if(c.dstId==item->data(0).toInt() && !candidate.inputKeys().contains(c.dstParam)) return tr("Disconnect the wires from the pins to be removed first");
     }
     if(item->xml()==doc.toString()) return {};
     m_undoStack->beginMacro(tr("Edit SFC Properties"));
@@ -820,7 +826,7 @@ void PlcOpenViewer::updateAllWires(int movedId)
             // nodes or unknown ports on a rendered block as broken.
             if (!m_items.contains(c.srcId) && m_importedTags.contains(c.srcId))
                 continue;
-            c.wire->setToolTip(tr("无效来源 %1 %2，重连或删除此线").arg(c.srcId).arg(c.srcParam));
+            c.wire->setToolTip(tr("Invalid source %1 %2. Reconnect or delete the wire.").arg(c.srcId).arg(c.srcParam));
             c.wire->setPen(QPen(Qt::red, 2, Qt::DashLine));
             c.wire->setPath(WireGeometry::path({dst - QPointF(40, 0), dst}));
             continue;
@@ -1144,7 +1150,7 @@ void PlcOpenViewer::mousePressEvent(QGraphicsSceneMouseEvent* event)
         } else if (event->button() == Qt::LeftButton) {
             const auto port = findPortAt(pos, sceneTolerance(12));
             if (!m_tempWire) {
-                if (!port.valid()) { QToolTip::showText(event->screenPos(), tr("从元件端口开始连线")); event->accept(); return; }
+                if (!port.valid()) { QToolTip::showText(event->screenPos(), tr("Start a wire at a component port")); event->accept(); return; }
                 m_wireStart = port; m_verticalFirst = false;
                 const auto start = portPosition(port);
                 m_wirePoints = {start,start+portDirection(port)*20};
@@ -1154,8 +1160,8 @@ void PlcOpenViewer::mousePressEvent(QGraphicsSceneMouseEvent* event)
             } else if (port.valid()) {
                 if (!compatiblePorts(m_wireStart,port)) {
                     QToolTip::showText(event->screenPos(), isSfc()
-                        ? tr("SFC 端口不兼容或已占用，分支请使用分支图元")
-                        : tr("请连接不同图元的输出和输入，只有布尔信号可并联"));
+                        ? tr("Incompatible or occupied SFC ports. Use a branch element to split a path.")
+                        : tr("Connect an output to another element's input. Only Boolean signals can be connected in parallel."));
                     event->accept(); return;
                 }
                 auto route = finishRoute(port);
@@ -1164,7 +1170,7 @@ void PlcOpenViewer::mousePressEvent(QGraphicsSceneMouseEvent* event)
                 if (!m_wireStart.isOutput) std::reverse(route.begin(), route.end());
                 for (const auto& c : m_connections) if (c.wire && c.wire->scene() == this &&
                     c.srcId == src.lid && c.srcParam == src.param && c.dstId == dst.lid && c.dstParam == dst.param) {
-                    QToolTip::showText(event->screenPos(), tr("这两个端口已经连接"));
+                    QToolTip::showText(event->screenPos(), tr("These ports are already connected"));
                     event->accept(); return;
                 }
                 auto* wire = m_tempWire; m_tempWire = nullptr;
@@ -1336,8 +1342,8 @@ void PlcOpenViewer::startRung(int id)
     source->setPos(pos);
     const int srcId = m_nextLocalId++;
     source->setData(0, srcId);
-    m_undoStack->beginMacro(tr("设为梯级起点"));
-    m_undoStack->push(new AddItemCmd(this, source, tr("添加 TRUE 输入")));
+    m_undoStack->beginMacro(tr("Set as Rung Start"));
+    m_undoStack->push(new AddItemCmd(this, source, tr("Add TRUE Input")));
     // Imported scenes can have less left margin than the new input's width.
     setSceneRect(sceneRect().united(source->sceneBoundingRect().adjusted(-40, -40, 40, 40)));
     auto* wire = new WireItem(source->rightPort(), dst);
@@ -1357,7 +1363,7 @@ void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         for(auto* gi : items(event->scenePos())) if(dynamic_cast<BaseItem*>(gi)) { LadderScene::contextMenuEvent(event); return; }
         QMenu menu;
         const QStringList tags{"step","transition","actionBlock","jumpStep","selectionDivergence","selectionConvergence","simultaneousDivergence","simultaneousConvergence"};
-        const QStringList labels{tr("添加步"),tr("添加转换"),tr("添加动作块"),tr("添加跳转"),tr("添加选择分支"),tr("添加选择合并"),tr("添加并行分支"),tr("添加并行合并")};
+        const QStringList labels{tr("Add Step"),tr("Add Transition"),tr("Add Action Block"),tr("Add Jump"),tr("Add Selection Divergence"),tr("Add Selection Convergence"),tr("Add Simultaneous Divergence"),tr("Add Simultaneous Convergence")};
         for(int i=0;i<tags.size();++i) menu.addAction(labels[i])->setData(tags[i]);
         if(auto* chosen=menu.exec(event->screenPos())) addSfcItem(chosen->data().toString(),event->scenePos());
         event->accept(); return;
@@ -1366,9 +1372,9 @@ void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     auto& c = m_connections[hit.connection];
     clearSelection(); c.wire->setSelected(true);
     QMenu menu;
-    auto* detour = menu.addAction(tr("添加绕行折点")); detour->setEnabled(hit.segment >= 0);
-    auto* reset = menu.addAction(tr("重置连线路径"));
-    menu.addSeparator(); auto* remove = menu.addAction(tr("删除连线"));
+    auto* detour = menu.addAction(tr("Add Wire Detour")); detour->setEnabled(hit.segment >= 0);
+    auto* reset = menu.addAction(tr("Reset Wire Route"));
+    menu.addSeparator(); auto* remove = menu.addAction(tr("Delete Wire"));
     const auto chosen = menu.exec(event->screenPos());
     if (chosen == reset) commitRoute(hit.connection, automaticRoute(c), tr("Reset Wire Route"));
     else if (chosen == detour && hit.segment >= 0) {

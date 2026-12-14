@@ -1,3 +1,4 @@
+#include "../../app/UiLanguage.h"
 #include "../scene/LadderScene.h"
 #include "CoilItem.h"
 
@@ -19,7 +20,7 @@ CoilItem::CoilItem(CoilType type, QGraphicsItem *parent)
     if (type == SetCoil) m_properties.storage = "set";
     if (type == ResetCoil) m_properties.storage = "reset";
     m_properties.negated = type == Negated;
-    setToolTip(tr("双击编辑线圈变量、边沿、取反及保持方式"));
+    UiLanguage::bind(this, [this] { setToolTip(tr("Double-click to edit coil variable, edge, negation and storage")); });
 }
 
 CoilItem::CoilType CoilItem::coilType() const
@@ -100,7 +101,7 @@ class EditCoil final : public QUndoCommand {
     CoilItem::Properties before, after;
 public:
     EditCoil(CoilItem* coil, const CoilItem::Properties& next)
-        : QUndoCommand(CoilItem::tr("编辑线圈")), item(coil), before(coil->properties()), after(next) {}
+        : QUndoCommand(CoilItem::tr("Edit Coil")), item(coil), before(coil->properties()), after(next) {}
     void redo() override { item->setProperties(after); }
     void undo() override { item->setProperties(before); }
 };
@@ -108,30 +109,30 @@ public:
 
 void CoilItem::editProperties() {
     QDialog dialog;
-    dialog.setWindowTitle(tr("线圈属性"));
+    dialog.setWindowTitle(tr("Coil Properties"));
     QFormLayout form(&dialog);
     QLineEdit name(m_properties.name);
     QComboBox edge, storage;
     edge.setObjectName("coilEdge");
     storage.setObjectName("coilStorage");
-    edge.addItem(tr("无"), "none");
-    edge.addItem(tr("上升沿 (P)"), "rising");
-    edge.addItem(tr("下降沿 (N)"), "falling");
-    storage.addItem(tr("普通输出"), "none");
-    storage.addItem(tr("置位 (S)"), "set");
-    storage.addItem(tr("复位 (R)"), "reset");
+    edge.addItem(tr("None"), "none");
+    edge.addItem(tr("Rising edge (P)"), "rising");
+    edge.addItem(tr("Falling edge (N)"), "falling");
+    storage.addItem(tr("Normal output"), "none");
+    storage.addItem(tr("Set (S)"), "set");
+    storage.addItem(tr("Reset (R)"), "reset");
     auto restore = [](QComboBox& field, const QString& value) {
-        if (field.findData(value) < 0) field.addItem(tr("未知值 %1").arg(value), value);
+        if (field.findData(value) < 0) field.addItem(tr("Unknown value %1").arg(value), value);
         field.setCurrentIndex(field.findData(value));
     };
     restore(edge, m_properties.edge);
     restore(storage, m_properties.storage);
-    QCheckBox negated(tr("取反（在边沿检测后执行）"));
+    QCheckBox negated(tr("Negate after edge detection"));
     negated.setChecked(m_properties.negated);
-    form.addRow(tr("变量"), &name);
-    form.addRow(tr("边沿检测"), &edge);
+    form.addRow(tr("Variable"), &name);
+    form.addRow(tr("Edge detection"), &edge);
     form.addRow(&negated);
-    form.addRow(tr("写入方式"), &storage);
+    form.addRow(tr("Write mode"), &storage);
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     form.addRow(&buttons);
     connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);

@@ -1,3 +1,4 @@
+#include "../../app/UiLanguage.h"
 #include "SfcItem.h"
 #include "../../core/models/SfcGraph.h"
 #include "../scene/PlcOpenViewer.h"
@@ -56,7 +57,8 @@ QDomElement SfcItem::create(const QString& tag,const QString& name) {
 }
 SfcItem::SfcItem(const QDomElement& e) {
     m_doc.appendChild(m_doc.importNode(e,true)); ensurePorts();
-    setAcceptHoverEvents(true); setToolTip(label());
+    setAcceptHoverEvents(true);
+    UiLanguage::bind(this, [this] { setToolTip(label()); update(); });
 }
 void SfcItem::setXml(const QString& xml) {
     QDomDocument doc; if (!doc.setContent(xml)) return;
@@ -132,7 +134,7 @@ QString SfcItem::label() const {
         auto cond=e.firstChildElement("condition");
         auto ref=cond.firstChildElement("reference");
         if (!ref.isNull()) return ref.attribute("name");
-        if (!cond.firstChildElement("connectionPointIn").isNull()) return tr("图形条件");
+        if (!cond.firstChildElement("connectionPointIn").isNull()) return tr("Graphical condition");
         return cond.firstChildElement("inline").text().trimmed();
     }
     if (tag()=="actionBlock") {
@@ -184,10 +186,10 @@ void SfcItem::editProperties() {
     if(tag()=="actionBlock") for(auto a=element().firstChildElement("action");!a.isNull();a=a.nextSiblingElement("action")) {
         const auto body=a.firstChildElement("inline").firstChildElement();
         if(!body.isNull() && body.tagName()!="ST") {
-            QMessageBox::information(nullptr,tr("图形动作"),tr("此动作块包含图形动作，目前仅支持编辑 ST 动作和动作引用。原始内容将保留。")); return;
+            QMessageBox::information(nullptr,tr("Graphical Action"),tr("This block contains graphical actions. Only ST actions and references can be edited. The original content will be preserved.")); return;
         }
     }
-    QDialog dialog; dialog.setWindowTitle(tr("SFC 属性")); dialog.setMinimumWidth(460);
+    QDialog dialog; dialog.setWindowTitle(tr("SFC Properties")); dialog.setMinimumWidth(460);
     auto* form=new QFormLayout(&dialog);
     QDomDocument edited=m_doc.cloneNode(true).toDocument(); auto e=edited.documentElement();
     QLineEdit *name=nullptr; QCheckBox* initial=nullptr; QPlainTextEdit* condition=nullptr; QComboBox* conditionMode=nullptr;
@@ -195,19 +197,19 @@ void SfcItem::editProperties() {
     const auto t=tag();
     if (t=="step" || t=="jumpStep") {
         name=new QLineEdit(e.attribute(t=="step" ? "name" : "targetName")); name->setObjectName("sfcName");
-        form->addRow(t=="step" ? tr("步名称") : tr("跳转目标步"),name);
-        if (t=="step") { initial=new QCheckBox(tr("初始步")); initial->setChecked(SfcGraph::initialStep(e)); form->addRow(initial); }
+        form->addRow(t=="step" ? tr("Step name") : tr("Target step"),name);
+        if (t=="step") { initial=new QCheckBox(tr("Initial step")); initial->setChecked(SfcGraph::initialStep(e)); form->addRow(initial); }
     } else if (t=="transition") {
         priority=new QSpinBox; priority->setRange(0,65535); priority->setValue(e.attribute("priority","0").toInt()); priority->setObjectName("sfcPriority");
-        form->addRow(tr("转换优先级（小值优先）"),priority);
-        form->addRow(new QLabel(tr("同优先级按图元 ID 排序，移动图形不会改变执行顺序。")));
+        form->addRow(tr("Transition priority (lower first)"),priority);
+        form->addRow(new QLabel(tr("Equal priorities use element IDs. Moving elements does not change execution order.")));
         auto cond=e.firstChildElement("condition");
         const bool graphical = !cond.firstChildElement("connectionPointIn").isNull();
         conditionMode = new QComboBox;
         conditionMode->setObjectName("sfcConditionMode");
-        conditionMode->addItems({tr("ST 布尔表达式"), tr("命名转换 / BOOL 引用"), tr("图形条件")});
+        conditionMode->addItems({tr("ST Boolean expression"), tr("Named transition / BOOL reference"), tr("Graphical condition")});
         conditionMode->setCurrentIndex(graphical ? 2 : cond.firstChildElement("reference").isNull() ? 0 : 1);
-        form->addRow(tr("条件类型"), conditionMode);
+        form->addRow(tr("Condition type"), conditionMode);
         condition = new QPlainTextEdit(graphical ? QString() : label());
         condition->setObjectName("sfcCondition");
         condition->setMaximumHeight(130);
@@ -215,27 +217,27 @@ void SfcItem::editProperties() {
         connect(conditionMode, &QComboBox::currentIndexChanged, condition, [condition](int mode) {
             condition->setEnabled(mode != 2);
         });
-        form->addRow(tr("转换条件"), condition);
-        form->addRow(new QLabel(tr("使用图形条件时，请将触点接到转换左侧的端口。")));
+        form->addRow(tr("Transition condition"), condition);
+        form->addRow(new QLabel(tr("For graphical conditions, connect a contact to the left port of the transition.")));
     } else if (t.endsWith("gence")) {
         branches=new QSpinBox; branches->setRange(2,16);
         branches->setValue(t.endsWith("Divergence") ? outputKeys().size() : inputKeys().size()); branches->setObjectName("sfcBranchCount");
-        form->addRow(tr("分支端口数"),branches);
+        form->addRow(tr("Branch ports"),branches);
     } else if (t=="actionBlock") {
         actions=new QTableWidget(0,4); actions->setObjectName("sfcActions");
-        actions->setHorizontalHeaderLabels({tr("限定符"),tr("持续时间"),tr("类型"),tr("动作名称 / ST 代码")});
+        actions->setHorizontalHeaderLabels({tr("Qualifier"),tr("Duration"),tr("Type"),tr("Action name / ST code")});
         actions->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch); dialog.resize(760,360);
         auto addRow=[&,actions](QDomElement a) {
             const int row=actions->rowCount(); actions->insertRow(row);
             auto* qualifier=new QComboBox; qualifier->addItems({"N","S","R","P","P0","P1","L","D","SD","DS","SL"}); qualifier->setEditable(true); qualifier->setCurrentText(a.attribute("qualifier","N")); actions->setCellWidget(row,0,qualifier);
             actions->setItem(row,1,new QTableWidgetItem(a.attribute("duration")));
-            auto* kind=new QComboBox; kind->addItems({"ST","Reference"}); kind->setCurrentIndex(a.firstChildElement("reference").isNull() ? 0 : 1); actions->setCellWidget(row,2,kind);
+            auto* kind=new QComboBox; kind->addItems({"ST",tr("Reference")}); kind->setCurrentIndex(a.firstChildElement("reference").isNull() ? 0 : 1); actions->setCellWidget(row,2,kind);
             auto* text=new QTableWidgetItem(kind->currentIndex() ? a.firstChildElement("reference").attribute("name") : a.firstChildElement("inline").text().trimmed());
             QDomDocument original; if (!a.isNull()) original.appendChild(original.importNode(a,true)); text->setData(Qt::UserRole,original.toString()); actions->setItem(row,3,text);
         };
         for (auto a=e.firstChildElement("action");!a.isNull();a=a.nextSiblingElement("action")) addRow(a);
         form->addRow(actions);
-        auto* buttons=new QWidget; auto* row=new QHBoxLayout(buttons); auto* add=new QPushButton(tr("添加动作")); auto* remove=new QPushButton(tr("删除选中动作")); row->addWidget(add); row->addWidget(remove); form->addRow(buttons);
+        auto* buttons=new QWidget; auto* row=new QHBoxLayout(buttons); auto* add=new QPushButton(tr("Add Action")); auto* remove=new QPushButton(tr("Remove Selected Action")); row->addWidget(add); row->addWidget(remove); form->addRow(buttons);
         connect(add,&QPushButton::clicked,&dialog,[addRow]{addRow({});});
         connect(remove,&QPushButton::clicked,&dialog,[actions]{ if(actions->currentRow()>=0) actions->removeRow(actions->currentRow()); });
     }
@@ -248,7 +250,7 @@ void SfcItem::editProperties() {
         if (condition) {
             const int mode = conditionMode->currentIndex();
             const auto text = condition->toPlainText().trimmed();
-            if (mode != 2 && text.isEmpty()) { QMessageBox::warning(&dialog,tr("条件缺失"),tr("请输入布尔表达式或引用名称。")); return; }
+            if (mode != 2 && text.isEmpty()) { QMessageBox::warning(&dialog,tr("Missing Condition"),tr("Enter a Boolean expression or reference name.")); return; }
             auto cond = child(edited,e,"condition");
             removeBody(cond);
             if (mode == 2) child(edited, cond, "connectionPointIn");
@@ -276,14 +278,14 @@ void SfcItem::editProperties() {
                 a.setAttribute("localId",i); a.setAttribute("qualifier",qobject_cast<QComboBox*>(actions->cellWidget(i,0))->currentText());
                 auto duration=actions->item(i,1)->text().trimmed(); if(duration.isEmpty()) a.removeAttribute("duration"); else a.setAttribute("duration",duration);
                 removeBody(a); const auto code=actions->item(i,3)->text().trimmed();
-                if(code.isEmpty()) { QMessageBox::warning(&dialog,tr("动作缺失"),tr("动作名称或代码不能为空。")); return; }
+                if(code.isEmpty()) { QMessageBox::warning(&dialog,tr("Missing Action"),tr("Enter an action name or code.")); return; }
                 if(qobject_cast<QComboBox*>(actions->cellWidget(i,2))->currentIndex()) child(edited,a,"reference").setAttribute("name",code);
                 else setCode(edited,a,code);
                 e.appendChild(a);
             }
         }
         const auto error=viewer->changeSfcProperties(this,edited.toString());
-        if(!error.isEmpty()) { QMessageBox::warning(&dialog,tr("无法修改"),error); return; }
+        if(!error.isEmpty()) { QMessageBox::warning(&dialog,tr("Cannot Apply Changes"),error); return; }
         dialog.accept();
     });
     dialog.exec();

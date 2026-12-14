@@ -1,3 +1,4 @@
+#include "../../app/UiLanguage.h"
 #include "../../utils/UndoStack.h"
 #include "ContactItem.h"
 
@@ -18,7 +19,7 @@ ContactItem::ContactItem(ContactType type, QGraphicsItem *parent)
     if (type == PositiveTransition) m_edge = "rising";
     if (type == NegativeTransition) m_edge = "falling";
     m_negated = type == NormalClosed;
-    setToolTip(tr("双击编辑触点变量、边沿和取反"));
+    UiLanguage::bind(this, [this] { setToolTip(tr("Double-click to edit contact variable, edge and negation")); });
 }
 
 void ContactItem::setExplicitSize(qreal w, qreal h) {
@@ -115,20 +116,20 @@ void ContactItem::setModifiers(const QString& edge, bool negated)
 void ContactItem::editProperties()
 {
     QDialog dlg;
-    dlg.setWindowTitle(tr("触点属性"));
+    dlg.setWindowTitle(tr("Contact Properties"));
     QFormLayout form(&dlg);
     QLineEdit name(m_tagName);
     QComboBox edge;
     edge.setObjectName("contactEdge");
-    edge.addItem(tr("无"), "none");
-    edge.addItem(tr("上升沿 (P)"), "rising");
-    edge.addItem(tr("下降沿 (N)"), "falling");
-    if (edge.findData(m_edge) < 0) edge.addItem(tr("未知值 %1").arg(m_edge), m_edge);
+    edge.addItem(tr("None"), "none");
+    edge.addItem(tr("Rising edge (P)"), "rising");
+    edge.addItem(tr("Falling edge (N)"), "falling");
+    if (edge.findData(m_edge) < 0) edge.addItem(tr("Unknown value %1").arg(m_edge), m_edge);
     edge.setCurrentIndex(edge.findData(m_edge));
-    QCheckBox negated(tr("取反（无边沿时为常闭触点）"));
+    QCheckBox negated(tr("Negate (normally closed without edge detection)"));
     negated.setChecked(m_negated);
-    form.addRow(tr("变量或布尔表达式"), &name);
-    form.addRow(tr("边沿检测"), &edge);
+    form.addRow(tr("Variable or Boolean expression"), &name);
+    form.addRow(tr("Edge detection"), &edge);
     form.addRow(&negated);
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     form.addRow(&buttons);
@@ -138,7 +139,7 @@ void ContactItem::editProperties()
     const auto value = name.text().trimmed(), next = edge.currentData().toString();
     if (value == m_tagName && next == m_edge && negated.isChecked() == m_negated) return;
     auto* editor = qobject_cast<LadderScene*>(scene());
-    if (editor) editor->undoStack()->beginMacro(tr("编辑触点"));
+    if (editor) editor->undoStack()->beginMacro(tr("Edit Contact"));
     editItemText(this, m_tagName, value, [this](const QString& v) { setTagName(v); });
     editItemText(this, m_edge, next, [this](const QString& v) { setModifiers(v, m_negated); });
     editItemText(this, QString::number(m_negated), QString::number(negated.isChecked()),

@@ -76,6 +76,7 @@
 #include "../core/compiler/StGenerator.h"
 #include "../sim/smartsim.h"
 #include "LibraryPanel.h"
+#include "UiLanguage.h"
 #include "../editor/items/FunctionBlockItem.h"
 #include "../comm/DownloadDialog.h"
 
@@ -86,19 +87,37 @@ namespace {
 constexpr int kMaxRecentProjects = 10;
 constexpr const char* kRecentProjectsKey = "recentProjects";
 
+template<class Widget>
+Widget* caption(const char* source)
+{
+    auto* widget = new Widget;
+    UiLanguage::bind(widget, [widget, source] { widget->setText(MainWindow::tr(source)); });
+    return widget;
+}
+
+QString variableClassLabel(const QString& key)
+{
+    return MainWindow::tr(key.toUtf8().constData());
+}
+
 class ComboBoxDelegate final : public QStyledItemDelegate {
 public:
-    explicit ComboBoxDelegate(QStringList values, QObject* parent = nullptr, bool editable = false)
+    explicit ComboBoxDelegate(QStringList values, QObject* parent = nullptr, bool editable = false, bool classes = false)
         : QStyledItemDelegate(parent)
-        , m_values(std::move(values)), m_editable(editable)
+        , m_values(std::move(values)), m_editable(editable), m_classes(classes)
     {}
+
+    QString displayText(const QVariant& value, const QLocale&) const override {
+        return m_classes ? variableClassLabel(value.toString()) : value.toString();
+    }
 
     QWidget* createEditor(QWidget* parent,
                           const QStyleOptionViewItem&,
                           const QModelIndex&) const override
     {
         auto* combo = new QComboBox(parent);
-        combo->addItems(m_values);
+        for (const auto& key : m_values)
+            combo->addItem(m_classes ? variableClassLabel(key) : key, key);
         combo->setEditable(m_editable);
         combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         combo->setMinimumContentsLength(1);
@@ -112,6 +131,10 @@ public:
             return;
 
         const QString current = index.data(Qt::EditRole).toString();
+        if (m_classes && combo->findData(current) >= 0) {
+            combo->setCurrentIndex(combo->findData(current));
+            return;
+        }
         if (!current.isEmpty() && combo->findText(current) < 0)
             combo->addItem(current);
         combo->setCurrentText(current);
@@ -125,12 +148,13 @@ public:
         if (!combo)
             return;
 
-        model->setData(index, combo->currentText(), Qt::EditRole);
+        model->setData(index, m_classes && combo->currentData().isValid()
+                       ? combo->currentData().toString() : combo->currentText(), Qt::EditRole);
     }
 
 private:
     QStringList m_values;
-    bool m_editable;
+    bool m_editable, m_classes;
 };
 }
 
@@ -140,6 +164,7 @@ private:
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
+    UiLanguage::instance();
     menuBar()->setNativeMenuBar(false);
     m_simDiVars = QStringList(16);
     m_simDoVars = QStringList(16);
@@ -149,6 +174,7 @@ MainWindow::MainWindow(QWidget *parent)
     // 初始化 UI 框架
     setupMenuBar();
     setupToolBar();
+    bindActionTranslations();
     setupProjectPanel();
     setupLibraryPanel();
     setupConsolePanel();
@@ -192,7 +218,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(deviceValidity,&QTimer::timeout,this,[this]{
         if(m_plcUri=="SIM://SmartSim" || !m_deviceDebug->isConnected())return;
         if(!m_project || m_project->isDirty() || DebugSymbols::fingerprint(m_project)!=m_deviceFingerprint){
-            m_deviceDebug->disconnectDevice();appendPlcLog("Program changed. Save, build and download before debugging.");
+            m_deviceDebug->disconnectDevice();appendPlcLog(tr("Program changed. Save, build and download before debugging."));
         }
     });deviceValidity->start();
     connect(m_deviceDebug,&DeviceDebugSession::connectionChanged,this,[this](bool online){
@@ -217,6 +243,17 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 创建启动示例项目（触发上面的信号链）
     m_projectManager->buildDefaultProject();
+    connect(&UiLanguage::instance(), &UiLanguage::changed, this, [this] {
+        updateWindowTitle();
+        statusBar()->clearMessage();
+        if (auto* root = m_projectTree->topLevelItem(0))
+            for (int i = 0; i < root->childCount(); ++i)
+                if (root->child(i)->data(0, Qt::UserRole).toString() == "fb-group")
+                    root->child(i)->setText(0, tr("Function Blocks"));
+        if (m_projPropSubWin && m_project)
+            m_projPropSubWin->setWindowTitle(tr("Project — %1").arg(m_project->projectName));
+        if (!m_lastDebugValues.isEmpty()) updateDebuggerValues(m_lastDebugValues);
+    });
 
     resize(1400, 900);
     updateWindowTitle();
@@ -243,50 +280,72 @@ MainWindow::~MainWindow()
 // ============================================================
 // 菜单栏
 // ============================================================
+// Only bind static menu and toolbar captions. File paths, language names
+// and the PLC toggle have separate owners and must not become source keys.
+void MainWindow::bindActionTranslations()
+{
+    QSet<QAction*> actions;
+    for (auto* menu : findChildren<QMenu*>()) {
+        const auto title = menu->title().toUtf8();
+        UiLanguage::bind(menu, [menu, title] { menu->setTitle(tr(title.constData())); });
+        if (menu != m_recentProjectsMenu && menu->objectName() != "languageMenu")
+            for (auto* action : menu->actions())
+                if (!action->menu()) actions.insert(action);
+    }
+    auto* toolbar = findChild<QToolBar*>("mainToolBar");
+    UiLanguage::bind(toolbar, [toolbar] { toolbar->setWindowTitle(tr("Main")); });
+    for (auto* action : toolbar->actions()) actions.insert(action);
+    for (auto* action : actions) {
+        if (action->isSeparator() || action == m_aConnect || action->text().isEmpty()) continue;
+        const auto source = action->text().toUtf8();
+        UiLanguage::bind(action, [action, source] { action->setText(tr(source.constData())); });
+    }
+    UiLanguage::bind(m_recentProjectsMenu, [this] { updateRecentProjectsMenu(); });
+}
+
 void MainWindow::setupMenuBar()
 {
-    QMenu* fileMenu = menuBar()->addMenu("File(&F)");
-    fileMenu->addAction("New Project",    this, &MainWindow::newProject);
-    fileMenu->addAction("Open Project...", this, &MainWindow::openProject);
-    m_recentProjectsMenu = fileMenu->addMenu("Open Recent");
-    updateRecentProjectsMenu();
-    fileMenu->addAction("Save",           this, &MainWindow::saveProject);
-    fileMenu->addAction("Save As...",     this, &MainWindow::saveProjectAs);
+    QMenu* fileMenu = menuBar()->addMenu(QT_TR_NOOP("File(&F)"));
+    fileMenu->addAction(QT_TR_NOOP("New Project"),    this, &MainWindow::newProject);
+    fileMenu->addAction(QT_TR_NOOP("Open Project..."), this, &MainWindow::openProject);
+    m_recentProjectsMenu = fileMenu->addMenu(QT_TR_NOOP("Open Recent"));
+    fileMenu->addAction(QT_TR_NOOP("Save"),           this, &MainWindow::saveProject);
+    fileMenu->addAction(QT_TR_NOOP("Save As..."),     this, &MainWindow::saveProjectAs);
     fileMenu->addSeparator();
     fileMenu->addAction(QIcon(":/images/Properties.png"),
-                        "Project Settings...", this, &MainWindow::openProjectProperties);
+                        QT_TR_NOOP("Project Settings..."), this, &MainWindow::openProjectProperties);
     fileMenu->addSeparator();
-    fileMenu->addAction("Exit", this, &QWidget::close);
+    fileMenu->addAction(QT_TR_NOOP("Exit"), this, &QWidget::close);
 
-    QMenu* editMenu = menuBar()->addMenu("Edit(&E)");
-    editMenu->addAction(makeLdIcon("undo"),  "Undo",  this, []{
+    QMenu* editMenu = menuBar()->addMenu(QT_TR_NOOP("Edit(&E)"));
+    editMenu->addAction(makeLdIcon("undo"),  QT_TR_NOOP("Undo"),  this, []{
         if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->undo();
     }, QKeySequence::Undo);
-    editMenu->addAction(makeLdIcon("redo"),  "Redo",  this, []{
+    editMenu->addAction(makeLdIcon("redo"),  QT_TR_NOOP("Redo"),  this, []{
         if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->redo();
     }, QKeySequence::Redo);
     editMenu->addSeparator();
-    editMenu->addAction(makeLdIcon("cut"),   "Cut",   this, []{
+    editMenu->addAction(makeLdIcon("cut"),   QT_TR_NOOP("Cut"),   this, []{
         if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->cut();
     }, QKeySequence::Cut);
-    editMenu->addAction(makeLdIcon("copy"),  "Copy",  this, []{
+    editMenu->addAction(makeLdIcon("copy"),  QT_TR_NOOP("Copy"),  this, []{
         if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->copy();
     }, QKeySequence::Copy);
-    editMenu->addAction(makeLdIcon("paste"), "Paste", this, []{
+    editMenu->addAction(makeLdIcon("paste"), QT_TR_NOOP("Paste"), this, []{
         if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->paste();
     }, QKeySequence::Paste);
 
     // ── PLC 菜单 ─────────────────────────────────────────────
-    QMenu* plcMenu = menuBar()->addMenu("PLC(&P)");
+    QMenu* plcMenu = menuBar()->addMenu(QT_TR_NOOP("PLC(&P)"));
 
     // 编译组
     auto* aBuildActive = plcMenu->addAction(
-        QIcon(":/images/Build.png"), "Build Active Resource\tCtrl+B");
+        QIcon(":/images/Build.png"), QT_TR_NOOP("Build Active Resource\tCtrl+B"));
     aBuildActive->setShortcut(QKeySequence("Ctrl+B"));
     connect(aBuildActive, &QAction::triggered, this, &MainWindow::buildProject);
 
     auto* aRebuild = plcMenu->addAction(
-        QIcon(":/images/Clean.png"), "Rebuild Active Resource");
+        QIcon(":/images/Clean.png"), QT_TR_NOOP("Rebuild Active Resource"));
     connect(aRebuild, &QAction::triggered, this, [this]{
         m_consoleEdit->clear();
         buildProject();
@@ -295,11 +354,11 @@ void MainWindow::setupMenuBar()
     plcMenu->addSeparator();
 
     // 连接组
-    m_aConnect = plcMenu->addAction(makeLdIcon("connect"), "Connect to PLC");
+    m_aConnect = plcMenu->addAction(makeLdIcon("connect"), QT_TR_NOOP("Connect to PLC"));
     connect(m_aConnect, &QAction::triggered, this, &MainWindow::connectToPlc);
 
     auto* aOnline = plcMenu->addAction(
-        QIcon(":/images/Connect.png"), "Online");
+        QIcon(":/images/Connect.png"), QT_TR_NOOP("Online"));
     aOnline->setCheckable(true);aOnline->setObjectName("plcOnlineAction");
     connect(aOnline,&QAction::triggered,this,[this,aOnline]{connectToPlc();aOnline->setChecked(m_connState==PlcConnState::Connected);});
 
@@ -307,23 +366,23 @@ void MainWindow::setupMenuBar()
 
     // 传输/控制组
     auto* aDownload = plcMenu->addAction(
-        QIcon(":/images/Transfer.png"), "Download...");
+        QIcon(":/images/Transfer.png"), QT_TR_NOOP("Download..."));
     connect(aDownload, &QAction::triggered, this, &MainWindow::downloadProject);
 
-    auto* aColdStart = plcMenu->addAction("Cold Start");
+    auto* aColdStart = plcMenu->addAction(QT_TR_NOOP("Cold Start"));
     connect(aColdStart, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
-            QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
+            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
             return;
         }
         if(m_smartSimWindow && m_plcUri=="SIM://SmartSim"){if(m_smartSimWindow->resetProgram())m_smartSimWindow->runProgram();}
         else requestDeviceControl("coldStart");
     });
 
-    auto* aHotStart = plcMenu->addAction("Hot Start");
+    auto* aHotStart = plcMenu->addAction(QT_TR_NOOP("Hot Start"));
     connect(aHotStart, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
-            QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
+            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
             return;
         }
         if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->runProgram();
@@ -331,10 +390,10 @@ void MainWindow::setupMenuBar()
     });
 
     auto* aPlcStop = plcMenu->addAction(
-        QIcon(":/images/Stop.png"), "Stop");
+        QIcon(":/images/Stop.png"), QT_TR_NOOP("Stop"));
     connect(aPlcStop, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
-            QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
+            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
             return;
         }
         if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->stopProgram();
@@ -348,36 +407,36 @@ void MainWindow::setupMenuBar()
     for (auto* action : {aColdStart, aHotStart, aPlcStop}) m_plcControls->addAction(action);
 
     auto* aSmartSim = plcMenu->addAction(
-        QIcon(":/images/Connect.png"), "SmartSim...");
+        QIcon(":/images/Connect.png"), QT_TR_NOOP("SmartSim..."));
     connect(aSmartSim, &QAction::triggered, this, &MainWindow::openSmartSim);
 
     plcMenu->addSeparator();
 
     // 调试组
     auto* aMonitor = plcMenu->addAction(
-        QIcon(":/images/Debug.png"), "Monitor / Edit");
+        QIcon(":/images/Debug.png"), QT_TR_NOOP("Monitor / Edit"));
     aMonitor->setCheckable(true);
     connect(aMonitor, &QAction::triggered, this, [this](bool checked){
         if (m_connState != PlcConnState::Connected) {
-            QMessageBox::warning(this, "Not Connected", "Please connect to a PLC first.");
+            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
             return;
         }
         m_monitorEnabled=checked;refreshGraphDebug();
-        statusBar()->showMessage(checked?"Graph monitoring enabled.":"Graph monitoring disabled.",3000);
+        statusBar()->showMessage(checked?tr("Graph monitoring enabled."):tr("Graph monitoring disabled."),3000);
     });
 
     auto* aBrowser = plcMenu->addAction(
-        QIcon(":/images/IO_VARIABLE.png"), "Browser");
+        QIcon(":/images/IO_VARIABLE.png"), QT_TR_NOOP("Browser"));
     connect(aBrowser, &QAction::triggered, this, [this]{
         QDialog dlg(this);
-        dlg.setWindowTitle("Variable Browser");
+        dlg.setWindowTitle(tr("Variable Browser"));
         dlg.resize(760, 420);
 
         auto* layout = new QVBoxLayout(&dlg);
         auto* table = new QTableWidget(&dlg);
         table->setColumnCount(7);
         table->setHorizontalHeaderLabels({
-            "POU", "POU Type", "Language", "Class", "Name", "Type", "Initial Value"
+            "POU", tr("POU Type"), tr("Language"), tr("Class"), tr("Name"), tr("Type"), tr("Initial Value")
         });
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -396,9 +455,9 @@ void MainWindow::setupMenuBar()
                 for (const VariableDecl& v : pou->variables) {
                     const QStringList values = {
                         pou->name,
-                        PouModel::typeToString(pou->pouType),
+                        pou->pouType == PouType::Program ? tr("Program") : pou->pouType == PouType::Function ? tr("Function") : tr("Function Block"),
                         PouModel::langToString(pou->language),
-                        v.varClass,
+                        variableClassLabel(v.varClass),
                         v.name,
                         v.type,
                         v.initValue
@@ -423,37 +482,37 @@ void MainWindow::setupMenuBar()
     plcMenu->addSeparator();
 
     auto* aPlcInfo = plcMenu->addAction(
-        QIcon(":/images/LOG_INFO.png"), "PLC Info...");
+        QIcon(":/images/LOG_INFO.png"), QT_TR_NOOP("PLC Info..."));
     connect(aPlcInfo, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
-            QMessageBox::information(this, "PLC Info",
-                "Not connected to any PLC.\n"
-                "Use Connect to PLC to establish a connection first.");
+            QMessageBox::information(this, tr("PLC Info"),
+                tr("Not connected to any PLC.\n"
+                "Use Connect to PLC to establish a connection first."));
             return;
         }
-        QMessageBox::information(this, "PLC Info",
-            QString("URI: %1\nStatus: Connected\nRuntime: OpenPLC Runtime")
+        QMessageBox::information(this, tr("PLC Info"),
+            tr("URI: %1\nStatus: Connected\nRuntime: OpenPLC Runtime")
                 .arg(m_plcUri));
     });
 
     // ── Extras 菜单 ──────────────────────────────────────────
-    QMenu* extrasMenu = menuBar()->addMenu("Extras(&X)");
+    QMenu* extrasMenu = menuBar()->addMenu(QT_TR_NOOP("Extras(&X)"));
 
     // Tools 子菜单
-    QMenu* toolsMenu = extrasMenu->addMenu("Tools");
-    auto* aDriverInstall = toolsMenu->addAction("Driver Install...");
+    QMenu* toolsMenu = extrasMenu->addMenu(QT_TR_NOOP("Tools"));
+    auto* aDriverInstall = toolsMenu->addAction(QT_TR_NOOP("Driver Install..."));
     connect(aDriverInstall, &QAction::triggered, this, [this]{
         const QString path = QFileDialog::getOpenFileName(
-            this, "Select Driver Package", QString(),
-            "TiZi Driver Packages (*.cab);;All Files (*)");
+            this, tr("Select Driver Package"), QString(),
+            tr("TiZi Driver Packages (*.cab);;All Files (*)"));
         if (!path.isEmpty())
             installDriverCab(path);
     });
 
-    auto* aLicenseEditor = extrasMenu->addAction("License Editor");
+    auto* aLicenseEditor = extrasMenu->addAction(QT_TR_NOOP("License Editor"));
     connect(aLicenseEditor, &QAction::triggered, this, [this]{
         QDialog dlg(this);
-        dlg.setWindowTitle("License Information");
+        dlg.setWindowTitle(tr("License Information"));
         dlg.resize(640, 420);
 
         auto* layout = new QVBoxLayout(&dlg);
@@ -470,23 +529,23 @@ void MainWindow::setupMenuBar()
         else if (QFileInfo::exists(sourceLicensePath))
             resolvedLicensePath = sourceLicensePath;
 
-        info += "Project: TiZi / OpenPLC Editor\n";
+        info += tr("Project: TiZi / OpenPLC Editor\n");
         if (m_project) {
-            info += "PLC Project: " + m_project->projectName + "\n";
-            info += "Author: " + m_project->author + "\n";
-            info += "Company: " + m_project->companyName + "\n";
-            info += "Product Version: " + m_project->productVersion + "\n";
+            info += tr("PLC Project: ") + m_project->projectName + "\n";
+            info += tr("Author: ") + m_project->author + "\n";
+            info += tr("Company: ") + m_project->companyName + "\n";
+            info += tr("Product Version: ") + m_project->productVersion + "\n";
         }
         info += "\n";
         if (resolvedLicensePath.isEmpty()) {
-            info += "Repository license file was not found next to the application or in the current working directory.\n";
+            info += tr("Repository license file was not found next to the application or in the current working directory.\n");
         } else {
-            info += "License File: " + resolvedLicensePath + "\n\n";
+            info += tr("License File: ") + resolvedLicensePath + "\n\n";
             QFile f(resolvedLicensePath);
             if (f.open(QFile::ReadOnly | QFile::Text))
                 info += QString::fromUtf8(f.readAll());
             else
-                info += "Unable to read license file.\n";
+                info += tr("Unable to read license file.\n");
         }
 
         text->setPlainText(info);
@@ -501,10 +560,10 @@ void MainWindow::setupMenuBar()
     extrasMenu->addSeparator();
 
     auto* aOptions = extrasMenu->addAction(
-        QIcon(":/images/CONFIGURATION.png"), "Options...");
+        QIcon(":/images/CONFIGURATION.png"), QT_TR_NOOP("Options..."));
     connect(aOptions, &QAction::triggered, this, [this]{
         QDialog dlg(this);
-        dlg.setWindowTitle("Options");
+        dlg.setWindowTitle(tr("Options"));
         dlg.setMinimumWidth(400);
 
         QFormLayout form(&dlg);
@@ -514,18 +573,18 @@ void MainWindow::setupMenuBar()
         // 编译器路径
         auto* compEdit = new QLineEdit(
             m_project ? m_project->compiler : "gcc");
-        form.addRow("Compiler:", compEdit);
+        form.addRow(tr("Compiler:"), compEdit);
 
         auto* linkerEdit = new QLineEdit(
             m_project ? m_project->linker : "gcc");
-        form.addRow("Linker:", linkerEdit);
+        form.addRow(tr("Linker:"), linkerEdit);
 
         // 编辑器字体
         auto* fontSizeSpin = new QSpinBox();
         fontSizeSpin->setRange(7, 24);
         fontSizeSpin->setValue(
             m_consoleEdit ? m_consoleEdit->font().pointSize() : 10);
-        form.addRow("Editor Font Size:", fontSizeSpin);
+        form.addRow(tr("Editor Font Size:"), fontSizeSpin);
 
         auto* btns = new QDialogButtonBox(
             QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
@@ -542,29 +601,29 @@ void MainWindow::setupMenuBar()
             const int sz = fontSizeSpin->value();
             QFont f("Courier New", sz);
             if (m_consoleEdit) m_consoleEdit->setFont(f);
-            statusBar()->showMessage("Options saved.", 3000);
+            statusBar()->showMessage(tr("Options saved."), 3000);
         }
     });
 
     // ── Display 菜单 ─────────────────────────────────────────
-    QMenu* displayMenu = menuBar()->addMenu("Display(&D)");
-    displayMenu->addAction(makeLdIcon("zoom_in"),  "Zoom In",
+    QMenu* displayMenu = menuBar()->addMenu(QT_TR_NOOP("Display(&D)"));
+    displayMenu->addAction(makeLdIcon("zoom_in"),  QT_TR_NOOP("Zoom In"),
                            this, &MainWindow::zoomIn,  QKeySequence(Qt::CTRL | Qt::Key_Equal));
-    displayMenu->addAction(makeLdIcon("zoom_out"), "Zoom Out",
+    displayMenu->addAction(makeLdIcon("zoom_out"), QT_TR_NOOP("Zoom Out"),
                            this, &MainWindow::zoomOut, QKeySequence(Qt::CTRL | Qt::Key_Minus));
-    displayMenu->addAction(makeLdIcon("fit"),      "Fit to Window",
+    displayMenu->addAction(makeLdIcon("fit"),      QT_TR_NOOP("Fit to Window"),
                            this, &MainWindow::zoomFit, QKeySequence(Qt::CTRL | Qt::Key_0));
 
     displayMenu->addSeparator();
 
     // ── 主题切换 ──────────────────────────────────────────────
-    QMenu* themeMenu = displayMenu->addMenu("Theme");
+    QMenu* themeMenu = displayMenu->addMenu(QT_TR_NOOP("Theme"));
 
-    auto* aLightTheme = themeMenu->addAction("Light");
+    auto* aLightTheme = themeMenu->addAction(QT_TR_NOOP("Light"));
     aLightTheme->setCheckable(true);
     aLightTheme->setChecked(true);
 
-    auto* aDarkTheme = themeMenu->addAction("Dark");
+    auto* aDarkTheme = themeMenu->addAction(QT_TR_NOOP("Dark"));
     aDarkTheme->setCheckable(true);
     aDarkTheme->setChecked(false);
 
@@ -582,10 +641,27 @@ void MainWindow::setupMenuBar()
         aLightTheme->setChecked(false);
     });
 
-    QMenu* helpMenu = menuBar()->addMenu("Help(&H)");
-    helpMenu->addAction("About", this, [this](){
-        QMessageBox::about(this, "TiZi PLC Editor",
-            "TiZi PLC Editor v0.1.0\n\nAn OpenPLC IDE inspired by Beremiz");
+    auto* languages = displayMenu->addMenu(QT_TR_NOOP("Language"));
+    languages->setObjectName("languageMenu");
+    auto* group = new QActionGroup(languages);
+    for (const auto& code : {QStringLiteral("en"), QStringLiteral("zh_CN")}) {
+        auto* action = languages->addAction(code == "en" ? "English" : "简体中文");
+        action->setObjectName("language_" + code);
+        action->setCheckable(true);
+        group->addAction(action);
+        UiLanguage::bind(action, [action, code] { action->setChecked(UiLanguage::instance().current() == code); });
+        connect(action, &QAction::triggered, this, [this, action, code] {
+            if (!UiLanguage::instance().select(code)) {
+                action->setChecked(false);
+                QMessageBox::warning(this, tr("Language"), tr("Could not load the translation file."));
+            }
+        });
+    }
+
+    QMenu* helpMenu = menuBar()->addMenu(QT_TR_NOOP("Help(&H)"));
+    helpMenu->addAction(QT_TR_NOOP("About"), this, [this](){
+        QMessageBox::about(this, tr("TiZi PLC Editor"),
+            tr("TiZi PLC Editor v0.1.0\n\nAn OpenPLC IDE inspired by Beremiz"));
     });
 }
 
@@ -717,10 +793,10 @@ void MainWindow::setupToolBar()
     // ══════════════════════════════════════════════════════════
     // 第1组：文件操作
     // ══════════════════════════════════════════════════════════
-    auto* aNew    = tb->addAction(makeLdIcon("new"),    "New Project  [Ctrl+N]");
-    auto* aOpen   = tb->addAction(makeLdIcon("open"),   "Open Project  [Ctrl+O]");
-    auto* aSave   = tb->addAction(makeLdIcon("save"),   "Save  [Ctrl+S]");
-    auto* aSaveAs = tb->addAction(makeLdIcon("saveas"), "Save As…");
+    auto* aNew    = tb->addAction(makeLdIcon("new"),    QT_TR_NOOP("New Project  [Ctrl+N]"));
+    auto* aOpen   = tb->addAction(makeLdIcon("open"),   QT_TR_NOOP("Open Project  [Ctrl+O]"));
+    auto* aSave   = tb->addAction(makeLdIcon("save"),   QT_TR_NOOP("Save  [Ctrl+S]"));
+    auto* aSaveAs = tb->addAction(makeLdIcon("saveas"), QT_TR_NOOP("Save As…"));
     connect(aNew,    &QAction::triggered, this, &MainWindow::newProject);
     connect(aOpen,   &QAction::triggered, this, &MainWindow::openProject);
     connect(aSave,   &QAction::triggered, this, &MainWindow::saveProject);
@@ -733,8 +809,8 @@ void MainWindow::setupToolBar()
     // ══════════════════════════════════════════════════════════
     // 第2组：编辑（Undo / Redo）
     // ══════════════════════════════════════════════════════════
-    m_aUndo = tb->addAction(makeLdIcon("undo"), "Undo  [Ctrl+Z]");
-    m_aRedo = tb->addAction(makeLdIcon("redo"), "Redo  [Ctrl+Y]");
+    m_aUndo = tb->addAction(makeLdIcon("undo"), QT_TR_NOOP("Undo  [Ctrl+Z]"));
+    m_aRedo = tb->addAction(makeLdIcon("redo"), QT_TR_NOOP("Redo  [Ctrl+Y]"));
     m_aUndo->setShortcut(QKeySequence::Undo);
     m_aRedo->setShortcut(QKeySequence::Redo);
     m_aUndo->setEnabled(false);
@@ -757,9 +833,9 @@ void MainWindow::setupToolBar()
     // ══════════════════════════════════════════════════════════
     // 第3组：剪贴板（Cut / Copy / Paste）
     // ══════════════════════════════════════════════════════════
-    auto* aCut   = tb->addAction(makeLdIcon("cut"),   "Cut  [Ctrl+X]");
-    auto* aCopy  = tb->addAction(makeLdIcon("copy"),  "Copy  [Ctrl+C]");
-    auto* aPaste = tb->addAction(makeLdIcon("paste"), "Paste  [Ctrl+V]");
+    auto* aCut   = tb->addAction(makeLdIcon("cut"),   QT_TR_NOOP("Cut  [Ctrl+X]"));
+    auto* aCopy  = tb->addAction(makeLdIcon("copy"),  QT_TR_NOOP("Copy  [Ctrl+C]"));
+    auto* aPaste = tb->addAction(makeLdIcon("paste"), QT_TR_NOOP("Paste  [Ctrl+V]"));
     aCut->setShortcut(QKeySequence::Cut);
     aCopy->setShortcut(QKeySequence::Copy);
     aPaste->setShortcut(QKeySequence::Paste);
@@ -780,14 +856,14 @@ void MainWindow::setupToolBar()
     // ══════════════════════════════════════════════════════════
     // 第4组：编译（Build / Clean）
     // ══════════════════════════════════════════════════════════
-    auto* aBuild = tb->addAction(makeLdIcon("build"), "Build / Compile  [Ctrl+B]");
-    auto* aClean = tb->addAction(makeLdIcon("clean"), "Clean Build");
+    auto* aBuild = tb->addAction(makeLdIcon("build"), QT_TR_NOOP("Build / Compile  [Ctrl+B]"));
+    auto* aClean = tb->addAction(makeLdIcon("clean"), QT_TR_NOOP("Clean Build"));
     connect(aBuild, &QAction::triggered, this, &MainWindow::buildProject);
     connect(aClean, &QAction::triggered, this, [this]{
         m_consoleEdit->clear();
-        m_consoleEdit->appendPlainText("[ Clean ] Build output cleared.");
+        m_consoleEdit->appendPlainText(tr("[ Clean ] Build output cleared."));
         m_consoleTabs->setCurrentWidget(m_consoleEdit);
-        statusBar()->showMessage("Cleaned.", 2000);
+        statusBar()->showMessage(tr("Cleaned."), 2000);
     });
     aBuild->setShortcut(QKeySequence("Ctrl+B"));
     tb->addSeparator();
@@ -796,42 +872,42 @@ void MainWindow::setupToolBar()
     // 第5组：PLC 连接与控制（Connect · Transfer · Run · Stop）
     // ══════════════════════════════════════════════════════════
     tb->addAction(m_aConnect);
-    m_aTransfer = tb->addAction(makeLdIcon("download"), "Download Program to PLC");
-    m_aRun  = tb->addAction(makeLdIcon("run"),  "Run PLC");
-    m_aStop = tb->addAction(makeLdIcon("stop"), "Stop PLC");
+    m_aTransfer = tb->addAction(makeLdIcon("download"), QT_TR_NOOP("Download Program to PLC"));
+    m_aRun  = tb->addAction(makeLdIcon("run"),  QT_TR_NOOP("Run PLC"));
+    m_aStop = tb->addAction(makeLdIcon("stop"), QT_TR_NOOP("Stop PLC"));
 
     m_plcControls->addAction(m_aRun);
     m_plcControls->addAction(m_aStop);
     connect(m_aTransfer, &QAction::triggered, this, &MainWindow::downloadProject);
     connect(m_aRun, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
-            statusBar()->showMessage("Not connected to PLC.", 3000); return;
+            statusBar()->showMessage(tr("Not connected to PLC."), 3000); return;
         }
         if (m_plcUri == "SIM://SmartSim") {
             if (!m_smartSimWindow) {
-                statusBar()->showMessage("SmartSim is not open.", 3000);
+                statusBar()->showMessage(tr("SmartSim is not open."), 3000);
                 return;
             }
             if (!m_smartSimWindow->runProgram()) {
-                statusBar()->showMessage("SmartSim run failed. Download a program first.", 5000);
+                statusBar()->showMessage(tr("SmartSim run failed. Download a program first."), 5000);
                 return;
             }
-            statusBar()->showMessage("SmartSim start requested.", 2000);
+            statusBar()->showMessage(tr("SmartSim start requested."), 2000);
             return;
         }
         requestDeviceControl("start");
     });
     connect(m_aStop, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
-            statusBar()->showMessage("Not connected to PLC.", 3000); return;
+            statusBar()->showMessage(tr("Not connected to PLC."), 3000); return;
         }
         if (m_plcUri == "SIM://SmartSim") {
             if (!m_smartSimWindow) {
-                statusBar()->showMessage("SmartSim is not open.", 3000);
+                statusBar()->showMessage(tr("SmartSim is not open."), 3000);
                 return;
             }
             m_smartSimWindow->stopProgram();
-            statusBar()->showMessage("SmartSim stop requested.", 2000);
+            statusBar()->showMessage(tr("SmartSim stop requested."), 2000);
             return;
         }
         requestDeviceControl("stop");
@@ -861,18 +937,18 @@ void MainWindow::setupToolBar()
         bool       checked;
     };
     const QList<ModeEntry> ldTools = {
-        { "select", "Select / Move  [Esc]",            Mode_Select,        true  },
-        { "no",     "Normal Open Contact  -| |-",       Mode_AddContact_NO, false },
-        { "nc",     "Normal Closed Contact  -|/|-",     Mode_AddContact_NC, false },
-        { "pe",     "Rising Edge Contact  -|P|-",       Mode_AddContact_P,  false },
-        { "ne",     "Falling Edge Contact  -|N|-",      Mode_AddContact_N,  false },
-        { "coil",   "Output Coil  -( )-",               Mode_AddCoil,       false },
-        { "set",    "Set Coil  -(S)-",                  Mode_AddCoil_S,     false },
-        { "rst",    "Reset Coil  -(R)-",                Mode_AddCoil_R,     false },
-        { "coilP",  "上升沿线圈  -(P)-",                 Mode_AddCoil_P,     false },
-        { "coilN",  "下降沿线圈  -(N)-",                 Mode_AddCoil_N,     false },
-        { "fb",     "Function Block",                   Mode_AddFuncBlock,  false },
-        { "wire",   "连线：点击端口开始，点击空白添加直角折点，点击目标端口完成\nSpace 切换转向 · Backspace 回退 · Esc 取消", Mode_AddWire, false },
+        { "select", QT_TR_NOOP("Select / Move  [Esc]"),            Mode_Select,        true  },
+        { "no",     QT_TR_NOOP("Normal Open Contact  -| |-"),       Mode_AddContact_NO, false },
+        { "nc",     QT_TR_NOOP("Normal Closed Contact  -|/|-"),     Mode_AddContact_NC, false },
+        { "pe",     QT_TR_NOOP("Rising Edge Contact  -|P|-"),       Mode_AddContact_P,  false },
+        { "ne",     QT_TR_NOOP("Falling Edge Contact  -|N|-"),      Mode_AddContact_N,  false },
+        { "coil",   QT_TR_NOOP("Output Coil  -( )-"),               Mode_AddCoil,       false },
+        { "set",    QT_TR_NOOP("Set Coil  -(S)-"),                  Mode_AddCoil_S,     false },
+        { "rst",    QT_TR_NOOP("Reset Coil  -(R)-"),                Mode_AddCoil_R,     false },
+        { "coilP",  QT_TR_NOOP("Rising Edge Coil  -(P)-"),                 Mode_AddCoil_P,     false },
+        { "coilN",  QT_TR_NOOP("Falling Edge Coil  -(N)-"),                 Mode_AddCoil_N,     false },
+        { "fb",     QT_TR_NOOP("Function Block"),                   Mode_AddFuncBlock,  false },
+        { "wire",   QT_TR_NOOP("Wire: click a port, add bends on the canvas, then click the target port.\nSpace changes direction · Backspace removes a bend · Esc cancels"), Mode_AddWire, false },
     };
 
     for (const auto& e : ldTools) {
@@ -892,8 +968,8 @@ void MainWindow::setupToolBar()
         });
     }
 
-    auto* variableMenu = new QMenu(tr("变量框"), this);
-    const QStringList roles{tr("输入变量 / 常量"), tr("输出变量"), tr("双向变量"), tr("连接器"), tr("延续点")};
+    auto* variableMenu = new QMenu(QT_TR_NOOP("Variable Boxes"), this);
+    const QStringList roles{QT_TR_NOOP("Input Variable / Constant"), QT_TR_NOOP("Output Variable"), QT_TR_NOOP("In-Out Variable"), QT_TR_NOOP("Connector"), QT_TR_NOOP("Continuation")};
     for (int i = 0; i < roles.size(); ++i) {
         const auto mode = static_cast<EditorMode>(Mode_AddInputVar + i);
         auto* action = variableMenu->addAction(roles[i]);
@@ -902,7 +978,7 @@ void MainWindow::setupToolBar()
         m_ldModeActions[mode] = action;
         connect(action, &QAction::triggered, this, [this, mode] { if (m_scene) m_scene->setMode(mode); });
     }
-    m_variableInsertAction = tb->addAction(tr("变量与连接器"));
+    m_variableInsertAction = tb->addAction(QT_TR_NOOP("Variables and Connectors"));
     m_variableInsertAction->setMenu(variableMenu);
     m_ldToolActions << m_variableInsertAction;
     if (auto* button = qobject_cast<QToolButton*>(tb->widgetForAction(m_variableInsertAction))) {
@@ -910,15 +986,15 @@ void MainWindow::setupToolBar()
         button->setToolButtonStyle(Qt::ToolButtonTextOnly);
     }
 
-    auto* sfcMenu=new QMenu(tr("SFC 图元"),this);
-    const QStringList sfcNames{tr("步"),tr("转换"),tr("动作块"),tr("跳转"),tr("选择分支"),tr("选择合并"),tr("并行分支"),tr("并行合并")};
+    auto* sfcMenu=new QMenu(QT_TR_NOOP("SFC Elements"),this);
+    const QStringList sfcNames{QT_TR_NOOP("Step"),QT_TR_NOOP("Transition"),QT_TR_NOOP("Action Block"),QT_TR_NOOP("Jump"),QT_TR_NOOP("Selection Divergence"),QT_TR_NOOP("Selection Convergence"),QT_TR_NOOP("Simultaneous Divergence"),QT_TR_NOOP("Simultaneous Convergence")};
     for(int i=0;i<sfcNames.size();++i) {
         const auto mode=static_cast<EditorMode>(Mode_SfcStep+i);
         auto* action=sfcMenu->addAction(sfcNames[i]); action->setCheckable(true);
         modeGroup->addAction(action); m_ldModeActions[mode]=action;
         connect(action,&QAction::triggered,this,[this,mode]{if(m_scene) m_scene->setMode(mode);});
     }
-    m_sfcInsertAction=tb->addAction(QIcon(":/images/SFC.png"),tr("SFC 图元"));
+    m_sfcInsertAction=tb->addAction(QIcon(":/images/SFC.png"),QT_TR_NOOP("SFC Elements"));
     m_sfcInsertAction->setMenu(sfcMenu); m_ldToolActions<<m_sfcInsertAction;
     if(auto* button=qobject_cast<QToolButton*>(tb->widgetForAction(m_sfcInsertAction))) {
         button->setPopupMode(QToolButton::InstantPopup); button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -936,11 +1012,11 @@ void MainWindow::onLdModeChanged(EditorMode mode)
     for (auto it = m_ldModeActions.begin(); it != m_ldModeActions.end(); ++it)
         it.value()->setChecked(it.key() == mode);
     if (mode >= Mode_SfcStep)
-        statusBar()->showMessage(tr("SFC：点击画布放置图元，双击编辑属性；Esc 返回选择模式"));
+        statusBar()->showMessage(tr("Click to place an SFC element, double-click to edit, or press Esc to select."));
     else if (mode == Mode_AddWire)
-        statusBar()->showMessage(tr("连线：端口 → 折点 → 目标端口；Space 切换转向，Backspace 回退，Esc/右键取消"));
+        statusBar()->showMessage(tr("Wire: port → bends → target. Space changes direction, Backspace removes a bend, Esc or right-click cancels."));
     else if (mode == Mode_Select)
-        statusBar()->showMessage(tr("选中连线可拖动线段和方形折点；圆形端点可重连，Alt 精细调整，右键添加绕行或重置路径"), 10000);
+        statusBar()->showMessage(tr("Drag wire segments or square bends. Reconnect at round endpoints. Hold Alt for fine adjustments or right-click to reroute."), 10000);
 }
 
 // ============================================================
@@ -948,7 +1024,8 @@ void MainWindow::onLdModeChanged(EditorMode mode)
 // ============================================================
 void MainWindow::setupProjectPanel()
 {
-    QDockWidget* dock = new QDockWidget("Project", this);
+    QDockWidget* dock = new QDockWidget(this);
+    UiLanguage::bind(dock, [dock] { dock->setWindowTitle(tr("Project")); });
     dock->setObjectName("projectDock");
     dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
@@ -975,7 +1052,8 @@ void MainWindow::setupProjectPanel()
 
 void MainWindow::setupLibraryPanel()
 {
-    QDockWidget* dock = new QDockWidget("Library", this);
+    QDockWidget* dock = new QDockWidget(this);
+    UiLanguage::bind(dock, [dock] { dock->setWindowTitle(tr("Library")); });
     dock->setObjectName("libraryDock");
     dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
@@ -984,12 +1062,12 @@ void MainWindow::setupLibraryPanel()
     m_libraryTabs->setObjectName("libraryTabs");
 
     m_libraryPanel = new LibraryPanel;
-    m_libraryTabs->addTab(m_libraryPanel, "Library");
+    m_libraryTabs->addTab(m_libraryPanel, QString());
     connect(m_libraryPanel, &LibraryPanel::insertRequested, this, [this](const QString& name) {
         auto* sw = m_mdiArea->activeSubWindow();
         auto* pou = m_subWinPouMap.value(sw);
         if (!pou) {
-            statusBar()->showMessage(tr("请先打开一个 POU"), 3500);
+            statusBar()->showMessage(tr("Open a POU first"), 3500);
             return;
         }
         if (auto* text = sw->findChild<LibraryTextEdit*>()) {
@@ -1016,7 +1094,7 @@ void MainWindow::setupLibraryPanel()
         if (scene->addFunctionBlock(name, area.topLeft()+QPointF(FunctionBlockItem::PortLineW, 0))) {
             scene->setSceneRect(scene->sceneRect().united(area.adjusted(-40,-40,40,40)));
             view->ensureVisible(area);
-        } else statusBar()->showMessage(tr("当前 POU 无法插入该条目"), 3500);
+        } else statusBar()->showMessage(tr("Cannot insert this item into the current POU"), 3500);
     });
 
     auto* debuggerWidget = new QWidget;
@@ -1024,11 +1102,11 @@ void MainWindow::setupLibraryPanel()
     debuggerLayout->setContentsMargins(6, 6, 6, 6);
     debuggerLayout->setSpacing(6);
 
-    m_debugInstance=new QComboBox(debuggerWidget);m_debugInstance->setToolTip("Program / function block instance displayed on graphical editors");
+    m_debugInstance=new QComboBox(debuggerWidget);
     connect(m_debugInstance,&QComboBox::currentIndexChanged,this,[this]{refreshGraphDebug();});
     debuggerLayout->addWidget(m_debugInstance);
     m_debuggerTable = new QTableWidget(0, 5, debuggerWidget);
-    m_debuggerTable->setHorizontalHeaderLabels(QStringList() << "Name" << "Type" << "Value" << "Forced" << "Sim I/O");
+
     m_debuggerTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_debuggerTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_debuggerTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1046,19 +1124,19 @@ void MainWindow::setupLibraryPanel()
             this, &MainWindow::showDebuggerContextMenu);
 
     auto* debuggerActions = new QHBoxLayout;
-    auto* writeButton=new QPushButton("Write once");
+    auto* writeButton=caption<QPushButton>(QT_TR_NOOP("Write once"));
     connect(writeButton,&QPushButton::clicked,this,[this]{
         const auto name=selectedDebuggerVariable();if(name.isEmpty())return;
         for(const auto& v:m_lastDebugValues)if(v.name==name){
-            bool ok;const auto text=QInputDialog::getText(this,"Write variable",name+" ("+v.type+")",QLineEdit::Normal,DebugValue::text(v.value),&ok);if(!ok)return;
-            const auto value=DebugValue::parse(v.type,text,&ok);if(!ok){statusBar()->showMessage("Invalid or out-of-range value",5000);return;}
+            bool ok;const auto text=QInputDialog::getText(this,tr("Write variable"),name+" ("+v.type+")",QLineEdit::Normal,DebugValue::text(v.value),&ok);if(!ok)return;
+            const auto value=DebugValue::parse(v.type,text,&ok);if(!ok){statusBar()->showMessage(tr("Invalid or out-of-range value"),5000);return;}
             if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->writeVariable(name,value);
             else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->writeVariable(name,value,false);
             return;
         }
     });debuggerActions->addWidget(writeButton);
-    auto* forceButton = new QPushButton("Force");
-    auto* releaseButton = new QPushButton("Release");
+    auto* forceButton = caption<QPushButton>(QT_TR_NOOP("Force"));
+    auto* releaseButton = caption<QPushButton>(QT_TR_NOOP("Release"));
     for(auto* button:{writeButton,forceButton,releaseButton}){button->setProperty("debugCapability","symbolic");button->setEnabled(false);}
     connect(forceButton, &QPushButton::clicked, this, &MainWindow::forceDebuggerVariable);
     connect(releaseButton, &QPushButton::clicked, this, &MainWindow::releaseDebuggerVariable);
@@ -1069,15 +1147,19 @@ void MainWindow::setupLibraryPanel()
     debuggerLayout->addWidget(m_debuggerTable, 1);
     debuggerLayout->addLayout(debuggerActions);
     auto* controls=new QHBoxLayout;
-    for(const auto& name:QStringList{"Pause","Step","Reset"}) {
-        auto* button=new QPushButton(name);button->setProperty("debugCapability",name.toLower());button->setEnabled(false);controls->addWidget(button);
+    for(const auto& name:QStringList{QT_TR_NOOP("Pause"),QT_TR_NOOP("Step"),QT_TR_NOOP("Reset")}) {
+        auto* button=new QPushButton;
+        UiLanguage::bind(button, [button, name] {
+            button->setText(name == "Step" ? tr("Single Step") : tr(name.toUtf8().constData()));
+        });
+        button->setProperty("debugCapability",name.toLower());button->setEnabled(false);controls->addWidget(button);
         connect(button,&QPushButton::clicked,this,[this,name]{
             if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow){if(name=="Pause")m_smartSimWindow->pauseProgram();else if(name=="Step")m_smartSimWindow->stepProgram();else m_smartSimWindow->resetProgram();}
             else requestDeviceControl(name.toLower());
         });
     }
     debuggerLayout->addLayout(controls);
-    auto* condition=new QPushButton("Pause when…");condition->setProperty("debugCapability","condition");condition->setEnabled(false);connect(condition,&QPushButton::clicked,this,&MainWindow::configurePauseCondition);debuggerLayout->addWidget(condition);
+    auto* condition=caption<QPushButton>(QT_TR_NOOP("Pause when…"));condition->setProperty("debugCapability","condition");condition->setEnabled(false);connect(condition,&QPushButton::clicked,this,&MainWindow::configurePauseCondition);debuggerLayout->addWidget(condition);
     m_traceView=new DebugTraceView(debuggerWidget);debuggerLayout->addWidget(m_traceView);
     connect(m_debuggerTable,&QTableWidget::itemSelectionChanged,this,[this]{
         const auto name=selectedDebuggerVariable();m_traceView->setVariable(name);m_deviceHistory={};
@@ -1085,7 +1167,14 @@ void MainWindow::setupLibraryPanel()
         if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables(name.isEmpty()?QStringList():QStringList{name});
     });
 
-    m_libraryTabs->addTab(debuggerWidget, "Debugger");
+    m_libraryTabs->addTab(debuggerWidget, {});
+    UiLanguage::bind(m_libraryTabs, [this] {
+        m_libraryTabs->setTabText(0, tr("Library"));
+        m_libraryTabs->setTabText(1, tr("Debugger"));
+        m_debugInstance->setToolTip(tr("Program / function block instance displayed on graphical editors"));
+        m_debuggerTable->setHorizontalHeaderLabels({tr("Name"), tr("Type"), tr("Value"), tr("Forced"), tr("Sim I/O")});
+        m_traceView->update();
+    });
     m_libraryTabs->tabBar()->setExpanding(false);  // 让标签页左对齐
     m_libraryTabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 
@@ -1100,7 +1189,8 @@ void MainWindow::setupLibraryPanel()
 // ============================================================
 void MainWindow::setupConsolePanel()
 {
-    QDockWidget* dock = new QDockWidget("Console", this);
+    QDockWidget* dock = new QDockWidget(this);
+    UiLanguage::bind(dock, [dock] { dock->setWindowTitle(tr("Console")); });
     dock->setObjectName("consoleDock");
     dock->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
     dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
@@ -1112,25 +1202,30 @@ void MainWindow::setupConsolePanel()
     // Search
     QWidget* searchWidget = new QWidget();
     QHBoxLayout* searchLay = new QHBoxLayout(searchWidget);
-    searchLay->addWidget(new QLabel("Find:"));
+    searchLay->addWidget(caption<QLabel>(QT_TR_NOOP("Find:")));
     searchLay->addWidget(new QLineEdit(), 1);
-    searchLay->addWidget(new QPushButton("Find"));
+    searchLay->addWidget(caption<QPushButton>(QT_TR_NOOP("Find")));
     searchLay->addStretch();
-    m_consoleTabs->addTab(searchWidget, "Search");
+    m_consoleTabs->addTab(searchWidget, {});
 
     // Console
     m_consoleEdit = new QPlainTextEdit();
     m_consoleEdit->setObjectName("consoleEdit");
     m_consoleEdit->setReadOnly(true);
     m_consoleEdit->setFont(QFont("Courier New", 9));
-    m_consoleTabs->addTab(m_consoleEdit, "Console");
+    m_consoleTabs->addTab(m_consoleEdit, {});
 
     // PLC Log
     m_plcLogEdit = new QPlainTextEdit();
     m_plcLogEdit->setReadOnly(true);
     m_plcLogEdit->setFont(QFont("Courier New", 9));
     m_plcLogEdit->setMaximumBlockCount(500);
-    m_consoleTabs->addTab(m_plcLogEdit, "PLC Log");
+    m_consoleTabs->addTab(m_plcLogEdit, {});
+    UiLanguage::bind(m_consoleTabs, [this] {
+        m_consoleTabs->setTabText(0, tr("Search"));
+        m_consoleTabs->setTabText(1, tr("Console"));
+        m_consoleTabs->setTabText(2, tr("PLC Log"));
+    });
 
     dock->setWidget(m_consoleTabs);
     addDockWidget(Qt::BottomDockWidgetArea, dock);
@@ -1241,7 +1336,8 @@ void MainWindow::rebuildProjectTree()
     for (PouModel* pou : m_project->pous) {
         if (pou->pouType != PouType::FunctionBlock) continue;
         if (!fbGroup) {
-            fbGroup = new QTreeWidgetItem(root, QStringList{"Function Blocks"});
+            fbGroup = new QTreeWidgetItem(root, QStringList{tr("Function Blocks")});
+            fbGroup->setData(0, Qt::UserRole, "fb-group");
             fbGroup->setIcon(0, QIcon(":/images/FOLDER.png"));
             fbGroup->setExpanded(true);
         }
@@ -1280,28 +1376,28 @@ void MainWindow::onTreeDoubleClicked(QTreeWidgetItem* item, int /*column*/)
 void MainWindow::onTreeContextMenu(const QPoint& pos)
 {
     QMenu menu(this);
-    QAction* addAct = menu.addAction("Add POU...");
+    QAction* addAct = menu.addAction(tr("Add POU..."));
     if (menu.exec(m_projectTree->viewport()->mapToGlobal(pos)) != addAct)
         return;
 
     // 对话框：输入名称 / 选择类型 / 选择语言
     QDialog dlg(this);
-    dlg.setWindowTitle("New POU");
+    dlg.setWindowTitle(tr("New POU"));
     dlg.setFixedWidth(300);
 
     QFormLayout form(&dlg);
 
     QLineEdit nameEdit;
-    nameEdit.setPlaceholderText("e.g. MyCounter");
-    form.addRow("Name:", &nameEdit);
+    nameEdit.setPlaceholderText(tr("e.g. MyCounter"));
+    form.addRow(tr("Name:"), &nameEdit);
 
     QComboBox typeCombo;
-    typeCombo.addItems({"Function Block", "Program", "Function"});
-    form.addRow("Type:", &typeCombo);
+    typeCombo.addItems({tr("Function Block"), tr("Program"), tr("Function")});
+    form.addRow(tr("Type:"), &typeCombo);
 
     QComboBox langCombo;
     langCombo.addItems({"LD", "ST", "IL", "FBD", "SFC"});
-    form.addRow("Language:", &langCombo);
+    form.addRow(tr("Language:"), &langCombo);
 
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                               Qt::Horizontal, &dlg);
@@ -1314,8 +1410,8 @@ void MainWindow::onTreeContextMenu(const QPoint& pos)
     const QString name = nameEdit.text().trimmed();
     if (name.isEmpty()) return;
     if (m_project->pouNameExists(name) || !BlockLibrary::lookup(name, m_project).name.isEmpty()) {
-        QMessageBox::warning(this, "Error",
-            QString("A POU or library entry named \"%1\" already exists.").arg(name));
+        QMessageBox::warning(this, tr("Error"),
+            tr("A POU or library entry named \"%1\" already exists.").arg(name));
         return;
     }
 
@@ -1389,16 +1485,16 @@ void MainWindow::closeAllPouTabs()
 void MainWindow::openSmartSim()
 {
     if (!m_project) {
-        QMessageBox::warning(this, "SmartSim", "Please create or open a project first.");
+        QMessageBox::warning(this, "SmartSim", tr("Please create or open a project first."));
         return;
     }
     if (m_project->filePath.isEmpty()) {
-        QMessageBox::warning(this, "SmartSim", "Please save the project before starting simulation.");
+        QMessageBox::warning(this, "SmartSim", tr("Please save the project before starting simulation."));
         return;
     }
 
     if (!m_projectManager->saveProject()) {
-        statusBar()->showMessage("Save failed or cancelled; operation stopped.", 5000);
+        statusBar()->showMessage(tr("Save failed or cancelled; operation stopped."), 5000);
         return;
     }
 
@@ -1420,7 +1516,7 @@ void MainWindow::openSmartSim()
         m_plcUri = "SIM://SmartSim";
         setPlcConnState(PlcConnState::Connected);
         setPlcRunState(PlcRunState::Stopped);
-        statusBar()->showMessage("Connected to SmartSim. Download a program to run.", 3000);
+        statusBar()->showMessage(tr("Connected to SmartSim. Download a program to run."), 3000);
     }
 }
 
@@ -1429,7 +1525,7 @@ void MainWindow::createSmartSimWindow()
     m_smartSimWindow = new SmartSimWidget(m_project);
     m_smartSimWindow->setAttribute(Qt::WA_DeleteOnClose);
     m_smartSimWindow->setWindowFlag(Qt::WindowMaximizeButtonHint, false);
-    m_smartSimWindow->setWindowTitle("SmartSim - PC PLC Simulation");
+    UiLanguage::bind(m_smartSimWindow, [sim = m_smartSimWindow] { sim->setWindowTitle(tr("SmartSim - PC PLC Simulation")); });
     m_smartSimWindow->setFixedSize(820, 560);
 
     connect(m_smartSimWindow,&SmartSimWidget::debugValidityChanged,this,[this](bool valid,const QString& reason){
@@ -1450,11 +1546,11 @@ void MainWindow::createSmartSimWindow()
             m_plcUri = "SIM://SmartSim";
             setPlcConnState(PlcConnState::Connected);
             setPlcRunState(PlcRunState::Stopped);
-            statusBar()->showMessage("Connected to SmartSim.", 3000);
+            statusBar()->showMessage(tr("Connected to SmartSim."), 3000);
         } else if (m_plcUri == "SIM://SmartSim") {
             updateDebuggerValues({});
             setPlcConnState(PlcConnState::Disconnected);
-            statusBar()->showMessage("SmartSim disconnected. Download to reconnect.", 3000);
+            statusBar()->showMessage(tr("SmartSim disconnected. Download to reconnect."), 3000);
         }
     });
     connect(m_smartSimWindow, &SmartSimWidget::simulationRunStateChanged,
@@ -1474,7 +1570,7 @@ void MainWindow::createSmartSimWindow()
             m_plcUri.clear();
             setPlcConnState(PlcConnState::Disconnected);
             updateDebuggerValues({});
-            statusBar()->showMessage("SmartSim disconnected.", 3000);
+            statusBar()->showMessage(tr("SmartSim disconnected."), 3000);
         }
         m_smartSimWindow = nullptr;
     });
@@ -1495,8 +1591,8 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
         const SimDebugValue& var = vars[row];
         auto* nameItem = new QTableWidgetItem(var.name);
         auto* typeItem = new QTableWidgetItem(var.type);
-        auto* valueItem = new QTableWidgetItem(var.value.isValid()?debugValueText(var.value):QString("Not sampled — select to watch"));
-        auto* forcedItem = new QTableWidgetItem(var.value.isValid()?(var.forced ? "Yes" : "No"):"—");
+        auto* valueItem = new QTableWidgetItem(var.value.isValid()?debugValueText(var.value):tr("Not sampled — select to watch"));
+        auto* forcedItem = new QTableWidgetItem(var.value.isValid()?(var.forced ? tr("Yes") : tr("No")):"—");
         auto* ioItem = new QTableWidgetItem(simIoRoleForVariable(var.name));
 
         const QList<QTableWidgetItem*> items{nameItem, typeItem, valueItem, forcedItem, ioItem};
@@ -1581,8 +1677,8 @@ void MainWindow::forceDebuggerVariable()
     bool accepted = false;
     const QString text = QInputDialog::getText(
         this,
-        "Force Variable",
-        QString("Force %1 (%2)").arg(selectedName, selectedType),
+        tr("Force Variable"),
+        tr("Force %1 (%2)").arg(selectedName, selectedType),
         QLineEdit::Normal,
         selectedValue,
         &accepted);
@@ -1592,14 +1688,14 @@ void MainWindow::forceDebuggerVariable()
     bool parsed = false;
     const QVariant value = parseDebugForceValue(selectedType, text, &parsed);
     if (!parsed) {
-        appendPlcLog(QString("Invalid force value for %1.").arg(selectedName));
+        appendPlcLog(tr("Invalid force value for %1.").arg(selectedName));
         return;
     }
 
     const QString requestedName = selectedName;
     const QString targetName = debuggerForceTarget(requestedName);
     if (targetName != requestedName) {
-        appendPlcLog(QString("Redirect force %1 -> %2.").arg(requestedName, targetName));
+        appendPlcLog(tr("Redirect force %1 -> %2.").arg(requestedName, targetName));
     }
 
     if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->forceVariable(targetName,value);
@@ -1615,7 +1711,7 @@ void MainWindow::releaseDebuggerVariable()
 
     const QString targetName = debuggerForceTarget(name);
     if (targetName != name)
-        appendPlcLog(QString("Redirect release %1 -> %2.").arg(name, targetName));
+        appendPlcLog(tr("Redirect release %1 -> %2.").arg(name, targetName));
 
     if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->releaseVariable(targetName);
     else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->releaseVariable(targetName);
@@ -1639,7 +1735,7 @@ void MainWindow::showDebuggerContextMenu(const QPoint& pos)
 
     QMenu menu(this);
     auto addChannelMenu = [this, &menu](const QString& role, int count) {
-        QMenu* channelMenu = menu.addMenu(QString("Add to SmartSim %1").arg(role));
+        QMenu* channelMenu = menu.addMenu(tr("Add to SmartSim %1").arg(role));
         for (int i = 0; i < count; ++i) {
             channelMenu->addAction(QString("%1%2").arg(role).arg(i), this, [this, role, i] {
                 addDebuggerVariableToSimIo(role, i);
@@ -1651,7 +1747,7 @@ void MainWindow::showDebuggerContextMenu(const QPoint& pos)
     addChannelMenu("AI", 4);
     addChannelMenu("AO", 4);
     menu.addSeparator();
-    menu.addAction("Remove from SmartSim I/O", this, &MainWindow::removeDebuggerVariableFromSimIo);
+    menu.addAction(tr("Remove from SmartSim I/O"), this, &MainWindow::removeDebuggerVariableFromSimIo);
     menu.exec(m_debuggerTable->viewport()->mapToGlobal(pos));
 }
 
@@ -1687,7 +1783,7 @@ void MainWindow::addDebuggerVariableToSimIo(const QString& role, int index)
 
     (*target)[index] = name;
 
-    appendPlcLog(QString("Mapped %1 to SmartSim %2%3.").arg(name, role).arg(index));
+    appendPlcLog(tr("Mapped %1 to SmartSim %2%3.").arg(name, role).arg(index));
     syncSimIoMappings();
     updateDebuggerValues(m_lastDebugValues);
 }
@@ -1709,7 +1805,7 @@ void MainWindow::removeDebuggerVariableFromSimIo()
     removeFrom(m_simAiVars);
     removeFrom(m_simAoVars);
 
-    appendPlcLog(QString("Removed %1 from SmartSim I/O.").arg(name));
+    appendPlcLog(tr("Removed %1 from SmartSim I/O.").arg(name));
     syncSimIoMappings();
     updateDebuggerValues(m_lastDebugValues);
 }
@@ -1755,7 +1851,7 @@ void MainWindow::openProjectProperties()
     QWidget* w = createProjectPropertiesWidget();
     m_projPropSubWin = m_mdiArea->addSubWindow(w);
     m_projPropSubWin->setWindowTitle(
-        QString("Project — %1").arg(m_project->projectName));
+        tr("Project — %1").arg(m_project->projectName));
     m_projPropSubWin->setWindowIcon(QIcon(":/images/PROJECT.png"));
     m_projPropSubWin->setAttribute(Qt::WA_DeleteOnClose);
     m_projPropSubWin->resize(480, 560);
@@ -1774,7 +1870,8 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     topLay->setSpacing(10);
 
     // ── Project Properties ────────────────────────────────────
-    auto* projGroup = new QGroupBox("Project Properties");
+    auto* projGroup = new QGroupBox;
+    UiLanguage::bind(projGroup, [projGroup] { projGroup->setTitle(tr("Project Properties")); });
     auto* projForm  = new QFormLayout(projGroup);
     projForm->setContentsMargins(8, 10, 8, 10);
     projForm->setSpacing(6);
@@ -1785,30 +1882,32 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     auto* verEdit     = new QLineEdit(m_project->productVersion);
     auto* descEdit    = new QPlainTextEdit(m_project->description);
     descEdit->setFixedHeight(68);
-    auto* createdLbl  = new QLabel(m_project->creationDateTime.isEmpty()
-                                    ? "(unknown)" : m_project->creationDateTime);
-    auto* modLbl      = new QLabel(m_project->modificationDateTime.isEmpty()
-                                    ? "(unknown)" : m_project->modificationDateTime);
+    auto* createdLbl  = new QLabel(m_project->creationDateTime);
+    auto* modLbl      = new QLabel(m_project->modificationDateTime);
+    for (auto* label : {createdLbl, modLbl})
+        if (label->text().isEmpty()) UiLanguage::bind(label, [label] { label->setText(tr("Unknown")); });
     createdLbl->setStyleSheet("color:#666;");
     modLbl->setStyleSheet("color:#666;");
 
-    projForm->addRow("Project Name:",  nameEdit);
-    projForm->addRow("Author:",        authorEdit);
-    projForm->addRow("Company:",       compEdit);
-    projForm->addRow("Version:",       verEdit);
-    projForm->addRow("Description:",   descEdit);
-    projForm->addRow("Created:",       createdLbl);
-    projForm->addRow("Last Modified:", modLbl);
+    projForm->addRow(caption<QLabel>(QT_TR_NOOP("Project Name:")),  nameEdit);
+    projForm->addRow(caption<QLabel>(QT_TR_NOOP("Author:")),        authorEdit);
+    projForm->addRow(caption<QLabel>(QT_TR_NOOP("Company:")),       compEdit);
+    projForm->addRow(caption<QLabel>(QT_TR_NOOP("Version:")),       verEdit);
+    projForm->addRow(caption<QLabel>(QT_TR_NOOP("Description:")),   descEdit);
+    projForm->addRow(caption<QLabel>(QT_TR_NOOP("Created:")),       createdLbl);
+    projForm->addRow(caption<QLabel>(QT_TR_NOOP("Last Modified:")), modLbl);
 
     // ── Build ────────────────────────────────────────────────
-    auto* buildGroup = new QGroupBox("Build");
+    auto* buildGroup = new QGroupBox;
+    UiLanguage::bind(buildGroup, [buildGroup] { buildGroup->setTitle(tr("Build")); });
     auto* buildForm  = new QFormLayout(buildGroup);
     buildForm->setContentsMargins(8, 10, 8, 10);
     buildForm->setSpacing(6);
 
     // ── Driver 下拉列表（从 drivers 目录动态枚举）───────────────
     auto* driverCombo = new QComboBox();
-    driverCombo->addItem("(auto — by Target Type)", QString());  // 空 = 自动
+    driverCombo->addItem(QString(), QString());
+    UiLanguage::bind(driverCombo, [driverCombo] { driverCombo->setItemText(0, tr("(auto — by Target Type)")); });  // 空 = 自动
     {
         QStringList driverRoots = {
             QCoreApplication::applicationDirPath() + "/drivers",
@@ -1901,13 +2000,13 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     auto* linkerEdit   = new QLineEdit(m_project->linker);
     auto* ldflagsEdit  = new QLineEdit(m_project->ldflags);
 
-    buildForm->addRow("Driver:", driverCombo);
-    buildForm->addRow("Mode:",   modeCombo);
-    buildForm->addRow("Target Type:", targetCombo);
-    buildForm->addRow("Compiler:",    compilerEdit);
-    buildForm->addRow("CFLAGS:",      cflagsEdit);
-    buildForm->addRow("Linker:",      linkerEdit);
-    buildForm->addRow("LDFLAGS:",     ldflagsEdit);
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Driver:")), driverCombo);
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Mode:")),   modeCombo);
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Target Type:")), targetCombo);
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Compiler:")),    compilerEdit);
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("CFLAGS:")),      cflagsEdit);
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Linker:")),      linkerEdit);
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("LDFLAGS:")),     ldflagsEdit);
 
     topLay->addWidget(projGroup);
     topLay->addWidget(buildGroup);
@@ -1919,7 +2018,7 @@ QWidget* MainWindow::createProjectPropertiesWidget()
         m_project->markDirty();
         updateWindowTitle();
         if (m_projPropSubWin)
-            m_projPropSubWin->setWindowTitle(QString("Project — %1").arg(v));
+            m_projPropSubWin->setWindowTitle(tr("Project — %1").arg(v));
         // 同步项目树根节点文字
         if (m_projectTree->topLevelItemCount() > 0)
             m_projectTree->topLevelItem(0)->setText(0, v);
@@ -1994,7 +2093,7 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
 
         auto* view = new LadderView();
         view->setScene(scene);
-        if(scene->isSfc()) view->setToolTip(tr("SFC：从工具栏或右键添加图元；双击修改属性。流程从上到下，步右侧端口连接动作块。"));
+        if(scene->isSfc()) UiLanguage::bind(view, [view] { view->setToolTip(tr("SFC: add elements from the toolbar or context menu. Double-click to edit. Connect actions to the right of a step.")); });
 
         if (!m_scene) m_scene = scene;
 
@@ -2072,7 +2171,7 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
     // — 第一行：Description + Class Filter + 按钮 —
     QHBoxLayout* hlay = new QHBoxLayout();
     hlay->setSpacing(6);
-    hlay->addWidget(new QLabel("Description:"));
+    hlay->addWidget(caption<QLabel>(QT_TR_NOOP("Description:")));
     auto* descEdit = new QLineEdit(pou->description);
     descEdit->setObjectName("pouDescription");
     connect(descEdit, &QLineEdit::textChanged, m_project, [project = m_project, pou](const QString& text) {
@@ -2081,7 +2180,7 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
     });
     hlay->addWidget(descEdit, 1);
     if (pou->pouType == PouType::Function) {
-        hlay->addWidget(new QLabel("Return Type:"));
+        hlay->addWidget(caption<QLabel>(QT_TR_NOOP("Return Type:")));
         auto* resultType = new QLineEdit(pou->returnType);
         resultType->setObjectName("pouReturnType");
         resultType->setMaximumWidth(140);
@@ -2091,9 +2190,11 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
         hlay->addWidget(resultType);
     }
     hlay->addSpacing(16);
-    hlay->addWidget(new QLabel("Class Filter:"));
+    hlay->addWidget(caption<QLabel>(QT_TR_NOOP("Class Filter:")));
     auto* classFilter = new QComboBox();
-    classFilter->addItems({"All", "Input", "Output", "InOut", "Local", "External"});
+    const QStringList filters{QT_TR_NOOP("All"), QT_TR_NOOP("Input"), QT_TR_NOOP("Output"),
+                              QT_TR_NOOP("InOut"), QT_TR_NOOP("Local"), QT_TR_NOOP("External")};
+    for (const auto& key : filters) classFilter->addItem(variableClassLabel(key), key);
     classFilter->setFixedWidth(80);
     hlay->addWidget(classFilter);
     auto* btnAdd = new QPushButton("+");
@@ -2110,7 +2211,6 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
     auto* table = new QTableWidget();
     table->setObjectName("varTable");
     table->setColumnCount(8);
-    table->setHorizontalHeaderLabels({"#", "Name", "Class", "Type", "Initial Value", "Comment", "AT Address", "Qualifier"});
     table->verticalHeader()->setVisible(false);
     table->horizontalHeader()->setStretchLastSection(true);
     table->setAlternatingRowColors(true);
@@ -2122,7 +2222,7 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
     table->setColumnWidth(3, 110);
     table->setColumnWidth(4, 100);
 
-    const QStringList varClasses = {"Input", "Output", "InOut", "Local", "External", "Global", "Temp"};
+    const QStringList varClasses = {"Input", "Output", "InOut", "Local", "External", QT_TR_NOOP("Global"), QT_TR_NOOP("Temp")};
     const QStringList varTypes = {
         "BOOL", "SINT", "INT", "DINT", "LINT",
         "USINT", "UINT", "UDINT", "ULINT",
@@ -2131,12 +2231,19 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
         "STRING", "BYTE", "WORD", "DWORD", "LWORD"
     };
 
-    table->setItemDelegateForColumn(2, new ComboBoxDelegate(varClasses, table));
+    table->setItemDelegateForColumn(2, new ComboBoxDelegate(varClasses, table, false, true));
     table->setItemDelegateForColumn(3, new ComboBoxDelegate(varTypes, table, true));
     table->setItemDelegateForColumn(7, new ComboBoxDelegate({"", "CONSTANT", "RETAIN", "NON_RETAIN"}, table));
-    table->horizontalHeaderItem(3)->setToolTip("IEC type, e.g. INT or ARRAY [-2..2, 0..3] OF INT");
-    table->horizontalHeaderItem(6)->setToolTip("IEC location, e.g. %IX0.0; the target runtime must provide I/O mapping.");
-    table->horizontalHeaderItem(7)->setToolTip("RETAIN requires target support to restore values after restart.");
+    UiLanguage::bind(table, [table, classFilter] {
+        table->setHorizontalHeaderLabels({"#", tr("Name"), tr("Class"), tr("Type"), tr("Initial Value"),
+                                          tr("Comment"), tr("AT Address"), tr("Qualifier")});
+        for (int i = 0; i < classFilter->count(); ++i)
+            classFilter->setItemText(i, variableClassLabel(classFilter->itemData(i).toString()));
+        table->viewport()->update();
+        table->horizontalHeaderItem(3)->setToolTip(tr("IEC type, e.g. INT or ARRAY [-2..2, 0..3] OF INT"));
+        table->horizontalHeaderItem(6)->setToolTip(tr("IEC location, e.g. %IX0.0; the target runtime must provide I/O mapping."));
+        table->horizontalHeaderItem(7)->setToolTip(tr("RETAIN requires target support to restore values after restart."));
+    });
 
     // —— 辅助：将 pou->variables[row] 的数据写入 table 第 row 行 ——
     auto fillRow = [table](int row, const VariableDecl& v) {
@@ -2253,8 +2360,8 @@ void MainWindow::openRecentProject(const QString& path)
 {
     const QFileInfo fi(path);
     if (!fi.exists()) {
-        QMessageBox::warning(this, "Open Recent",
-                             QString("Project file no longer exists:\n%1").arg(path));
+        QMessageBox::warning(this, tr("Open Recent"),
+                             tr("Project file no longer exists:\n%1").arg(path));
         removeRecentProject(path);
         return;
     }
@@ -2321,7 +2428,7 @@ void MainWindow::updateRecentProjectsMenu()
     m_recentProjectsMenu->clear();
     const QStringList paths = recentProjectPaths();
     if (paths.isEmpty()) {
-        QAction* emptyAction = m_recentProjectsMenu->addAction("(No Recent Projects)");
+        QAction* emptyAction = m_recentProjectsMenu->addAction(tr("(No Recent Projects)"));
         emptyAction->setEnabled(false);
         return;
     }
@@ -2337,7 +2444,7 @@ void MainWindow::updateRecentProjectsMenu()
     }
 
     m_recentProjectsMenu->addSeparator();
-    m_recentProjectsMenu->addAction("Clear Recent Projects", this, [this] {
+    m_recentProjectsMenu->addAction(tr("Clear Recent Projects"), this, [this] {
         QSettings settings;
         settings.remove(kRecentProjectsKey);
         updateRecentProjectsMenu();
@@ -2350,7 +2457,7 @@ void MainWindow::updateRecentProjectsMenu()
 void MainWindow::buildProject()
 {
     if (!m_project) {
-        m_consoleEdit->appendPlainText("[ Build ] No project loaded.");
+        m_consoleEdit->appendPlainText(tr("[ Build ] No project loaded."));
         m_consoleTabs->setCurrentWidget(m_consoleEdit);
         return;
     }
@@ -2362,22 +2469,22 @@ void MainWindow::buildProject()
     // ── 若项目尚未保存，提示先保存 ─────────────────────────────────
     if (m_project->filePath.isEmpty()) {
         m_consoleEdit->appendPlainText(
-            "[ Build ] Project not saved. Please save first (Ctrl+S).");
-        statusBar()->showMessage("Build failed: unsaved project.", 4000);
+            tr("[ Build ] Project not saved. Please save first (Ctrl+S)."));
+        statusBar()->showMessage(tr("Build failed: unsaved project."), 4000);
         return;
     }
 
     m_consoleEdit->appendPlainText(
-        QString("[ Build ] Building \"%1\" ...").arg(m_project->projectName));
+        tr("[ Build ] Building \"%1\" ...").arg(m_project->projectName));
 
     // ── 自动同步并保存 ──────────────────────────────────────────────
     if (!m_projectManager->saveProject()) {
-        statusBar()->showMessage("Save failed or cancelled; operation stopped.", 5000);
+        statusBar()->showMessage(tr("Save failed or cancelled; operation stopped."), 5000);
         return;
     }
 
     // ── Step 1/3: 生成 IEC 61131-3 ST ──────────────────────────────
-    m_consoleEdit->appendPlainText("[ 1/5 ] Generating IEC 61131-3 ST ...");
+    m_consoleEdit->appendPlainText(tr("[ 1/5 ] Generating IEC 61131-3 ST ..."));
 
     QString xmlContent;
     {
@@ -2386,19 +2493,19 @@ void MainWindow::buildProject()
             xmlContent = QString::fromUtf8(f.readAll());
     }
     if (xmlContent.isEmpty()) {
-        m_consoleEdit->appendPlainText("       Error: cannot read project file.");
-        statusBar()->showMessage("Build failed.", 4000);
+        m_consoleEdit->appendPlainText(tr("       Error: cannot read project file."));
+        statusBar()->showMessage(tr("Build failed."), 4000);
         return;
     }
 
     QString stCode = StGenerator::fromXml(xmlContent,true);
     if (stCode.isEmpty()) {
-        m_consoleEdit->appendPlainText("       Error: " + StGenerator::lastError());
-        statusBar()->showMessage("Build failed.", 4000);
+        m_consoleEdit->appendPlainText(tr("       Error: ") + StGenerator::lastError());
+        statusBar()->showMessage(tr("Build failed."), 4000);
         return;
     }
     m_consoleEdit->appendPlainText(
-        QString("       OK — %1 lines").arg(stCode.count('\n') + 1));
+        tr("       OK — %1 lines").arg(stCode.count('\n') + 1));
 
     // ── 查找 matiec 工具目录 ────────────────────────────────────────
     auto findMatiecDir = []() -> QString {
@@ -2433,9 +2540,9 @@ void MainWindow::buildProject()
     const QString matiecDir = findMatiecDir();
     if (matiecDir.isEmpty()) {
         m_consoleEdit->appendPlainText(
-            "       Error: matiec tools not found.\n"
-            "       Expected at: " + QString(MATIEC_DIR));
-        statusBar()->showMessage("Build failed.", 4000);
+            tr("       Error: matiec tools not found.\n"
+            "       Expected at: ") + QString(MATIEC_DIR));
+        statusBar()->showMessage(tr("Build failed."), 4000);
         return;
     }
     const QString libDir = matiecDir + "/lib";
@@ -2456,58 +2563,58 @@ void MainWindow::buildProject()
     {
         QFile f(stFile);
         if (!f.open(QFile::WriteOnly | QFile::Text | QFile::Truncate)) {
-            m_consoleEdit->appendPlainText("       Error: cannot write " + stFile);
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + stFile);
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         f.write(stCode.toUtf8());
     }
 
     // ── Step 2/3: iec2iec — 语法校验 ───────────────────────────────
-    m_consoleEdit->appendPlainText("[ 2/5 ] Validating ST (iec2iec) ...");
+    m_consoleEdit->appendPlainText(tr("[ 2/5 ] Validating ST (iec2iec) ..."));
     {
         QProcess proc;
         // -p: 允许前向引用  -i: 允许无参数 POU（PROGRAM 通常无 I/O 参数）
         QStringList args = {"-p", "-i", "-I", libDir, stFile};
         proc.start(matiecDir + "/iec2iec", args);
         if (!proc.waitForFinished(30000)) {
-            m_consoleEdit->appendPlainText("       Error: iec2iec timed out.");
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: iec2iec timed out."));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         const QString errOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
         if (!errOut.isEmpty())
             m_consoleEdit->appendPlainText(errOut);
         if (proc.exitCode() != 0) {
-            m_consoleEdit->appendPlainText("       Validation FAILED.");
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Validation FAILED."));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
-        m_consoleEdit->appendPlainText("       OK");
+        m_consoleEdit->appendPlainText(tr("       OK"));
     }
 
     // ── Step 3/5: iec2c — 编译 ST → C ──────────────────────────────
-    m_consoleEdit->appendPlainText("[ 3/5 ] Compiling to C (iec2c) ...");
+    m_consoleEdit->appendPlainText(tr("[ 3/5 ] Compiling to C (iec2c) ..."));
     {
         QProcess proc;
         QStringList args = {"-p", "-i", "-I", libDir, "-T", outDir, stFile};
         proc.start(matiecDir + "/iec2c", args);
         if (!proc.waitForFinished(30000)) {
-            m_consoleEdit->appendPlainText("       Error: iec2c timed out.");
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: iec2c timed out."));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         const QString errOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
         if (!errOut.isEmpty())
             m_consoleEdit->appendPlainText(errOut);
         if (proc.exitCode() != 0) {
-            m_consoleEdit->appendPlainText("       Compilation FAILED.");
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Compilation FAILED."));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
     }
 
-    m_consoleEdit->appendPlainText("       OK");
+    m_consoleEdit->appendPlainText(tr("       OK"));
 
     quint64 scanNs=0;
     for(const auto& name:QDir(outDir).entryList({"*.c"},QDir::Files)){
@@ -2515,7 +2622,7 @@ void MainWindow::buildProject()
         const auto match=QRegularExpression("common_ticktime__\\s*=\\s*(\\d+)").match(QString::fromUtf8(source.readAll()));
         if(match.hasMatch()){scanNs=match.captured(1).toULongLong();break;}
     }
-    if(!scanNs || scanNs%1000000 || scanNs/1000000>65535){m_consoleEdit->appendPlainText("Runtime requires an integral scan period from 1 to 65535 ms");return;}
+    if(!scanNs || scanNs%1000000 || scanNs/1000000>65535){m_consoleEdit->appendPlainText(tr("Runtime requires an integral scan period from 1 to 65535 ms"));return;}
     const QString target = m_project->targetType;  // "Linux" / "Mac" / "Embedded"
 
     QStringList iecSources;
@@ -2571,9 +2678,9 @@ void MainWindow::buildProject()
     const QString driverDir = findDriverDir(m_project->driver, target);
     if (driverDir.isEmpty()) {
         m_consoleEdit->appendPlainText(
-            QString("       Error: no driver found for target \"%1\".\n"
+            tr("       Error: no driver found for target \"%1\".\n"
                     "       Expected in: %2").arg(target, QString(DRIVERS_DIR)));
-        statusBar()->showMessage("Build failed.", 4000);
+        statusBar()->showMessage(tr("Build failed."), 4000);
         return;
     }
 
@@ -2582,23 +2689,23 @@ void MainWindow::buildProject()
     {
         QFile driverFile(driverDir + "/driver.json");
         if (!driverFile.open(QFile::ReadOnly)) {
-            m_consoleEdit->appendPlainText("       Error: cannot read driver.json at " + driverDir);
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: cannot read driver.json at ") + driverDir);
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         QJsonParseError err;
         QJsonDocument doc = QJsonDocument::fromJson(driverFile.readAll(), &err);
         if (doc.isNull()) {
-            m_consoleEdit->appendPlainText("       Error: driver.json parse error: " + err.errorString());
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: driver.json parse error: ") + err.errorString());
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         driver  = doc.object();
         const auto supported = driver["mode"];
         const bool supports = supported.isArray() ? supported.toArray().contains(m_project->mode) : supported.toString()==m_project->mode;
         if (!supports) {
-            m_consoleEdit->appendPlainText(QString("Error: target %1 does not support %2").arg(driver["name"].toString(),m_project->mode));
-            statusBar()->showMessage("Build failed: unsupported target mode.",4000); return;
+            m_consoleEdit->appendPlainText(tr("Error: target %1 does not support %2").arg(driver["name"].toString(),m_project->mode));
+            statusBar()->showMessage(tr("Build failed: unsupported target mode."),4000); return;
         }
         // 根据项目编译模式（NCC/XCODE）读取对应的 compiler 子节
         const QString modeKey = m_project->mode.toLower(); // "ncc" or "xcode"
@@ -2617,26 +2724,26 @@ void MainWindow::buildProject()
         const QString wasiSdkDir = findWasiSdkDir();
         if (wasiSdkDir.isEmpty()) {
             m_consoleEdit->appendPlainText(
-                "       Error: WASI-SDK not found.\n"
+                tr("       Error: WASI-SDK not found.\n"
                 "       Run python3 editor/tools/install_wasi_sdk.py, or set WASI_SDK_DIR.\n"
                 "       Default installation:\n"
-                "       " + QString(WASI_SDK_DIR));
-            statusBar()->showMessage("Build failed.", 4000);
+                "       ") + QString(WASI_SDK_DIR));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         m_consoleEdit->appendPlainText(QString("       WASI-SDK: %1").arg(wasiSdkDir));
 
         // Step 4/5: 读取 WASM wrapper 模板
-        m_consoleEdit->appendPlainText("[ 4/5 ] Generating WASM wrapper from driver template ...");
-        m_consoleEdit->appendPlainText(QString("       Driver: %1  [XCODE]").arg(driver["name"].toString()));
+        m_consoleEdit->appendPlainText(tr("[ 4/5 ] Generating WASM wrapper from driver template ..."));
+        m_consoleEdit->appendPlainText(tr("       Driver: %1  [XCODE]").arg(driver["name"].toString()));
 
         const QString templatePath = driverDir + "/" + compObj["template"].toString();
         QString wrapperContent;
         {
             QFile tmpl(templatePath);
             if (!tmpl.open(QFile::ReadOnly | QFile::Text)) {
-                m_consoleEdit->appendPlainText("       Error: cannot read template: " + templatePath);
-                statusBar()->showMessage("Build failed.", 4000);
+                m_consoleEdit->appendPlainText(tr("       Error: cannot read template: ") + templatePath);
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
             wrapperContent = QString::fromUtf8(tmpl.readAll());
@@ -2650,13 +2757,13 @@ void MainWindow::buildProject()
         {
             QFile f(wrapperFile);
             if (!f.open(QFile::WriteOnly | QFile::Text | QFile::Truncate)) {
-                m_consoleEdit->appendPlainText("       Error: cannot write wrapper file.");
-                statusBar()->showMessage("Build failed.", 4000);
+                m_consoleEdit->appendPlainText(tr("       Error: cannot write wrapper file."));
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
             f.write(wrapperContent.toUtf8());
         }
-        m_consoleEdit->appendPlainText("       OK");
+        m_consoleEdit->appendPlainText(tr("       OK"));
 
         const QString ioFile = buildDir + "/plc_io.c";
         try {
@@ -2666,11 +2773,11 @@ void MainWindow::buildProject()
             QFile io(ioFile);
             if(!io.open(QIODevice::WriteOnly|QIODevice::Truncate) || io.write(code.toUtf8())!=code.toUtf8().size()) throw QString("Cannot write XCODE I/O bindings");
         } catch(const QString& error) {
-            m_consoleEdit->appendPlainText("Error: "+error); return;
+            m_consoleEdit->appendPlainText(tr("Error: ")+error); return;
         }
 
         // Step 5/5: wasi-clang → .wasm
-        m_consoleEdit->appendPlainText("[ 5/5 ] Compiling to WASM (wasi-clang) ...");
+        m_consoleEdit->appendPlainText(tr("[ 5/5 ] Compiling to WASM (wasi-clang) ..."));
         {
             const QString wasiClang   = wasiSdkDir + "/bin/clang";
             const QString wasiSysroot = wasiSdkDir + "/share/wasi-sysroot";
@@ -2713,8 +2820,8 @@ void MainWindow::buildProject()
 
             proc.start(wasiClang, args);
             if (!proc.waitForFinished(60000)) {
-                m_consoleEdit->appendPlainText("       Error: wasi-clang timed out.");
-                statusBar()->showMessage("Build failed.", 4000);
+                m_consoleEdit->appendPlainText(tr("       Error: wasi-clang timed out."));
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
             const QString ccOut = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
@@ -2722,8 +2829,8 @@ void MainWindow::buildProject()
             if (!ccOut.isEmpty()) m_consoleEdit->appendPlainText(ccOut);
             if (!ccErr.isEmpty()) m_consoleEdit->appendPlainText(ccErr);
             if (proc.exitStatus()!=QProcess::NormalExit || proc.exitCode() != 0) {
-                m_consoleEdit->appendPlainText("       WASM compilation FAILED.");
-                statusBar()->showMessage("Build failed.", 4000);
+                m_consoleEdit->appendPlainText(tr("       WASM compilation FAILED."));
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
         }
@@ -2732,19 +2839,19 @@ void MainWindow::buildProject()
         {
             QFile wasmIn(wasmFile);
             if (!wasmIn.open(QFile::ReadOnly)) {
-                m_consoleEdit->appendPlainText("       Error: cannot read WASM output.");
-                statusBar()->showMessage("Build failed.", 4000);
+                m_consoleEdit->appendPlainText(tr("       Error: cannot read WASM output."));
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
             const QByteArray wasmBytes = wasmIn.readAll();
             if(wasmBytes.left(8)!=QByteArray::fromHex("0061736d01000000")) {
-                m_consoleEdit->appendPlainText("Error: compiler did not produce valid WASM bytecode"); return;
+                m_consoleEdit->appendPlainText(tr("Error: compiler did not produce valid WASM bytecode")); return;
             }
 
             QFile imageOut(imageFile);
             if (!imageOut.open(QFile::WriteOnly | QFile::Truncate)) {
-                m_consoleEdit->appendPlainText("       Error: cannot write XCODE download image.");
-                statusBar()->showMessage("Build failed.", 4000);
+                m_consoleEdit->appendPlainText(tr("       Error: cannot write XCODE download image."));
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
             QDataStream ds(&imageOut);
@@ -2760,19 +2867,19 @@ void MainWindow::buildProject()
         const qint64 maxImageSize = compObj["max_image_bytes"].toInteger(qint64(memMap["user_flash_size_kb"].toInt(0))*1024);
         if (maxImageSize > 0 && imageSize > maxImageSize) {
             m_consoleEdit->appendPlainText(
-                QString("       Error: XCODE image too large: %1 bytes / %2 max")
+                tr("       Error: XCODE image too large: %1 bytes / %2 max")
                     .arg(imageSize).arg(maxImageSize));
-            statusBar()->showMessage("Build failed: output too large.", 4000);
+            statusBar()->showMessage(tr("Build failed: output too large."), 4000);
             return;
         }
 
         m_lastBuildOutput = imageFile;m_lastBuildIdentity=DebugSymbols::fingerprint(m_project);
         m_consoleEdit->appendPlainText("─────────────────────────────────────────");
         m_consoleEdit->appendPlainText(
-            QString("[ Build ] SUCCESS  -->  %1  (%2 bytes, wasm %3 bytes)")
+            tr("[ Build ] SUCCESS  -->  %1  (%2 bytes, wasm %3 bytes)")
             .arg(QFileInfo(imageFile).fileName()).arg(imageSize).arg(wasmSize));
         statusBar()->showMessage(
-            QString("Build complete -- %1 (%2 bytes)")
+            tr("Build complete -- %1 (%2 bytes)")
             .arg(QFileInfo(imageFile).fileName()).arg(imageSize), 5000);
         return;
     }
@@ -2782,16 +2889,16 @@ void MainWindow::buildProject()
     // ─────────────────────────────────────────────────────────────────
 
     // Step 4/5: 读取 wrapper 模板，写入构建目录
-    m_consoleEdit->appendPlainText("[ 4/5 ] Generating wrapper from driver template ...");
-    m_consoleEdit->appendPlainText(QString("       Driver: %1  [NCC]").arg(driver["name"].toString()));
+    m_consoleEdit->appendPlainText(tr("[ 4/5 ] Generating wrapper from driver template ..."));
+    m_consoleEdit->appendPlainText(tr("       Driver: %1  [NCC]").arg(driver["name"].toString()));
 
     const QString templatePath = driverDir + "/" + compObj["template"].toString();
     QString wrapperContent;
     {
         QFile tmpl(templatePath);
         if (!tmpl.open(QFile::ReadOnly | QFile::Text)) {
-            m_consoleEdit->appendPlainText("       Error: cannot read template: " + templatePath);
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: cannot read template: ") + templatePath);
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         wrapperContent = QString::fromUtf8(tmpl.readAll());
@@ -2800,7 +2907,7 @@ void MainWindow::buildProject()
 
     if (compObj["runtime_module"].toBool() || m_project->driver == "lpc824") {
         QFile locations(outDir + "/LOCATED_VARIABLES.h");
-        if (!locations.open(QFile::ReadOnly)) { m_consoleEdit->appendPlainText("Cannot read located variables"); return; }
+        if (!locations.open(QFile::ReadOnly)) { m_consoleEdit->appendPlainText(tr("Cannot read located variables")); return; }
         try {
             const auto io = xcodeIoSource(QString::fromUtf8(locations.readAll()), compObj["di_count"].toInt(4), compObj["do_count"].toInt(4), false);
             const auto ioPath = buildDir + "/plc_io.c";
@@ -2815,19 +2922,19 @@ void MainWindow::buildProject()
     {
         QFile f(wrapperFile);
         if (!f.open(QFile::WriteOnly | QFile::Text | QFile::Truncate)) {
-            m_consoleEdit->appendPlainText("       Error: cannot write wrapper file.");
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: cannot write wrapper file."));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         f.write(wrapperContent.toUtf8());
     }
-    m_consoleEdit->appendPlainText("       OK");
+    m_consoleEdit->appendPlainText(tr("       OK"));
 
     // Step 5/5: 编译
     const QString cc      = compObj["cc"].toString("gcc");
     const QString elfFile = buildDir + "/" + outputName + outputSuffix;
     m_consoleEdit->appendPlainText(
-        QString("[ 5/5 ] Compiling for \"%1\" (%2) ...").arg(target, cc));
+        tr("[ 5/5 ] Compiling for \"%1\" (%2) ...").arg(target, cc));
     {
         QProcess proc;
         QStringList args;
@@ -2868,8 +2975,8 @@ void MainWindow::buildProject()
 
         proc.start(cc, args);
         if (!proc.waitForFinished(60000)) {
-            m_consoleEdit->appendPlainText("       Error: compiler timed out.");
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Error: compiler timed out."));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
         const QString ccOut = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
@@ -2877,8 +2984,8 @@ void MainWindow::buildProject()
         if (!ccOut.isEmpty()) m_consoleEdit->appendPlainText(ccOut);
         if (!ccErr.isEmpty()) m_consoleEdit->appendPlainText(ccErr);
         if (proc.exitCode() != 0) {
-            m_consoleEdit->appendPlainText("       Compilation FAILED.");
-            statusBar()->showMessage("Build failed.", 4000);
+            m_consoleEdit->appendPlainText(tr("       Compilation FAILED."));
+            statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
     }
@@ -2897,19 +3004,19 @@ void MainWindow::buildProject()
         const QString binFile   = buildDir + "/" + outputName + binSuffix;
 
         m_consoleEdit->appendPlainText(
-            QString("       Post-build: %1 -O %2 ...").arg(objcopy, format));
+            tr("       Post-build: %1 -O %2 ...").arg(objcopy, format));
         {
             QProcess proc;
             proc.start(objcopy, {"-O", format, elfFile, binFile});
             if (!proc.waitForFinished(15000)) {
-                m_consoleEdit->appendPlainText("       Error: " + objcopy + " timed out.");
-                statusBar()->showMessage("Build failed.", 4000);
+                m_consoleEdit->appendPlainText(tr("       Error: ") + objcopy + " timed out.");
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
             if (proc.exitCode() != 0) {
                 const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
                 m_consoleEdit->appendPlainText("       " + objcopy + " FAILED: " + err);
-                statusBar()->showMessage("Build failed.", 4000);
+                statusBar()->showMessage(tr("Build failed."), 4000);
                 return;
             }
         }
@@ -2920,9 +3027,9 @@ void MainWindow::buildProject()
         qint64 maxSz = pb["max_size_bytes"].toInteger(0);
         if (maxSz > 0 && sz > maxSz) {
             m_consoleEdit->appendPlainText(
-                QString("       Error: output too large: %1 bytes / %2 max")
+                tr("       Error: output too large: %1 bytes / %2 max")
                     .arg(sz).arg(maxSz));
-            statusBar()->showMessage("Build failed: output too large.", 4000);
+            statusBar()->showMessage(tr("Build failed: output too large."), 4000);
             return;
         }
         QString sizeStr = maxSz > 0
@@ -2934,10 +3041,10 @@ void MainWindow::buildProject()
 
     m_consoleEdit->appendPlainText("─────────────────────────────────────────");
     m_consoleEdit->appendPlainText(
-        QString("[ Build ] SUCCESS  -->  %1").arg(finalOutput));
+        tr("[ Build ] SUCCESS  -->  %1").arg(finalOutput));
     m_lastBuildOutput = finalOutput;m_lastBuildIdentity=DebugSymbols::fingerprint(m_project);
     statusBar()->showMessage(
-        QString("Build complete -- %1").arg(QFileInfo(finalOutput).fileName()), 5000);
+        tr("Build complete -- %1").arg(QFileInfo(finalOutput).fileName()), 5000);
 }
 
 // ============================================================
@@ -2946,23 +3053,23 @@ void MainWindow::buildProject()
 void MainWindow::downloadProject()
 {
     if (m_plcUri.isEmpty()) {
-        QMessageBox::information(this, "Download", "Please connect to a PLC before downloading.");
-        statusBar()->showMessage("Not connected to PLC.", 3000);
+        QMessageBox::information(this, tr("Download"), tr("Please connect to a PLC before downloading."));
+        statusBar()->showMessage(tr("Not connected to PLC."), 3000);
         return;
     }
 
     if (m_plcUri == "SIM://SmartSim") {
         if (!m_project) {
-            QMessageBox::warning(this, "SmartSim", "Please create or open a project first.");
+            QMessageBox::warning(this, "SmartSim", tr("Please create or open a project first."));
             return;
         }
         if (m_project->filePath.isEmpty()) {
-            QMessageBox::warning(this, "SmartSim", "Please save the project before downloading to simulation.");
+            QMessageBox::warning(this, "SmartSim", tr("Please save the project before downloading to simulation."));
             return;
         }
 
         if (!m_projectManager->saveProject()) {
-            statusBar()->showMessage("Save failed or cancelled; download stopped.", 5000);
+            statusBar()->showMessage(tr("Save failed or cancelled; download stopped."), 5000);
             return;
         }
 
@@ -2971,14 +3078,14 @@ void MainWindow::downloadProject()
         if (!m_smartSimWindow)
             return;
 
-        statusBar()->showMessage("Downloading program to SmartSim...", 3000);
+        statusBar()->showMessage(tr("Downloading program to SmartSim..."), 3000);
         if (m_smartSimWindow->downloadProgram()) {
             setPlcConnState(PlcConnState::Connected);
             setPlcRunState(PlcRunState::Stopped);
-            statusBar()->showMessage("Program downloaded to SmartSim.", 3000);
+            statusBar()->showMessage(tr("Program downloaded to SmartSim."), 3000);
         } else {
             setPlcRunState(PlcRunState::Error);
-            statusBar()->showMessage("SmartSim download failed.", 5000);
+            statusBar()->showMessage(tr("SmartSim download failed."), 5000);
         }
         return;
     }
@@ -3004,7 +3111,7 @@ void MainWindow::downloadProject()
     if (m_project && !m_project->isDirty() && m_lastBuildIdentity==DebugSymbols::fingerprint(m_project) && !m_lastBuildOutput.isEmpty() && QFileInfo::exists(m_lastBuildOutput)) {
         dlg.setBinaryPath(m_lastBuildOutput);
     } else {
-        statusBar()->showMessage("No matching build output. Build the current project or select a matching binary.", 5000);
+        statusBar()->showMessage(tr("No matching build output. Build the current project or select a matching binary."), 5000);
     }
     dlg.exec(); }
     m_deviceFingerprint=DebugSymbols::fingerprint(m_project);
@@ -3032,8 +3139,8 @@ void MainWindow::installDriverCab(const QString& cabPath)
     // ── 打开文件 ──────────────────────────────────────────────
     QFile f(cabPath);
     if (!f.open(QFile::ReadOnly)) {
-        QMessageBox::critical(this, "Driver Install",
-            "Cannot open file:\n" + cabPath);
+        QMessageBox::critical(this, tr("Driver Install"),
+            tr("Cannot open file:\n") + cabPath);
         return;
     }
 
@@ -3043,8 +3150,8 @@ void MainWindow::installDriverCab(const QString& cabPath)
     // ── 校验 Magic ────────────────────────────────────────────
     char magic[4] = {};
     if (ds.readRawData(magic, 4) != 4 || QByteArray(magic, 4) != "TZDR") {
-        QMessageBox::critical(this, "Driver Install",
-            "Not a valid TiZi driver package.\n(Bad magic bytes)");
+        QMessageBox::critical(this, tr("Driver Install"),
+            tr("Not a valid TiZi driver package.\n(Bad magic bytes)"));
         return;
     }
 
@@ -3052,8 +3159,8 @@ void MainWindow::installDriverCab(const QString& cabPath)
     quint8 version = 0;
     ds >> version;
     if (version != 1) {
-        QMessageBox::critical(this, "Driver Install",
-            QString("Unsupported package version: %1\n"
+        QMessageBox::critical(this, tr("Driver Install"),
+            tr("Unsupported package version: %1\n"
                     "Please update TiZi to install this driver.").arg(version));
         return;
     }
@@ -3064,15 +3171,15 @@ void MainWindow::installDriverCab(const QString& cabPath)
     QByteArray manifestBytes(static_cast<int>(manifestLen), '\0');
     if (ds.readRawData(manifestBytes.data(), static_cast<int>(manifestLen))
             != static_cast<int>(manifestLen)) {
-        QMessageBox::critical(this, "Driver Install",
-            "Corrupted package (manifest read error).");
+        QMessageBox::critical(this, tr("Driver Install"),
+            tr("Corrupted package (manifest read error)."));
         return;
     }
     QJsonParseError jerr;
     QJsonDocument manifestDoc = QJsonDocument::fromJson(manifestBytes, &jerr);
     if (manifestDoc.isNull()) {
-        QMessageBox::critical(this, "Driver Install",
-            "Corrupted package (bad manifest JSON):\n" + jerr.errorString());
+        QMessageBox::critical(this, tr("Driver Install"),
+            tr("Corrupted package (bad manifest JSON):\n") + jerr.errorString());
         return;
     }
     const QJsonObject manifest  = manifestDoc.object();
@@ -3090,8 +3197,8 @@ void MainWindow::installDriverCab(const QString& cabPath)
         modeStr = manifest["mode"].toString();
 
     if (dirName.isEmpty()) {
-        QMessageBox::critical(this, "Driver Install",
-            "Corrupted package (missing dir_name in manifest).");
+        QMessageBox::critical(this, tr("Driver Install"),
+            tr("Corrupted package (missing dir_name in manifest)."));
         return;
     }
 
@@ -3104,7 +3211,7 @@ void MainWindow::installDriverCab(const QString& cabPath)
     const QString installDir  = installBase + "/" + dirName;
 
     QString confirmMsg =
-        QString("Install driver:\n\n"
+        tr("Install driver:\n\n"
                 "  Name:  %1\n"
                 "  Mode:  %2\n"
                 "  Files: %3\n\n"
@@ -3117,7 +3224,7 @@ void MainWindow::installDriverCab(const QString& cabPath)
     if (!description.isEmpty())
         confirmMsg.prepend(description + "\n\n");
 
-    const auto btn = QMessageBox::question(this, "Install Driver", confirmMsg);
+    const auto btn = QMessageBox::question(this, tr("Install Driver"), confirmMsg);
     if (btn != QMessageBox::Yes)
         return;
 
@@ -3140,16 +3247,16 @@ void MainWindow::installDriverCab(const QString& cabPath)
         // 防止路径穿越（path traversal）
         const QString fullPath = QDir::cleanPath(installDir + "/" + relPath);
         if (!fullPath.startsWith(installDir)) {
-            QMessageBox::critical(this, "Driver Install",
-                QString("Security: illegal path in package: %1").arg(relPath));
+            QMessageBox::critical(this, tr("Driver Install"),
+                tr("Security: illegal path in package: %1").arg(relPath));
             return;
         }
 
         QDir().mkpath(QFileInfo(fullPath).absolutePath());
         QFile outFile(fullPath);
         if (!outFile.open(QFile::WriteOnly | QFile::Truncate)) {
-            QMessageBox::critical(this, "Driver Install",
-                "Failed to write file:\n" + fullPath);
+            QMessageBox::critical(this, tr("Driver Install"),
+                tr("Failed to write file:\n") + fullPath);
             return;
         }
         outFile.write(data);
@@ -3158,14 +3265,14 @@ void MainWindow::installDriverCab(const QString& cabPath)
 
     // ── 安装成功 ──────────────────────────────────────────────
     m_consoleEdit->appendPlainText(
-        QString("[ Driver ] Installed \"%1\"  →  %2  (%3 files)")
+        tr("[ Driver ] Installed \"%1\"  →  %2  (%3 files)")
         .arg(driverName, installDir).arg(extracted));
     m_consoleTabs->setCurrentWidget(m_consoleEdit);
     statusBar()->showMessage(
-        QString("Driver \"%1\" installed.").arg(driverName), 4000);
+        tr("Driver \"%1\" installed.").arg(driverName), 4000);
 
-    QMessageBox::information(this, "Driver Install",
-        QString("Driver \"%1\" installed successfully.\n\n"
+    QMessageBox::information(this, tr("Driver Install"),
+        tr("Driver \"%1\" installed successfully.\n\n"
                 "Location: %2\n"
                 "Files: %3\n\n"
                 "Reopen Project Settings to use the new driver.")
@@ -3215,7 +3322,7 @@ void MainWindow::setupStatusBar()
     connLay->addWidget(m_connLed);
 
     // 文字
-    m_connLabel = new QLabel("Disconnected");
+    m_connLabel = new QLabel;
     m_connLabel->setMinimumWidth(100);
     connLay->addWidget(m_connLabel);
 
@@ -3251,7 +3358,7 @@ void MainWindow::setupStatusBar()
     m_stateLed->setStyleSheet(ledStyle("#888888"));
     stateLay->addWidget(m_stateLed);
 
-    m_stateLabel = new QLabel("Unknown");
+    m_stateLabel = new QLabel;
     m_stateLabel->setMinimumWidth(70);
     stateLay->addWidget(m_stateLabel);
 
@@ -3263,20 +3370,34 @@ void MainWindow::setupStatusBar()
     // 初始状态
     setPlcConnState(PlcConnState::Disconnected);
     setPlcRunState(PlcRunState::Unknown);
+    connect(&UiLanguage::instance(), &UiLanguage::changed, this, [this] {
+        updateConnectionText();
+        setPlcRunState(m_runState);
+        for (auto* button : findChildren<QPushButton*>())
+            if (button->property("debugCapability").isValid() && !button->toolTip().isEmpty())
+                button->setToolTip(tr("Unavailable for the current connection or program"));
+    });
+}
+
+// A language switch must not reconnect the PLC or reset debug controls.
+void MainWindow::updateConnectionText()
+{
+    const bool connected = m_connState == PlcConnState::Connected;
+    const bool connecting = m_connState == PlcConnState::Connecting;
+    m_connLabel->setText(connected ? tr("Connected") : connecting ? tr("Connecting…") : tr("Disconnected"));
+    const auto label = connected ? tr("Disconnect from PLC") : connecting ? tr("Connecting…") : tr("Connect to PLC");
+    m_aConnect->setText(label);
+    m_aConnect->setToolTip(label);
 }
 
 // ── 更新连接状态 LED + 文字 ───────────────────────────────────
 void MainWindow::setPlcConnState(PlcConnState state)
 {
     m_connState = state;
-    struct { const char* color; const char* text; } cfg[] = {
-        { "#888888", "Disconnected" },   // Disconnected
-        { "#FFC107", "Connecting…"  },   // Connecting
-        { "#4CAF50", "Connected"    },   // Connected
-    };
-    int i = static_cast<int>(state);
-    m_connLed->setStyleSheet(ledStyle(cfg[i].color));
-    m_connLabel->setText(cfg[i].text);
+    updateConnectionText();
+    const char* color = state == PlcConnState::Connected ? "#4CAF50" :
+                        state == PlcConnState::Connecting ? "#FFC107" : "#888888";
+    m_connLed->setStyleSheet(ledStyle(color));
 
     // URI 仅在已连接时显示
     if (state == PlcConnState::Connected && !m_plcUri.isEmpty()) {
@@ -3293,11 +3414,7 @@ void MainWindow::setPlcConnState(PlcConnState state)
         online->setChecked(connected);
         online->setEnabled(!connecting);
     }
-    // Menu, toolbar and Ctrl+D share the same action.
-    const QString label = connected ? "Disconnect from PLC" : connecting ? "Connecting…" : "Connect to PLC";
-    m_aConnect->setText(label);
     m_aConnect->setIcon(makeLdIcon(connected ? "disconnect" : "connect"));
-    m_aConnect->setToolTip(label);
     m_aConnect->setEnabled(!connecting);
     const bool sim = m_plcUri == "SIM://SmartSim";
     m_plcControls->setEnabled(connected && (!sim || (m_smartSimWindow && m_smartSimWindow->programReady())));
@@ -3314,12 +3431,12 @@ void MainWindow::setPlcConnState(PlcConnState state)
 void MainWindow::setPlcRunState(PlcRunState state)
 {
     m_runState = state;
-    struct { const char* color; const char* text; } cfg[] = {
-        { "#888888", "Unknown" },   // Unknown
-        { "#FF7043", "Stopped" },   // Stopped
-        { "#4CAF50", "Running" },   // Running
-        { "#FFC107", "Paused"  },   // Paused
-        { "#F44336", "Error"   },   // Error
+    struct { const char* color; QString text; } cfg[] = {
+        { "#888888", tr("Unknown") },   // Unknown
+        { "#FF7043", tr("Stopped") },   // Stopped
+        { "#4CAF50", tr("Running") },   // Running
+        { "#FFC107", tr("Paused")  },   // Paused
+        { "#F44336", tr("Error")   },   // Error
     };
     int i = static_cast<int>(state);
     m_stateLed->setStyleSheet(ledStyle(cfg[i].color));
@@ -3349,8 +3466,8 @@ void MainWindow::connectToPlc()
     if (m_connState == PlcConnState::Connected) {
         // 已连接 → 断开
         int ret = QMessageBox::question(
-            this, "Disconnect",
-            QString("Disconnect from %1?").arg(
+            this, tr("Disconnect"),
+            tr("Disconnect from %1?").arg(
                 m_plcUri.isEmpty() ? "PLC" : m_plcUri),
             QMessageBox::Yes | QMessageBox::No);
         if (ret == QMessageBox::Yes) {
@@ -3361,21 +3478,21 @@ void MainWindow::connectToPlc()
             m_plcUri.clear();updateDebuggerValues({});
             setPlcConnState(PlcConnState::Disconnected);
             setPlcRunState(PlcRunState::Unknown);
-            statusBar()->showMessage("Disconnected from PLC.",3000);
+            statusBar()->showMessage(tr("Disconnected from PLC."),3000);
         }
         return;
     }
 
     // 未连接 → 弹出连接对话框
     QDialog dlg(this);
-    dlg.setWindowTitle("Connect to PLC");
+    dlg.setWindowTitle(tr("Connect to PLC"));
     dlg.setFixedWidth(380);
 
     QFormLayout form(&dlg);
 
     auto* targetCombo = new QComboBox(&dlg);
-    targetCombo->addItem("SmartSim (PC Simulation)", "sim");
-    targetCombo->addItem("Custom PLC URI", "uri");
+    targetCombo->addItem(tr("SmartSim (PC Simulation)"), "sim");
+    targetCombo->addItem(tr("Custom PLC URI"), "uri");
     form.addRow("PLC:", targetCombo);
 
     const QString defaultUri =
@@ -3414,7 +3531,7 @@ void MainWindow::connectToPlc()
     const QString uri = uriEdit->text().trimmed();
     if (uri.isEmpty()) return;
 
-    if(!m_project || m_project->isDirty() || DebugSymbols::fingerprint(m_project).isEmpty()){statusBar()->showMessage("Save the current project before connecting",5000);return;}
+    if(!m_project || m_project->isDirty() || DebugSymbols::fingerprint(m_project).isEmpty()){statusBar()->showMessage(tr("Save the current project before connecting"),5000);return;}
     m_plcUri = uri;
 
     if(m_smartSimWindow)m_smartSimWindow->close();
@@ -3469,11 +3586,11 @@ void MainWindow::zoomFit()
 void MainWindow::updateWindowTitle()
 {
     if (!m_project) {
-        setWindowTitle("TiZi PLC Editor");
+        setWindowTitle(tr("TiZi PLC Editor"));
         return;
     }
     const QString dirty = m_project->isDirty() ? " *" : "";
-    setWindowTitle(QString("%1%2 — TiZi PLC Editor")
+    setWindowTitle(tr("%1%2 — TiZi PLC Editor")
                        .arg(m_project->projectName)
                        .arg(dirty));
 }
@@ -3536,7 +3653,7 @@ void MainWindow::setDebugCapabilities(bool symbolic,bool step,bool reset,bool co
     for(auto* button:findChildren<QPushButton*>()) {
         const auto capability=button->property("debugCapability").toString();if(capability.isEmpty())continue;
         const bool enabled=capability=="symbolic"?symbolic:capability=="step"?step:capability=="reset"?reset:capability=="condition"?condition:m_plcControls->isEnabled();
-        button->setEnabled(enabled);button->setToolTip(enabled?QString():"Unavailable for the current connection or program");
+        button->setEnabled(enabled);button->setToolTip(enabled?QString():tr("Unavailable for the current connection or program"));
     }
 }
 
@@ -3557,10 +3674,10 @@ void MainWindow::refreshGraphDebug() {
 }
 void MainWindow::configurePauseCondition() {
     const auto name=selectedDebuggerVariable();if(name.isEmpty())return;
-    bool accepted;const auto op=QInputDialog::getItem(this,"Pause condition","Operator",{"==","!=",">",">=","<","<=","Clear condition"},0,false,&accepted);if(!accepted)return;
-    if(op=="Clear condition"){if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setPauseCondition({}, {}, {});else if(m_deviceDebug)m_deviceDebug->setPauseCondition({}, {}, {});return;}
-    const auto text=QInputDialog::getText(this,"Pause condition",name+" (TIME/DATE/TOD/DT: nanoseconds or T#... for TIME)",QLineEdit::Normal,{},&accepted);if(!accepted)return;
+    bool accepted;const auto op=QInputDialog::getItem(this,tr("Pause condition"),tr("Operator"),{"==","!=",">",">=","<","<=",tr("Clear condition")},0,false,&accepted);if(!accepted)return;
+    if(op==tr("Clear condition")){if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setPauseCondition({}, {}, {});else if(m_deviceDebug)m_deviceDebug->setPauseCondition({}, {}, {});return;}
+    const auto text=QInputDialog::getText(this,tr("Pause condition"),name+tr(" (TIME/DATE/TOD/DT: nanoseconds or T#... for TIME)"),QLineEdit::Normal,{},&accepted);if(!accepted)return;
     QString type;for(const auto& v:m_lastDebugValues)if(v.name==name)type=v.type;
-    bool valid;const auto value=parseDebugForceValue(type,text,&valid);if(!valid){appendPlcLog("Invalid condition value");return;}
+    bool valid;const auto value=parseDebugForceValue(type,text,&valid);if(!valid){appendPlcLog(tr("Invalid condition value"));return;}
     if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setPauseCondition(name,op,value);else if(m_deviceDebug)m_deviceDebug->setPauseCondition(name,op,value);
 }

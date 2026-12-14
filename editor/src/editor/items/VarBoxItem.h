@@ -1,4 +1,5 @@
 #pragma once
+#include "../../app/UiLanguage.h"
 #include "BaseItem.h"
 #include "../../utils/UndoStack.h"
 #include <QString>
@@ -20,7 +21,7 @@ public:
                         QGraphicsItem* parent = nullptr)
         : BaseItem(parent), m_expr(expression), m_role(role)
     {
-        setToolTip("Variable — Double-click to edit");
+        UiLanguage::bind(this, [this] { setToolTip(tr("Variable — Double-click to edit")); });
     }
 
     // 设置从 PLCopen XML 读取的实际像素尺寸（已乘 kScale）
@@ -69,8 +70,8 @@ public:
     void editProperties() override {
         bool ok;
         const QString text = QInputDialog::getText(
-            nullptr, "Edit Variable",
-            "Expression:", QLineEdit::Normal, m_expr, &ok);
+            nullptr, tr("Edit Variable"),
+            tr("Expression:"), QLineEdit::Normal, m_expr, &ok);
         if (ok && !text.isEmpty())
             editItemText(this, m_expr, text, [this](const QString& value) { setExpression(value); });
     }
