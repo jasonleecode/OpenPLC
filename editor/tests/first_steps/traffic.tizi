@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.plcopen.org/xml/tc6_0201">
   <fileHeader author="" companyName="Beremiz" creationDateTime="2012-09-04T16:16:33" productName="Unnamed" productVersion="1"/>
-  <contentHeader comment="" modificationDateTime="2026-07-15T07:42:41" name="traffic_lights">
+  <contentHeader comment="" modificationDateTime="2026-11-04T17:57:28" name="traffic_lights">
     <coordinateInfo>
       <fbd>
         <scaling x="0" y="0"/>
@@ -755,7 +755,6 @@
                 <connection refLocalId="18">
                   <position x="569" y="625"/>
                   <position x="569" y="615"/>
-                  <position x="569" y="615"/>
                   <position x="569" y="604"/>
                 </connection>
               </connectionPointIn>
@@ -840,7 +839,9 @@
                 <connectionPointIn>
                   <connection refLocalId="48">
                     <position x="400" y="858"/>
-                    <position x="290" y="858"/>
+                    <position x="345" y="858"/>
+                    <position x="345" y="857.5"/>
+                    <position x="290" y="857.5"/>
                   </connection>
                 </connectionPointIn>
               </condition>
@@ -948,7 +949,9 @@
                     <relPosition x="0" y="75"/>
                     <connection refLocalId="34">
                       <position x="308" y="1128"/>
-                      <position x="270" y="1128"/>
+                      <position x="289" y="1128"/>
+                      <position x="289" y="1128.5"/>
+                      <position x="270" y="1128.5"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -977,7 +980,7 @@
             <inVariable height="33" localId="34" negated="false" width="53">
               <position x="217" y="1112"/>
               <connectionPointOut>
-                <relPosition x="53" y="16"/>
+                <relPosition x="53" y="16.5"/>
               </connectionPointOut>
               <expression>T#2s</expression>
             </inVariable>
@@ -999,8 +1002,8 @@
                     <connection refLocalId="36">
                       <position x="459" y="1111"/>
                       <position x="427" y="1111"/>
-                      <position x="427" y="1195"/>
-                      <position x="260" y="1195"/>
+                      <position x="427" y="1197"/>
+                      <position x="260" y="1197"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -1185,20 +1188,22 @@ See below examples of all these types.]]></xhtml:p>
             <leftPowerRail height="40" localId="47" width="3">
               <position x="189" y="838"/>
               <connectionPointOut formalParameter="">
-                <relPosition x="3" y="20"/>
+                <relPosition x="3.5" y="20"/>
               </connectionPointOut>
             </leftPowerRail>
-            <contact height="15" localId="48" negated="true" width="21">
+            <contact edge="none" height="15" localId="48" negated="true" width="21">
               <position x="269" y="850"/>
               <connectionPointIn>
-                <relPosition x="0" y="8"/>
+                <relPosition x="0" y="7.5"/>
                 <connection refLocalId="47">
-                  <position x="269" y="858"/>
-                  <position x="192" y="858"/>
+                  <position x="269" y="857.5"/>
+                  <position x="230.75" y="857.5"/>
+                  <position x="230.75" y="858"/>
+                  <position x="192.5" y="858"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut>
-                <relPosition x="21" y="8"/>
+                <relPosition x="21" y="7.5"/>
               </connectionPointOut>
               <variable>SWITCH_BUTTON</variable>
             </contact>
@@ -1414,7 +1419,7 @@ You can find out or edit these IDs in Inkscape.]]></xhtml:p>
       </pou>
     </pous>
   </types>
-  <TiZiBuild cflags="" compiler="gcc" driver="" ldflags="" linker="gcc" mode="NCC" targetType="Linux"/>
+  <TiZiBuild cflags="" compiler="gcc" driver="linux" ldflags="" linker="gcc" mode="XCODE" targetType="Linux"/>
   <instances>
     <configurations>
       <configuration name="config">

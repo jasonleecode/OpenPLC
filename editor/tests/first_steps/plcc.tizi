@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:ns1="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <fileHeader author="" companyName="Beremiz" creationDateTime="2016-10-24T18:09:22" productName="Beremiz" productVersion="1"/>
-  <contentHeader comment="" modificationDateTime="2026-10-29T17:30:04" name="First Steps">
+  <contentHeader comment="" modificationDateTime="2026-11-04T17:54:40" name="First Steps">
     <coordinateInfo>
       <fbd>
         <scaling x="0" y="0"/>
@@ -65,7 +65,7 @@
         </interface>
         <body>
           <ST>
-            <xhtml:p><![CDATA[AverageVal := INT_TO_REAL(Cnt1+Cnt2+Cnt3+Cnt4+Cnt5)/InputsNumber;]]></xhtml:p>
+            <xhtml:p xmlns:xhtml="http://www.w3.org/1999/xhtml">AverageVal := INT_TO_REAL(Cnt1+Cnt2+Cnt3+Cnt4+Cnt5)/InputsNumber;</xhtml:p>
           </ST>
         </body>
       </pou>
@@ -307,13 +307,15 @@ If reset is False, counter is incremented every cycle.
               <expression>Reset</expression>
             </inVariable>
             <block executionOrderId="0" height="470" localId="17" typeName="AverageVal" width="100">
-              <position x="514" y="28"/>
+              <position x="515" y="27.5"/>
               <inputVariables>
                 <variable formalParameter="Cnt1">
                   <connectionPointIn>
                     <relPosition x="0" y="65"/>
                     <connection refLocalId="3">
-                      <position x="514" y="93"/>
+                      <position x="515" y="92.5"/>
+                      <position x="494.5" y="92.5"/>
+                      <position x="494.5" y="93"/>
                       <position x="474" y="93"/>
                     </connection>
                   </connectionPointIn>
@@ -322,7 +324,9 @@ If reset is False, counter is incremented every cycle.
                   <connectionPointIn>
                     <relPosition x="0" y="155"/>
                     <connection refLocalId="5">
-                      <position x="514" y="183"/>
+                      <position x="515" y="182.5"/>
+                      <position x="494" y="182.5"/>
+                      <position x="494" y="183"/>
                       <position x="473" y="183"/>
                     </connection>
                   </connectionPointIn>
@@ -331,7 +335,9 @@ If reset is False, counter is incremented every cycle.
                   <connectionPointIn>
                     <relPosition x="0" y="245"/>
                     <connection refLocalId="8">
-                      <position x="514" y="273"/>
+                      <position x="515" y="272.5"/>
+                      <position x="493.5" y="272.5"/>
+                      <position x="493.5" y="273"/>
                       <position x="472" y="273"/>
                     </connection>
                   </connectionPointIn>
@@ -340,7 +346,9 @@ If reset is False, counter is incremented every cycle.
                   <connectionPointIn>
                     <relPosition x="0" y="335"/>
                     <connection refLocalId="11">
-                      <position x="514" y="363"/>
+                      <position x="515" y="362.5"/>
+                      <position x="492" y="362.5"/>
+                      <position x="492" y="363"/>
                       <position x="469" y="363"/>
                     </connection>
                   </connectionPointIn>
@@ -349,7 +357,9 @@ If reset is False, counter is incremented every cycle.
                   <connectionPointIn>
                     <relPosition x="0" y="425"/>
                     <connection refLocalId="15">
-                      <position x="514" y="453"/>
+                      <position x="515" y="452.5"/>
+                      <position x="492" y="452.5"/>
+                      <position x="492" y="453"/>
                       <position x="469" y="453"/>
                     </connection>
                   </connectionPointIn>
@@ -370,7 +380,9 @@ If reset is False, counter is incremented every cycle.
                 <relPosition x="0" y="15"/>
                 <connection formalParameter="OUT" refLocalId="17">
                   <position x="649" y="93"/>
-                  <position x="614" y="93"/>
+                  <position x="632" y="93"/>
+                  <position x="632" y="92.5"/>
+                  <position x="615" y="92.5"/>
                 </connection>
               </connectionPointIn>
               <expression>AVCnt</expression>
@@ -481,13 +493,13 @@ If reset is False, counter is incremented every cycle.
         </interface>
         <body>
           <ST>
-            <xhtml:p><![CDATA[IF Reset THEN
+            <xhtml:p xmlns:xhtml="http://www.w3.org/1999/xhtml">IF Reset THEN
   Cnt := ResetCounterValue;
 ELSE
   Cnt := Cnt + 1;
 END_IF;
 
-Out := Cnt;]]></xhtml:p>
+Out := Cnt;</xhtml:p>
           </ST>
         </body>
       </pou>
@@ -537,7 +549,7 @@ Out := Cnt;]]></xhtml:p>
                 <relPosition x="0" y="15"/>
                 <connection refLocalId="3">
                   <position x="675" y="152"/>
-                  <position x="589" y="152"/>
+                  <position x="594" y="152"/>
                 </connection>
               </connectionPointIn>
               <expression>OUT</expression>
@@ -693,6 +705,12 @@ Out := Cnt;]]></xhtml:p>
               <connectionPointOut formalParameter="">
                 <relPosition x="45" y="34"/>
               </connectionPointOut>
+              <connectionPointIn>
+                <relPosition x="45" y="0"/>
+              </connectionPointIn>
+              <connectionPointOutAction>
+                <relPosition x="90" y="17"/>
+              </connectionPointOutAction>
             </step>
             <selectionDivergence height="1" localId="2" width="431">
               <position x="70" y="86"/>
@@ -700,7 +718,7 @@ Out := Cnt;]]></xhtml:p>
                 <relPosition x="216" y="0"/>
                 <connection refLocalId="1">
                   <position x="286" y="86"/>
-                  <position x="286" y="42"/>
+                  <position x="286" y="48"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut formalParameter="">
@@ -870,7 +888,7 @@ Out := Cnt;]]></xhtml:p>
                 <relPosition x="10" y="0"/>
                 <connection refLocalId="7">
                   <position x="70" y="242"/>
-                  <position x="70" y="215"/>
+                  <position x="70" y="221"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut>
@@ -940,7 +958,7 @@ Out := Cnt;]]></xhtml:p>
         </interface>
         <body>
           <IL>
-            <xhtml:p><![CDATA[LD Reset
+            <xhtml:p xmlns:xhtml="http://www.w3.org/1999/xhtml">LD Reset
 JMPC ResetCnt
 
 (* increment counter *)
@@ -956,7 +974,7 @@ QuitFb:
 (* save results *)
 ST Cnt
 ST Out
-]]></xhtml:p>
+</xhtml:p>
           </IL>
         </body>
       </pou>
@@ -1011,8 +1029,8 @@ ST Out
                 <relPosition x="0" y="15"/>
                 <connection formalParameter="OUT" refLocalId="7">
                   <position x="409" y="102"/>
-                  <position x="388" y="102"/>
-                  <position x="367" y="102"/>
+                  <position x="409" y="102.5"/>
+                  <position x="367" y="102.5"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut>
@@ -1021,16 +1039,15 @@ ST Out
               <expression>Cnt</expression>
             </inOutVariable>
             <block executionOrderId="0" height="80" localId="4" typeName="ADD" width="67">
-              <position x="180" y="90"/>
+              <position x="182.5" y="87.5"/>
               <inputVariables>
                 <variable formalParameter="IN1">
                   <connectionPointIn>
                     <relPosition x="0" y="35"/>
                     <connection refLocalId="6">
-                      <position x="180" y="125"/>
-                      <position x="154" y="125"/>
-                      <position x="154" y="122"/>
-                      <position x="127" y="122"/>
+                      <position x="182.5" y="122.5"/>
+                      <position x="154" y="122.5"/>
+                      <position x="138.5" y="122.5"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -1038,9 +1055,11 @@ ST Out
                   <connectionPointIn>
                     <relPosition x="0" y="65"/>
                     <connection refLocalId="3">
-                      <position x="180" y="155"/>
-                      <position x="312" y="155"/>
-                      <position x="312" y="102"/>
+                      <position x="182.5" y="152.5"/>
+                      <position x="150" y="152.5"/>
+                      <position x="150" y="205"/>
+                      <position x="482" y="205"/>
+                      <position x="482" y="102"/>
                       <position x="443" y="102"/>
                     </connection>
                   </connectionPointIn>
@@ -1063,23 +1082,23 @@ ST Out
               <expression>ResetCounterValue</expression>
             </inVariable>
             <inVariable executionOrderId="0" height="30" localId="6" negated="false" width="21">
-              <position x="106" y="107"/>
+              <position x="117.5" y="107.5"/>
               <connectionPointOut>
                 <relPosition x="21" y="15"/>
               </connectionPointOut>
               <expression>1</expression>
             </inVariable>
             <block executionOrderId="0" height="80" localId="7" typeName="SEL" width="67">
-              <position x="300" y="72"/>
+              <position x="300" y="72.5"/>
               <inputVariables>
                 <variable formalParameter="G">
                   <connectionPointIn>
                     <relPosition x="0" y="30"/>
                     <connection refLocalId="9">
-                      <position x="300" y="102"/>
-                      <position x="217" y="102"/>
-                      <position x="217" y="62"/>
-                      <position x="134" y="62"/>
+                      <position x="300" y="102.5"/>
+                      <position x="217" y="102.5"/>
+                      <position x="217" y="62.5"/>
+                      <position x="136" y="62.5"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -1087,10 +1106,9 @@ ST Out
                   <connectionPointIn>
                     <relPosition x="0" y="50"/>
                     <connection formalParameter="OUT" refLocalId="4">
-                      <position x="300" y="122"/>
-                      <position x="274" y="122"/>
-                      <position x="274" y="125"/>
-                      <position x="247" y="125"/>
+                      <position x="300" y="122.5"/>
+                      <position x="274" y="122.5"/>
+                      <position x="249.5" y="122.5"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -1098,8 +1116,8 @@ ST Out
                   <connectionPointIn>
                     <relPosition x="0" y="70"/>
                     <connection refLocalId="5">
-                      <position x="300" y="142"/>
-                      <position x="266" y="142"/>
+                      <position x="300" y="142.5"/>
+                      <position x="266" y="142.5"/>
                       <position x="266" y="243"/>
                       <position x="232" y="243"/>
                     </connection>
@@ -1118,21 +1136,21 @@ ST Out
             <leftPowerRail height="40" localId="8" width="3">
               <position x="46" y="42"/>
               <connectionPointOut formalParameter="">
-                <relPosition x="3" y="20"/>
+                <relPosition x="3.5" y="20"/>
               </connectionPointOut>
             </leftPowerRail>
-            <contact height="15" localId="9" negated="false" width="21">
-              <position x="113" y="54"/>
+            <contact edge="none" height="15" localId="9" negated="false" width="21">
+              <position x="115" y="55"/>
               <connectionPointIn>
-                <relPosition x="0" y="8"/>
+                <relPosition x="0" y="7.5"/>
                 <connection refLocalId="8">
-                  <position x="113" y="62"/>
-                  <position x="81" y="62"/>
-                  <position x="50" y="62"/>
+                  <position x="115" y="62.5"/>
+                  <position x="115" y="62"/>
+                  <position x="49.5" y="62"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut>
-                <relPosition x="21" y="8"/>
+                <relPosition x="21" y="7.5"/>
               </connectionPointOut>
               <variable>Reset</variable>
             </contact>
@@ -1141,7 +1159,7 @@ ST Out
       </pou>
     </pous>
   </types>
-  <TiZiBuild cflags="" compiler="gcc" driver="" ldflags="" linker="gcc" mode="NCC" targetType="Linux"/>
+  <TiZiBuild cflags="" compiler="gcc" driver="linux" ldflags="" linker="gcc" mode="XCODE" targetType="Linux"/>
   <instances>
     <configurations>
       <configuration name="config">
