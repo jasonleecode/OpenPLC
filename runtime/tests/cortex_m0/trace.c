@@ -58,7 +58,7 @@ void run_cases(void)
     for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
         TzResourceResult result = tz_resource_load(&vm, cases[k].image, cases[k].size, 8, 8, state, sizeof state);
 #ifdef TZ_RESOURCE_NO_MATH
-        if (cases[k].image[5] == 7) {
+        if (cases[k].image[5] >= 7) {
             if (result != TZ_RES_VERSION) finish(4);
             continue;
         }

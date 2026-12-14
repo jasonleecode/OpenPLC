@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Bits_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="ChooseLow" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="MaskByte" class="Local" type="BYTE" address="%MB0" init="BYTE#16#A5"/>
+      <var name="MaskWord" class="Local" type="WORD" address="%MW1" init="WORD#16#FACE"/>
+      <var name="Flags" class="Local" type="DWORD" address="%MD3"/>
+    </variables>
+    <code><![CDATA[Flags := SEL(ChooseLow, DWORD#16#8000_0000, DWORD#0) OR DWORD#16#FF;]]></code>
+  </pou>
+</TiZiProject>

@@ -57,7 +57,7 @@ def run(binary, root):
         hello, caps = c.hello(), c.call(0x13)
         assert len(hello) == len(caps) == 16 and hello[0] & MODE and caps[5] & 0x18 == 0x18
         assert struct.unpack_from("<I", hello, 3)[0] == 1048576
-        limits = struct.pack("<BBBBII", 1, 1, 1, 7, 4096, 134)
+        limits = struct.pack("<BBBBII", 1, 1, 1, 8, 4096, 134)
         assert c.call(0x36) == limits and c.status()[0] == 4
         c.call(0x36, b"x", status=1)
         c.call(0x40, struct.pack("<BII", 9, 43, 0), status=2)

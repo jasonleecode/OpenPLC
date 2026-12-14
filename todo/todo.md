@@ -19,6 +19,7 @@
   - [ ] R5c 增加完整连线映射、多 POU 和更多语言，逐周期对比 NCC/XCODE。详见[路线图](../docs/ucode-roadmap.md)。
   - [x] R5d 实现驱动版本上限和[下载前能力协商](../docs/runtime-v2.md#ucode-下载前能力协商)。核对镜像格式、指令版本、I/O、可用镜像和状态区字节数，覆盖精简 VM 与旧版设备。
   - [x] R5e 增加[构建内存报告](../docs/ucode-memory.md)，区分程序分区、预留、完整镜像和状态区，按实际地址统计槽位，并与 C 加载器核对偏移。
+  - [x] R5f 实现[位串和 AT 地址检查](../docs/ucode-bits.md)，支持 BYTE、WORD、DWORD 初值、按位运算、无符号比较、选择及 ST、LD 在线监视。
 - [ ] R6 让 SmartSim 和设备共用同一份资源。固定输入、逻辑时钟和镜像哈希，核对变量、实例、输出及调试行为。
   - [x] R6a SmartSim 直接加载 Build 产物，共用 C 虚拟机并验证虚拟输入、五次扫描、暂停、复位、只读变量和 LD 通断。通过 TCP 检查 Linux Runtime 保存的原始镜像。
   - [x] R6b Linux Runtime 回读 UCODE 镜像摘要和只读快照，按五次输入重放并核对 Hold、TON.Q、输出和 LD 监视点。

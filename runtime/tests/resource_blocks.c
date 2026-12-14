@@ -65,6 +65,36 @@ static uint32_t real_bits(REAL value)
     return bits;
 }
 
+static void compare_bits(TzResource *vm)
+{
+    BYTE mask = 0;
+    WORD word = 0;
+    DWORD flags = 0;
+    for (unsigned i = 0; i < 1024; ++i) {
+        if (i % 256 == 0) {
+            tz_resource_reset(vm);
+            mask = 0xa5;
+            word = 0xface;
+            flags = 0x80000000u;
+            assert(tz_u32(vm->state + vm->offsets[3]) == 0x3fa00000u);
+            assert(tz_u32(vm->state + vm->offsets[6]) == flags);
+        }
+        uint8_t in = (i ^ (i >> 2)) & 3;
+        if (in & 1) {
+            mask = (BYTE)~mask;
+            word ^= 0x8000;
+        }
+        flags |= 0xff;
+        if (in & 2) flags ^= 0x80000000u;
+        uint8_t out;
+        assert(tz_resource_scan(vm, i * vm->period_ms, in, &out));
+        assert(out == ((flags >> 31) | ((word > 32767 && mask == 0xa5) << 1)));
+        assert(vm->state[vm->offsets[4]] == mask);
+        assert(tz_u16(vm->state + vm->offsets[5]) == word);
+        assert(tz_u32(vm->state + vm->offsets[6]) == flags);
+    }
+}
+
 static void compare_math(TzResource *vm)
 {
     REAL phase = -1.0f;
@@ -179,6 +209,10 @@ int main(int argc, char **argv)
     assert(tz_resource_load(&vm, image, size, 8, 8, state, sizeof state) == TZ_RES_OK);
     if (argc == 2 && !strcmp(argv[1], "bistable")) {
         compare_bistable(&vm);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "bits")) {
+        compare_bits(&vm);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "math")) {

@@ -23,7 +23,10 @@ bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
     m_size = vm.state_size;
     m_counters = vm.counters;
     m_cvOffset = vm.offsets[0] - 2 * vm.counters;
-    for (int i = 0; i < 4; ++i) m_offsets[i] = vm.offsets[i];
+    for (int i = 0; i < 7; ++i) {
+        m_offsets[i] = vm.offsets[i];
+        m_counts[i] = vm.slot_counts[i];
+    }
     return true;
 }
 
@@ -56,9 +59,15 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
             value = bool(bits & (1 << index));
         } else if (bank == "CV" && index < m_counters) {
             value = int(qFromLittleEndian<qint16>(scan.state.data() + m_cvOffset + 2*index));
+        } else if (bank == "B" || bank == "UW" || bank == "UD") {
+            const int slot = bank == "B" ? 4 : bank == "UW" ? 5 : 6;
+            if (index >= m_counts[slot]) continue;
+            const auto* base = scan.state.data() + m_offsets[slot];
+            value = slot == 4 ? quint8(base[index]) : slot == 5 ? qFromLittleEndian<quint16>(base + 2*index)
+                                                               : qFromLittleEndian<quint32>(base + 4*index);
         } else if (bank == "F" && type == "REAL") {
             const int offset = m_offsets[3] + 4*index;
-            if (offset + 4 > m_size) continue;
+            if (index >= m_counts[3]) continue;
             const auto bits = qFromLittleEndian<quint32>(scan.state.data() + offset);
             float number;
             std::memcpy(&number, &bits, sizeof number);
@@ -66,7 +75,7 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
         } else if (bank == "W" || bank == "D" || bank == "MS") {
             const int slot = bank == "W" ? 0 : bank == "D" ? 1 : 2;
             const int offset = m_offsets[slot];
-            if (offset + (index + 1) * (slot == 0 ? 2 : 4) > m_size) continue;
+            if (index >= m_counts[slot]) continue;
             const auto* base = scan.state.data() + offset;
             const auto number = slot == 0 ? qFromLittleEndian<qint16>(base + 2*index)
                                           : qFromLittleEndian<qint32>(base + 4*index);

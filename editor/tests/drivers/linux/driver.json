@@ -10,7 +10,7 @@
   "arch": "x86_64",
   "compiler": {
     "ucode": {
-      "max_instruction_version": 7,
+      "max_instruction_version": 8,
       "max_image_bytes": 4096,
       "max_state_bytes": 134,
       "di_count": 4,

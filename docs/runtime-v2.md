@@ -67,7 +67,7 @@ HELLO 与 CAPABILITIES 均保持原有 16 B 布局。仅 CAPABILITIES 的标志�
 - 响应固定 12 B，小端序。schema 为 1，format 为 Resource 容器版本。minVersion 和 maxVersion 是连续支持的指令集闭区间。imageBytes 是可用的整份镜像字节数，含头部、初值和 CRC。stateBytes 是可供 VM 使用的状态区字节数，不含 VM 描述符、栈和调试快照。
 - 编辑器取 HELLO 的通用上限、CAPABILITIES 的分区容量与 UCODE_LIMITS 的镜像上限三者的最小值。根据镜像头部检查格式、指令版本和状态区需求。查询失败、响应损坏或资源不兼容时不发送 DOWNLOAD_BEGIN。
 - 未声明 bit4 的旧版 Runtime v2 沿用原下载流程，编辑器在下载日志中提示无法预检指令版本与状态容量。最终仍由设备加载器校验。NCC、XCODE 和旧串口协议不发送新查询。
-- 当前 Linux 完整 VM 支持格式 1、指令 v1～v7、镜像 4096 B、状态区 134 B。精简 VM 最高为 v6。这里报告可用预算，Linux 上的镜像通过文件存储，容量与设备物理 Flash 总量无关。
+- 当前 Linux 完整 VM 支持格式 1、指令 v1～v8、镜像 4096 B、状态区 134 B。精简 VM 最高为 v6。这里报告可用预算，Linux 上的镜像通过文件存储，容量与设备物理 Flash 总量无关。
 
 移植新平台时，在初始化 `TzPlatform` 时填写 `ucode.max_version`、`ucode.image_bytes` 和 `ucode.state_bytes`，并启用 `TZ_MODE_UCODE`。使用共享 VM 的平台可调用 `tz_resource_instruction_version()` 获取实际编译的最高版本。任一字段为零时，当前 Runtime 不声明 UCODE 支持。通用层将镜像预算限制在设备分区和格式上限之内，平台加载器仍需用实际状态缓冲区和 I/O 数量校验镜像。
 

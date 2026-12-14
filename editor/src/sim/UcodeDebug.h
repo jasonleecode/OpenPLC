@@ -21,5 +21,5 @@ private:
     QByteArray m_digest;
     QJsonObject m_mapping;
     int m_size = 0, m_cvOffset = 0, m_counters = 0;
-    quint8 m_offsets[4]{};
+    quint8 m_offsets[7]{}, m_counts[7]{};
 };

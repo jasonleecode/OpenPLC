@@ -195,6 +195,8 @@ private slots:
         QTest::newRow("fault") << QString("fault");
         QTest::newRow("bistable ST") << QString("bistable_st");
         QTest::newRow("bistable LD") << QString("bistable_ld");
+        QTest::newRow("bits ST") << QString("bits_st");
+        QTest::newRow("bits LD") << QString("bits_ld");
         QTest::newRow("math ST") << QString("math_st");
         QTest::newRow("math LD") << QString("math_ld");
         QTest::newRow("REAL ST") << QString("real_st");
@@ -279,6 +281,17 @@ private slots:
             QVERIFY(errors.join("\n").contains("project.st:"));
             if (fixture == "math_ld") QVERIFY(errors.join("\n").contains("LD #11"));
             QVERIFY(values.isEmpty());
+        } else if (fixture.startsWith("bits_")) {
+            quint64 tick = 0;
+            for (quint32 expected : {0x800000ffu, 0x800000ffu, 0xffu, 0xffu, 0x800000ffu}) {
+                session.control("step");
+                ++tick;
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QCOMPARE(values.value("MASKBYTE").toUInt(), 0xa5u);
+                QCOMPARE(values.value("MASKWORD").toUInt(), 0xfaceu);
+                QCOMPARE(values.value("FLAGS").toULongLong(), quint64(expected));
+            }
+            QVERIFY(errors.isEmpty());
         } else if (fixture.startsWith("real_")) {
             quint64 tick = 0;
             for (int expected : {4, 4, 2, 2, 4}) {

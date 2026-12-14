@@ -2515,7 +2515,7 @@ static QStringList ucodeMemoryLines(const QJsonObject& memory)
              .arg(bits["variables"].toInt()).arg(bits["instances"].toInt())
              .arg(bits["graph"].toInt()).arg(bits["scratch"].toInt());
     QStringList counts;
-    for (const auto& key : QStringList{"M", "T", "C", "E", "W", "D", "MS", "F"}) {
+    for (const auto& key : QStringList{"M", "T", "C", "E", "W", "D", "MS", "F", "B", "UW", "UD"}) {
         const auto bank = banks[key].toObject();
         counts << QString("%1 %2/%3").arg(key).arg(bank["used"].toInt()).arg(bank["capacity"].toInt());
     }

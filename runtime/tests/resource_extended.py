@@ -170,7 +170,27 @@ END""")
     assert maximum[16] == 134
     trace(maximum, [1], [191])
 
-    for invalid in ("LD W0\nCOS", "LD I0\nSQRT", "LD MS0\nEXP", "LD F0\nSIN F1",
+    for kind, slot, maximum in (("BYTE", "B7", 255), ("WORD", "UW7", 65535),
+                                 ("DWORD", "UD7", 4294967295)):
+        high = maximum // 2 + 1
+        blob = assemble(f"""LD {kind}:0
+NOT
+ST {slot}
+LD INT:1
+MUX {kind}:0 {slot}
+MIN {kind}:{high}
+MAX {kind}:0
+LIMIT {kind}:1 {kind}:{maximum}
+XOR {kind}:1
+AND {kind}:{maximum}
+OR {kind}:2
+GT {kind}:{high}
+ST Q0
+END""")
+        trace(blob, [0, 1], [1, 1])
+    for invalid in ("LD BYTE:256", "LD WORD:-1", "LD DWORD:4294967296", "LD B0\nADD B1",
+                    "LD UW0\nOR UD0", "LD UD0\nST W0", "LD W0\nAND W1",
+                    "LD W0\nCOS", "LD I0\nSQRT", "LD MS0\nEXP", "LD F0\nSIN F1",
                     "LD REAL:NAN", "LD REAL:1E39", "LD REAL:1E-50", "LD F8", "LD F0\nST D0",
                     "LD D0\nREAL_TO_INT", "LD F0\nADD TIME:0", "LD F0\nMUX F1 F2",
                     "LD F7\nLD D7\nLD MS7\nLD W7\nLD I0\nTON T7 0",
@@ -202,13 +222,22 @@ END""")
         body[offset] = value
         trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
 
+    bits = assemble("LD DWORD:4294967295\nAND DWORD:2147483648\nST UD0\nEND")
+    assert bits[5] == 8 and bits[20:22] == bytes([0, 1]) and bits[32] == 65
+    trace(bits, [0], [0])
+    # Extension counts, reserved bits, literal tags, arithmetic, missing slot.
+    for offset, value in ((5, 7), (20, 9), (20, 144), (21, 9), (21, 17),
+                          (27, 185), (27, 192), (32, 34), (32, 68), (39, 57)):
+        reject(bits, offset, value)
+    reject(assemble("LD INT:1\nMAX INT:2\nLD B0\nEND"), 27, 65)
     real = assemble("LD REAL:1.0\nST F0\nLD F0\nABS\nEND")
     assert real[5] == 6 and real[14] == 16
     # Reseal prefixes ending inside the initialization table or instruction stream.
-    for length in range(20, len(real) - 4):
-        body = bytearray(real[:length])
-        struct.pack_into("<I", body, 8, length + 4)
-        trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
+    for blob in (real, bits):
+        for length in range(20, len(blob) - 4):
+            body = bytearray(blob[:length])
+            struct.pack_into("<I", body, 8, length + 4)
+            trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
     mixed = assemble("LD I0\nTON T7 10\nST Q0\nLD REAL:1.0\nST F7\nLD F7\nGE REAL:1\nST Q1\nEND")
     assert mixed[14] == 0x88
     trace(mixed, [1, 1, 0], [2, 3, 2])
@@ -246,7 +275,7 @@ END""")
                     "LD I0\nSEL I0 I0", "LD W0\nSEL I0 W0", "LD W0\nLIMIT W0 W0"):
         blob = assemble(program + "\nEND")
         reject(blob, 5, 3)
-        reject(blob, 5, 8)
+        reject(blob, 5, 9)
     reject(assemble("LD W0\nABS\nEND"), 22, 47)
     reject(assemble("LD D0\nABS\nEND"), 22, 46)
     reject(assemble("LD I0\nSEL I1 I0\nEND"), 23, 2)

@@ -63,6 +63,67 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(image[15], 2)
         self.assertEqual(meta["state_bytes"], 10)
 
+    def test_bit_strings(self):
+        text = source("""
+            b := NOT(IN := b);
+            w := AND(IN2 := 16#FF, IN1 := w, IN3 := WORD#8#377);
+            d := (d XOR DWORD#16#8000_0000) OR 1;
+            motor := (d > 16#7FFF_FFFF) AND (w = 0);
+        """, """b AT %MB0 : BYTE := BYTE#2#1010_0101;
+                w AT %MW1 : WORD := WORD#65535;
+                d AT %MD3 : DWORD := 16#FFFF_FFFF;
+                flag AT %MX7.7 : BOOL := TRUE;""")
+        image, meta = compile_st(text)
+        self.assertEqual(image[5], 8)
+        self.assertEqual(image[20:29], bytes.fromhex("11 01 a5 ff ff ff ff ff ff"))
+        self.assertEqual(meta["locations"]["FLAG"], "%MX7.7")
+        self.assertEqual(meta["symbols"]["D"], ("DWORD", "UD0"))
+        self.assertEqual(meta["state_bytes"], 13)
+        rom = meta["memory"]["image"]
+        self.assertEqual((rom["header_bytes"], rom["initial_bytes"]), (22, 7))
+        self.assertEqual(len(image), 22 + 7 + rom["code_bytes"] + 4)
+        with self.assertRaisesRegex(ValueError, "instruction version: 8 required"):
+            compile_st(text, instruction_limit=7)
+        with self.assertRaisesRegex(ValueError, "header .* CRC 26"):
+            compile_st(text, image_limit=len(image)-1)
+        with self.assertRaisesRegex(ValueError, "state bytes: 13 required"):
+            compile_st(text, state_limit=12)
+        image, _ = compile_st(source("motor := BYTE#255 = BYTE#16#FF;"))
+        self.assertEqual(image[5], 8)
+        self.assertEqual(image[20:22], bytes(2))
+
+    def test_at_intervals(self):
+        for first, second in (("%MX0.7 : BOOL", "%MB0 : BYTE"), ("%MW1 : WORD", "%MX2.0 : BOOL"),
+                              ("%MD4 : DWORD", "%MW7 : WORD"), ("%MD4 : DWORD", "%MB5 : BYTE"),
+                              ("%MB1 : BYTE", "%MB01 : BYTE"), ("%MX1.1 : BOOL", "%MX1.1 : BOOL")):
+            for a, b in ((first, second), (second, first)):
+                with self.assertRaisesRegex(ValueError, r"address .* for B conflicts with A AT .* on line"):
+                    compile_st(source("motor := run;", f"a AT {a}; b AT {b};"))
+        _, meta = compile_st(source("motor := run;", """
+            tmp : BOOL; far AT %MX65535.7 : BOOL; near AT %MX0.0 : BOOL;
+            x AT %MD65531 : DWORD; y AT %MX65535.6 : BOOL;"""))
+        self.assertEqual(meta["symbols"]["NEAR"], ("BOOL", "M0"))
+        self.assertEqual(meta["symbols"]["TMP"], ("BOOL", "M1"))
+        self.assertEqual(meta["state_bytes"], 10)
+
+    def test_bit_string_errors(self):
+        for decl, body, error in (
+                ("x : BYTE := 256;", "motor := run;", "out of range"),
+                ("x : BYTE := WORD#1;", "motor := run;", "expected BYTE"),
+                ("x : DWORD;", "x := 16#1_0000_0000;", "out of range"),
+                ("x : WORD;", "x := 2#12;", "invalid base"),
+                ("x : BYTE;", "x := -1;", "out of range"),
+                ("x : BYTE;", "x := x AND WORD#1;", "expected BYTE"),
+                ("x : WORD;", "x := x + 1;", "does not accept"),
+                ("x : DWORD;", "x := TRUNC(1.5);", "integer result"),
+                ("x AT %MW65535 : WORD;", "motor := run;", "address out of range"),
+                ("x AT %QB0 : BYTE;", "motor := run;", "unsupported AT"),
+                ("x AT %MB0 : WORD;", "motor := run;", "unsupported AT"),
+                ("x AT %MX0.8 : BOOL;", "motor := run;", "unsupported AT"),
+                ("".join(f"x{i} : DWORD;" for i in range(9)), "motor := run;", "UD slot capacity")):
+            with self.subTest(decl=decl, body=body), self.assertRaisesRegex(ValueError, error):
+                compile_st(source(body, decl))
+
     def test_memory_report(self):
         image, meta = compile_st(source("""
             t(IN := run, PT := T#50ms);

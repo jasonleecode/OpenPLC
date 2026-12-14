@@ -29,9 +29,9 @@ Linux 驱动支持把单个 ST 或 LD 程序编译为 Resource v1 镜像。Smart
 
 [构建报告](ucode-memory.md)显示指令、内嵌常量、初值、变量、功能块实例、图形中间变量和表达式临时槽的实际占用。可通过驱动的 `partition_bytes` 和 `reserved_bytes` 指定程序分区大小及预留空间。映射文件中的 `memory` 字段保留每个状态段的偏移和各槽用途。
 
-Linux 驱动在 `compiler.ucode` 中声明 I/O 数量、可用镜像与状态区字节数，以及 `max_instruction_version`。完整 VM 填 7，按 v6 精简 VM 构建的目标填 6。旧驱动未填写该字段时，编辑器按本地编译器和加载器的支持范围检查。构建控制台显示镜像实际需要的版本，PC 端的映射文件记录 `instruction_version`。手动选择 .tzr 也会按目标驱动检查。
+Linux 驱动在 `compiler.ucode` 中声明 I/O 数量、可用镜像与状态区字节数，以及 `max_instruction_version`。完整 VM 填 8，按 v6 精简 VM 构建的目标填 6。旧驱动未填写该字段时，编辑器按本地编译器和加载器的支持范围检查。构建控制台显示镜像实际需要的版本，PC 端的映射文件记录 `instruction_version`。手动选择 .tzr 也会按目标驱动检查。
 
-连接设备后，编辑器按[下载前能力协商](runtime-v2.md#ucode-下载前能力协商)确认 PLC 是否支持当前镜像。以 [ST 数学样例](../editor/tests/fixtures/ucode_math_st.tizi)为例，完整 Linux Runtime 的下载日志显示 `UCODE v7（PLC v1～v7），镜像 64/4096 B，状态区 18/134 B`。连接精简版时，版本检查在发送下载开始命令之前失败。驱动配置高于设备能力时，以镜像的实际需求和设备返回值判定。例如，完整驱动构建的 v6 程序仍可下载到精简设备。
+连接设备后，编辑器按[下载前能力协商](runtime-v2.md#ucode-下载前能力协商)确认 PLC 是否支持当前镜像。以 [ST 数学样例](../editor/tests/fixtures/ucode_math_st.tizi)为例，完整 Linux Runtime 的下载日志显示 `UCODE v7（PLC v1～v8），镜像 64/4096 B，状态区 18/134 B`。连接精简版时，版本检查在发送下载开始命令之前失败。驱动配置高于设备能力时，以镜像的实际需求和设备返回值判定。例如，完整驱动构建的 v6 程序仍可下载到精简设备。
 
 旧版 Runtime v2 未声明查询能力时，编辑器会在日志中说明无法预检指令版本和状态区，继续执行原有镜像大小与 I/O 检查。设备在提交时仍可能拒绝不兼容的镜像。建议升级 Runtime 后再使用新指令。会话断开时设备仍按原来的策略处理运行状态。
 
@@ -60,11 +60,12 @@ cmake --build /tmp/tizi-ucode -j4
 - [StGenerator](../editor/src/core/compiler/StGenerator.cpp) 从已保存工程生成 `project.st`，保留 LD 节点标记。matiec 的 `iec2iec` 执行检查。[Python 3 编译器](../tools/tizi_ucode.py) 解析限定语法、分配槽位并生成带类型的表达式和语句，再由[汇编器](../tools/tizi_resource.py)编码。需要 PATH 中的 Python 3.8 或更新版本，无第三方 Python 依赖。
 - `plc_program.tzr` 是唯一需要下载的文件。`plc_program.map.json` 留在 PC，记录镜像 SHA-256、变量、周期、状态区、语句的指令字节范围和 LD 布尔监视点。指令范围相对代码起点，包含起点、不含终点。行列号指向生成的 `project.st`，部分错误还会给出 LD 的 localId。
 - 编辑器比较当前工程指纹及镜像哈希。构建失败、工程改变或镜像被覆盖后，不再自动使用旧构建。重新打开工程后请重新 Build。修改已下载的工程会停止 SmartSim 的旧程序监视。
-- 单个 PROGRAM、单个周期任务，周期 1～65535 ms。TiZi 原生工程使用默认 10 ms。支持局部 BOOL、INT、DINT、REAL、TIME，BOOL 的 `%IX0.n`、`%QX0.n`、`%MX0.n` 映射，布尔运算、整数和浮点四则运算、比较、IF/ELSE、TON/TOF/TP、CTU/CTD/CTUD、SR/RS 和 R_TRIG/F_TRIG。定时器的 PT 需为单一单位的整数字面量，例如 `T#20ms`。计数器的 PV 必须是 0～32767 的整数常量。SR、RS 和触发器允许在同一扫描内多次调用。含 ET、CV、CTUD 或重复调用同一触发器的镜像要求运行时支持指令版本 3，请同步更新 Linux Runtime。
+- 单个 PROGRAM、单个周期任务，周期 1～65535 ms。TiZi 原生工程使用默认 10 ms。支持局部 BOOL、INT、DINT、REAL、TIME，BOOL 的 `%IX0.n`、`%QX0.n`、`%MXn.k` 映射，布尔运算、整数和浮点四则运算、比较、IF/ELSE、TON/TOF/TP、CTU/CTD/CTUD、SR/RS 和 R_TRIG/F_TRIG。定时器的 PT 需为单一单位的整数字面量，例如 `T#20ms`。计数器的 PV 必须是 0～32767 的整数常量。SR、RS 和触发器允许在同一扫描内多次调用。含 ET、CV、CTUD 或重复调用同一触发器的镜像要求运行时支持指令版本 3，请同步更新 Linux Runtime。
 - 支持 SEL、MIN、MAX、LIMIT 和整数 ABS。使用新增操作码的程序要求运行时支持指令版本 4，具体类型、参数和故障行为见[函数说明](ucode-functions.md#参数和边界)。
 - [MUX 与定时器、计数器重复调用](ucode-mux.md)要求指令版本 5。动态索引越界时可以从 PLC 日志查看实际 K、有效范围和对应语句。
 - [REAL、整数转换与 TRUNC](ucode-real.md)要求指令版本 6。打开 [ST](../editor/tests/fixtures/ucode_real_st.tizi) 或 [LD](../editor/tests/fixtures/ucode_real_ld.tizi) 样例后切换 I0 并单步，观察 Scaled 和 Result。REAL 初值和临时槽计入镜像与状态区预算。
 - [SQRT、SIN、COS 和 EXP](ucode-math.md)要求指令版本 7。样例中的 I0 为 1 时触发负数开方故障，双击 PLC 日志中的 UCODE PC 行可定位到语句或图元。
+- [BYTE、WORD、DWORD 和 AT 地址检查](ucode-bits.md)支持内部位串变量、按位运算、无符号比较与选择。使用位串时需要指令版本 8。%MB、%MW 和 %MD 的编号均按字节偏移计算。
 - [Linux 驱动](../editor/tests/drivers/linux/driver.json)配置 4 路输入和 4 路输出，镜像最多 4096 B，状态区最多 134 B。M 位仅 8 个，局部 BOOL、图形临时变量、功能块布尔输出和表达式中间结果共用该空间。容量不足会拒绝构建。
 - SmartSim 和 Linux Runtime 均支持变量只读监视及简单的 LD 布尔通断。无法从扫描前后状态还原的中间信号不显示。写值、强制、条件暂停、设备端符号存储仍待实现。多 POU、FBD、IL、SFC、循环、用户函数和复杂类型仍需使用其他模式。
 
@@ -74,7 +75,7 @@ cmake --build /tmp/tizi-ucode -j4
 cmake -S editor -B editor/build -DTIZI_BUILD_TESTS=ON
 cmake --build editor/build -j4
 python3 -B editor/tests/ucode_compiler.py
-QT_QPA_PLATFORM=offscreen editor/build/TiZiPersistenceTests ucodeBuild ucodeDiagnostics ucodeBlocks ucodeBistable ucodeFunctions ucodeMux
+QT_QPA_PLATFORM=offscreen editor/build/TiZiPersistenceTests ucodeBuild ucodeDiagnostics ucodeBlocks ucodeBistable ucodeFunctions ucodeMux ucodeReal ucodeMath ucodeBits
 ```
 
 完整集成测试还需要 Linux 的 WASI SDK、WAMR、本机 TCP 和伪串口。测试会构建 NCC、XCODE 和多份 UCODE 工程，分别将 ST 和 LD 的原始构建产物交给真实 Runtime。

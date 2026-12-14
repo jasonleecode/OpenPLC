@@ -162,6 +162,7 @@ private slots:
     void ucodeBistable();
     void ucodeFunctions();
     void ucodeReal();
+    void ucodeBits();
     void ucodeMath();
     void ucodeMux();
     void smartSimBackends();
@@ -2502,7 +2503,7 @@ static void checkUcodeMemory(const QByteArray& image, const QJsonObject& map)
     QCOMPARE(ram["used_bytes"].toInt(), int(vm.state_size));
     QCOMPARE(ram["free_bytes"].toInt(), int(TZ_RESOURCE_MAX_STATE - vm.state_size));
     const auto layout = ram["layout"].toObject();
-    const QStringList banks{"W", "D", "MS", "F"};
+    const QStringList banks{"W", "D", "MS", "F", "B", "UW", "UD"};
     for (int i = 0; i < banks.size(); ++i)
         QCOMPARE(layout[banks[i]]["offset"].toInt(-1), int(vm.offsets[i]));
     QCOMPARE(layout["C"]["offset"].toInt(-1), int(vm.offsets[0]) - 2 * vm.counters);
@@ -2856,6 +2857,46 @@ void EditorPersistenceTest::ucodeBistable()
         for (const auto& v : w.m_lastDebugValues)
             if (v.name.endsWith(".FALLING.Q")) sawPulse = v.value.toBool();
         QVERIFY(sawPulse);
+    }
+}
+
+void EditorPersistenceTest::ucodeBits()
+{
+    QTemporaryDir tmp;
+    for (const auto& lang : QStringList{"st", "ld"}) {
+        const auto path = tmp.filePath(lang + ".tizi");
+        QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_bits_" +
+                            lang + ".tizi", path));
+        MainWindow w;
+        QVERIFY(w.m_projectManager->openProject(path));
+        w.openPouTab(w.m_project->pous.first());
+        w.m_monitorEnabled = true;
+        w.buildProject();
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+        const auto image = read(w.m_lastBuildOutput);
+        QCOMPARE(image.at(5), char(8));
+        checkUcodeMemory(image, w.m_lastUcodeMap);
+        QCOMPARE(w.m_lastUcodeMap.value("locations")["FLAGS"].toString(), QString("%MD3"));
+        QVERIFY(w.m_consoleEdit->toPlainText().contains("UW 1/8"));
+        const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+        if (!dir.isEmpty()) {
+            const QString base = dir + "/bits_" + lang;
+            write(base + ".tzr", image);
+            write(base + ".map.json", QJsonDocument(w.m_lastUcodeMap).toJson());
+        }
+        w.openSmartSim();
+        w.downloadProject();
+        auto* sim = w.m_smartSimWindow;
+        QVERIFY(sim && sim->programReady());
+        for (quint32 expected : {0x800000ffu, 0xffu}) {
+            QVERIFY(sim->stepProgram());
+            QMap<QString, QVariant> values;
+            for (const auto& v : w.m_lastDebugValues) values[v.name.section('.', 1)] = v.value;
+            QCOMPARE(values.value("MASKBYTE").toUInt(), 0xa5u);
+            QCOMPARE(values.value("MASKWORD").toUInt(), 0xfaceu);
+            QCOMPARE(values.value("FLAGS").toULongLong(), quint64(expected));
+            toggleUcodeInput(sim, 0);
+        }
     }
 }
 

@@ -9,15 +9,17 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from tizi_resource import (Assembler, CONVERSIONS, CRC_BYTES, HEADER_BYTES, MAX_IMAGE, MAX_STATE,
+from tizi_resource import (Assembler, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, MAX_IMAGE, MAX_STATE,
                            REAL_MATH, SLOT_BYTES, real_bytes)
 
 TOKEN = re.compile(r"\s+|\(\*.*?\*\)|//[^\n]*|(?:T|TIME)#[0-9]+(?:MS|S|M|H)\b|"
                    r"(?:REAL#[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?|"
                    r"[0-9]+\.[0-9]+(?:E[+-]?[0-9]+)?|[0-9]+E[+-]?[0-9]+)\b|"
+                   r"(?:(?:BYTE|D?WORD)#)?(?:2|8|16)#[A-Z0-9_]+\b|(?:BYTE|D?WORD)#[0-9_]+\b|"
                    r"D?INT#[+-]?[0-9]+\b|%[A-Z]+[0-9]+(?:\.[0-9]+)*|[A-Z_][A-Z_0-9]*|[0-9]+|"
                    r":=|<>|<=|>=|.", re.I | re.S | re.ASCII)
-BANK = {"BOOL": "M", "INT": "W", "DINT": "D", "TIME": "MS", "REAL": "F"}
+BANK = {"BOOL": "M", "INT": "W", "DINT": "D", "TIME": "MS", "REAL": "F", **BIT_BANKS}
+LITERAL_TARGETS = ("INT", "DINT", "REAL", *BIT_BANKS)
 COUNTER_INPUTS = {"CTU": ("CU", "R"), "CTD": ("CD", "LD"), "CTUD": ("CU", "CD", "R", "LD")}
 # The first input is combined with the previous Q1, then the dominant input.
 BISTABLE_INPUTS = {"SR": ("R", "S1"), "RS": ("S", "R1")}
@@ -103,6 +105,29 @@ def duration(token):
     return ms
 
 
+def bit_literal(token, expected=None):
+    text = token.text
+    kind, sep, digits = text.partition("#")
+    if kind in BIT_BANKS and sep:
+        if expected and kind != expected:
+            raise token.error(f"expected {expected}, got {kind}")
+        expected, text = kind, digits
+    prefix, sep, digits = text.partition("#")
+    base = {"2": 2, "8": 8, "16": 16}.get(prefix) if sep else 10
+    if not sep:
+        digits = prefix
+    if not base or not re.fullmatch(r"[0-9A-F](?:_?[0-9A-F])*", digits):
+        raise token.error("invalid bit string literal")
+    try:
+        value = int(digits, base)
+    except ValueError:
+        raise token.error(f"invalid base {base} literal") from None
+    width = SLOT_BYTES[BIT_BANKS[expected]] if expected else 4
+    if value >= 1 << (8 * width):
+        raise token.error(f"{expected or 'bit string'} literal out of range")
+    return expected, value
+
+
 class Frontend:
     """Typed expressions and scan-ordered instructions, independent of byte encoding."""
     def __init__(self, source):
@@ -114,8 +139,10 @@ class Frontend:
         self.presets = {}
         self.down_edges = {}
         self.locations = {}
+        self.addresses = {}
+        self.occupied = {}
         self.initial = 0
-        self.real_initial = {}
+        self.slot_initial = {}
         self.used = set()
         # Unlike the live set, keep scratch addresses after release. The VM
         # reserves each physical slot once, however many times it is reused.
@@ -152,6 +179,36 @@ class Frontend:
         detail = ", ".join(f"{name} {owners.count(name)}" for name in sorted(set(owners)))
         raise token.error(f"{bank} slot capacity exceeded (8), need {role} slot ({detail})")
 
+    def locate(self, name, kind, location):
+        # Reserve logical bits independently of the compact VM slots. Keep
+        # the original byte-zero BOOL mapping stable, even for unused pins.
+        m = re.fullmatch(r"%([IQM])([XBWD])([0-9]{1,5})(?:\.([0-7]))?", location.text)
+        if (not m or kind != {"X": "BOOL", "B": "BYTE", "W": "WORD", "D": "DWORD"}[m[2]]
+                or (kind == "BOOL") != bool(m[4])
+                or (m[1] != "M" and (kind != "BOOL" or int(m[3]) != 0))):
+            raise location.error(f"unsupported AT address {location.text} for {kind}")
+        byte = int(m[3])
+        width = 1 if kind == "BOOL" else 8 * SLOT_BYTES[BANK[kind]]
+        start = byte * 8 + int(m[4] or 0)
+        if start + width > 65536 * 8:
+            raise location.error(f"AT address out of range: {location.text}")
+        for bit in range(start, start + width):
+            key = (m[1], bit)
+            if key in self.occupied:
+                owner, other = self.occupied[key]
+                reason = "duplicate address" if other.text == location.text else "overlapping address"
+                raise location.error(f"{reason} {location.text} for {name.text} conflicts with "
+                                     f"{owner} AT {other.text} on line {other.line}")
+            self.occupied[key] = (name.text, location)
+        self.addresses[name.text] = location.text
+        if kind == "BOOL" and byte == 0:
+            addr = m[1] + m[4]
+            self.used.add(addr)
+            self.locations[addr] = location
+            self.roles[addr] = "variables"
+            return addr
+        return ""
+
     def declarations(self):
         pending = []
         while self.accept("VAR"):
@@ -166,17 +223,7 @@ class Frontend:
                 self.take(";")
                 if kind not in BANK and kind not in BLOCK:
                     raise name.error(f"unsupported type {kind}")
-                addr = ""
-                if location:
-                    m = re.fullmatch(r"%([IQM])X0\.([0-7])", location.text)
-                    if kind != "BOOL" or not m:
-                        raise location.error(f"unsupported AT address {location.text} for {kind}")
-                    addr = m[1] + m[2]
-                    if addr in self.used:
-                        raise location.error(f"duplicate address {location.text}")
-                    self.used.add(addr)
-                    self.locations[addr] = location
-                    self.roles[addr] = "variables"
+                addr = self.locate(name, kind, location) if location else ""
                 pending.append((name, kind, addr, init))
         # Reserve explicit AT locations before assigning any unlocated variable.
         for name, kind, addr, init in pending:
@@ -201,9 +248,12 @@ class Frontend:
                 if kind == "BOOL" and addr.startswith("M") and init.text in ("TRUE", "FALSE"):
                     if init.text == "TRUE":
                         self.initial |= 1 << int(addr[1])
+                elif kind in BIT_BANKS:
+                    _, value = bit_literal(init, kind)
+                    self.slot_initial[addr] = value.to_bytes(SLOT_BYTES[BANK[kind]], "little")
                 elif kind == "REAL":
                     try:
-                        self.real_initial[addr] = real_bytes(init.text[5:] if init.text.startswith("REAL#") else init.text)
+                        self.slot_initial[addr] = real_bytes(init.text[5:] if init.text.startswith("REAL#") else init.text)
                     except ValueError as exc:
                         raise init.error(str(exc)) from None
                 elif kind in ("INT", "DINT") and init.text == "0":
@@ -221,7 +271,7 @@ class Frontend:
 
     def function(self, token):
         op = token.text
-        if op not in FUNCTION_INPUTS:
+        if op not in FUNCTION_INPUTS and op not in BIT_OPS:
             raise token.error(f"unsupported function {op}")
         named, positional = {}, []
         if not self.accept(")"):
@@ -240,12 +290,12 @@ class Frontend:
                     break
             self.take(")")
         count = len(named or positional)
-        pins = FUNCTION_INPUTS[op]
+        pins = FUNCTION_INPUTS.get(op, ())
         if op == "MUX":
             if not 2 <= count <= 256:
                 raise token.error("MUX requires K and 1..255 inputs")
             pins = ("K",) + tuple(f"IN{i}" for i in range(count - 1))
-        elif op in ("MIN", "MAX"):
+        elif op in ("MIN", "MAX", *BIT_OPS):
             if count < 2:
                 raise token.error(f"{op} requires at least two inputs")
             pins = tuple(f"IN{i+1}" for i in range(count))
@@ -269,11 +319,20 @@ class Frontend:
                     raise index.token.error(f"MUX index K={k} outside 0..{count-2}")
         values = args[1:] if op in ("SEL", "MUX") else args
         kind = next((v.kind for v in values if v.kind != "INTEGER"), "INTEGER")
+        if op in BIT_OPS and kind not in ("BOOL", "INTEGER", *BIT_BANKS):
+            raise token.error(f"{op} requires BOOL or bit strings")
         if op == "ABS" and kind not in ("INTEGER", "INT", "DINT", "REAL"):
             raise token.error("ABS requires INT, DINT or REAL")
         for value in values:
-            if value.kind != kind and not (value.kind == "INTEGER" and kind in ("INT", "DINT", "REAL")):
+            if value.kind != kind and not (value.kind == "INTEGER" and kind in LITERAL_TARGETS):
                 raise value.token.error(f"{op} expected {kind}, got {value.kind}")
+        if op in BIT_OPS:
+            # LD emits extensible functions with named inputs. Lower them to
+            # the same left-associative operations as ST infix expressions.
+            result = args[0]
+            for value in args[1:]:
+                result = Expr(token, kind, op, (result, value))
+            return result
         return Expr(token, kind, op, args)
 
     def expression(self, minimum=1):
@@ -282,12 +341,25 @@ class Frontend:
             left = self.expression()
             self.take(")")
         elif t.text == "NOT":
-            left = Expr(t, "BOOL", "NOT", (self.expression(8),))
+            if self.accept("("):
+                if self.current.text == "IN" and self.following.text == ":=":
+                    self.take("IN")
+                    self.take(":=")
+                arg = self.expression()
+                self.take(")")
+            else:
+                arg = self.expression(8)
+            if arg.kind not in ("BOOL", "INTEGER", *BIT_BANKS):
+                raise t.error("NOT requires BOOL or a bit string")
+            left = Expr(t, arg.kind, "NOT", (arg,))
         elif t.text in ("TRUE", "FALSE"):
             left = Expr(t, "BOOL", t.text)
         elif t.text.startswith(("INT#", "DINT#")):
             kind, value = t.text.split("#")
             left = Expr(t, kind, kind + ":" + value.lstrip("+"))
+        elif "#" in t.text and t.text.partition("#")[0] in (*BIT_BANKS, "2", "8", "16"):
+            kind, value = bit_literal(t)
+            left = Expr(t, kind or "INTEGER", f"{kind}:{value}" if kind else str(value))
         elif t.text.startswith("REAL#") or (t.text[0].isdigit() and not t.text.isdigit()):
             left = Expr(t, "REAL", "REAL:" + t.text.split("#")[-1])
         elif "#" in t.text:
@@ -322,7 +394,11 @@ class Frontend:
                 break
             operator = self.take()
             right = self.expression(precedence + 1)
-            kind = "BOOL" if precedence <= 5 else (right.kind if left.kind == "INTEGER" else left.kind)
+            kind = right.kind if left.kind == "INTEGER" else left.kind
+            if 4 <= precedence <= 5:
+                kind = "BOOL"
+            elif op in BIT_OPS and kind not in ("BOOL", "INTEGER", *BIT_BANKS):
+                raise operator.error(f"{op} requires BOOL or bit strings")
             left = Expr(operator, kind, op, (left, right))
         return left
 
@@ -425,7 +501,7 @@ class Backend:
     def __init__(self, frontend):
         self.src = frontend
         self.asm = Assembler()
-        self.asm.real_initial = frontend.real_initial
+        self.asm.slot_initial = frontend.slot_initial
         self.mapping = []
         # A single configured preset is static metadata. Repeated calls need
         # the value from the last executed call, including across skipped scans.
@@ -450,12 +526,12 @@ class Backend:
         self.asm.instruction(*words)
         if self.asm.image_size() > MAX_IMAGE:
             raise ValueError(f"image bytes: at least {self.asm.image_size()} required, format limit {MAX_IMAGE} "
-                             f"(code {len(self.asm.code)}, initial {4 * self.asm.count['F']}, "
-                             f"header + CRC {HEADER_BYTES + CRC_BYTES})")
+                             f"(code {len(self.asm.code)}, initial {self.asm.initial_size()}, "
+                             f"header + CRC {self.asm.header_size() + CRC_BYTES})")
 
     def operand(self, expr, expected):
-        if expr.kind == "INTEGER" and expected in ("INT", "DINT", "REAL"):
-            if expr.op == "TRUNC" and expected == "REAL":
+        if expr.kind == "INTEGER" and expected in LITERAL_TARGETS:
+            if expr.op == "TRUNC" and expected not in ("INT", "DINT"):
                 raise expr.token.error("TRUNC requires an integer result")
             return expr.op if expr.args else expected + ":" + expr.op
         if expr.kind != expected:
@@ -653,7 +729,7 @@ class Backend:
         image = dict(used_bytes=image_bytes, limit_bytes=usable, free_bytes=usable - image_bytes,
                      partition_bytes=partition_bytes, reserved_bytes=reserved_bytes,
                      target_limit_bytes=image_limit, format_limit_bytes=MAX_IMAGE,
-                     header_bytes=HEADER_BYTES, crc_bytes=CRC_BYTES, initial_bytes=asm.count["F"] * 4,
+                     header_bytes=asm.header_size(), crc_bytes=CRC_BYTES, initial_bytes=asm.initial_size(),
                      code_bytes=len(asm.code), inline_literal_bytes=asm.literal_bytes)
         size, layout = asm.state_layout()
         budget = min(MAX_STATE, state_limit)
@@ -704,7 +780,7 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
                 raise front.locations[("I" if label == "DI" else "Q") + str(need-1)].error(message)
             if label == "image bytes":
                 message += (f" (code {rom['code_bytes']}, initial {rom['initial_bytes']}, "
-                            f"header + CRC {HEADER_BYTES + CRC_BYTES}, reserved {reserved_bytes})")
+                            f"header + CRC {rom['header_bytes'] + CRC_BYTES}, reserved {reserved_bytes})")
             elif label == "state bytes":
                 parts = ", ".join(f"{k} {v}" for k, v in ram["allocated_bytes"].items())
                 message += f" (fixed {ram['fixed_bytes']}, {parts})"
@@ -712,7 +788,7 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
     image = backend.asm.image(front.period, front.initial)
     metadata = dict(instruction_version=image[5], program=front.program, instance=front.instance, period_ms=front.period,
                     sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image), memory=memory,
-                    state_bytes=int.from_bytes(image[16:18], "little"), symbols=front.symbols,
+                    state_bytes=int.from_bytes(image[16:18], "little"), symbols=front.symbols, locations=front.addresses,
                     instructions=backend.mapping, probes=backend.graph_probes(), presets=front.presets)
     return image, metadata
 

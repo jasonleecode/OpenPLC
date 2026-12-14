@@ -14,8 +14,10 @@ FUNCTIONS = {"MIN": 44, "MAX": 45, "ABS": 46, "SEL": 48, "LIMIT": 49, "MUX": 50}
 SEL_BIT, MUX_BIT = 24, 25
 NUMERIC = {name: i for i, name in enumerate(
     "LD ST ADD SUB MUL DIV EQ NE LT LE GT GE".split(), 32)}
-BANKS = ("W", "D", "MS", "F")
-TYPES = ("INT", "DINT", "TIME", "REAL")
+BIT_BANKS = {"BYTE": "B", "WORD": "UW", "DWORD": "UD"}
+BIT_OPS = {"AND": 65, "OR": 66, "XOR": 67}
+BANKS = ("W", "D", "MS", "F", *BIT_BANKS.values())
+TYPES = ("INT", "DINT", "TIME", "REAL", *BIT_BANKS)
 CONVERSIONS = {
     "INT_TO_REAL": (52, "INT", "REAL"), "DINT_TO_REAL": (53, "DINT", "REAL"),
     "REAL_TO_INT": (54, "REAL", "INT"), "REAL_TO_DINT": (55, "REAL", "DINT"),
@@ -25,7 +27,7 @@ CONVERSIONS = {
 ABS_REAL, NEG_REAL = 51, 60
 MAX_IMAGE, MAX_STATE = 4096, 134
 HEADER_BYTES, CRC_BYTES = 20, 4
-SLOT_BYTES = {"T": 4, "C": 2, "W": 2, "D": 4, "MS": 4, "F": 4}
+SLOT_BYTES = {"T": 4, "C": 2, "W": 2, "D": 4, "MS": 4, "F": 4, "B": 1, "UW": 2, "UD": 4}
 REAL_MATH = {"SQRT": 61, "SIN": 62, "COS": 63, "EXP": 64}
 
 
@@ -46,7 +48,7 @@ def real_bytes(text):
 class Assembler:
     def __init__(self):
         self.code = bytearray()
-        self.real_initial = {}
+        self.slot_initial = {}
         self.literal_bytes = 0
         self.count = dict.fromkeys(("I", "Q", "M", "T", "E", "C", *BANKS), 0)
         self.instances = {}
@@ -61,6 +63,8 @@ class Assembler:
             raise ValueError(f"expected {area}0..{area}7, got {name}")
         if area == "F":
             self.require_version(6)
+        if area in BIT_BANKS.values():
+            self.require_version(8)
         index = int(name[-1])
         self.count[area] = max(self.count[area], index + 1)
         return index
@@ -90,7 +94,7 @@ class Assembler:
 
     def numeric_operand(self, op, value):
         self.require_version(2)
-        literal = re.fullmatch(r"(INT|DINT|TIME):(-?[0-9]{1,10})", value)
+        literal = re.fullmatch(r"(INT|DINT|TIME|BYTE|WORD|DWORD):(-?[0-9]{1,10})", value)
         if value.startswith("CV"):
             if op == "ST":
                 raise ValueError("counter CV is read-only")
@@ -107,18 +111,22 @@ class Assembler:
             if op == "ST":
                 raise ValueError("cannot write a literal")
             bank = TYPES.index(literal[1])
-            width = 2 if bank == 0 else 4
+            width = SLOT_BYTES[BANKS[bank]]
             try:
-                data = int(literal[2]).to_bytes(width, "little", signed=True)
+                data = int(literal[2]).to_bytes(width, "little", signed=TYPES[bank] not in BIT_BANKS)
             except OverflowError:
                 raise ValueError(f"literal out of range: {value}") from None
-            address = 128 + bank * 8
+            address = 128 + (bank + (bank >= 3)) * 8
         else:
             if value[:-1] not in BANKS:
                 raise ValueError(f"unknown numeric operand {value}")
             bank = BANKS.index(value[:-1])
-            address = (32 if bank == 3 else bank * 8) + self.slot(value, BANKS[bank])
+            address = (bank + (bank >= 3)) * 8 + self.slot(value, BANKS[bank])
             data = b""
+        if TYPES[bank] in BIT_BANKS:
+            self.require_version(8)
+            if op in ("ADD", "SUB", "MUL", "DIV"):
+                raise ValueError(f"{op} does not accept {TYPES[bank]}")
         if op not in ("LD", "MUX"):
             self.require(TYPES[bank])
         if bank == 2 and op == "ST":
@@ -216,6 +224,13 @@ class Assembler:
                  "CTU": 3, "CTD": 3, "TON": 2, "TOF": 2, "TP": 2}.get(op, 1)
         if len(args) != arity:
             raise ValueError(f"{op} expects {arity} operands")
+        if self.acc in BIT_BANKS and (op in BIT_OPS or op == "NOT"):
+            if op == "NOT":
+                width = SLOT_BYTES[BIT_BANKS[self.acc]]
+                op, args = "XOR", (f"{self.acc}:{(1 << (8 * width)) - 1}",)
+            self.code.append(BIT_OPS[op])
+            self.numeric_operand(op, args[0])
+            return
         if op in FUNCTIONS:
             self.function(op, args)
             return
@@ -279,15 +294,22 @@ class Assembler:
             offset += size
         return offset, sections
 
+    def header_size(self):
+        return HEADER_BYTES + (2 if self.version >= 8 else 0)
+
+    def initial_size(self):
+        return sum(self.count[bank] * SLOT_BYTES[bank] for bank in BANKS[3:])
+
     def image_size(self):
-        return HEADER_BYTES + 4 * self.count["F"] + len(self.code) + CRC_BYTES
+        return self.header_size() + self.initial_size() + len(self.code) + CRC_BYTES
 
     def image(self, period_ms, initial_memory):
         if not self.ended:
             raise ValueError("missing END")
         n = self.count
         state, _ = self.state_layout()
-        initial = b"".join(self.real_initial.get(f"F{i}", bytes(4)) for i in range(n["F"]))
+        initial = b"".join(self.slot_initial.get(f"{bank}{i}", bytes(SLOT_BYTES[bank]))
+                           for bank in BANKS[3:] for i in range(n[bank]))
         size = self.image_size()
         if size > MAX_IMAGE:
             raise ValueError(f"image bytes: {size} required, target limit {MAX_IMAGE}")
@@ -296,6 +318,8 @@ class Assembler:
         header = struct.pack("<4sBBHIBBBBHBB", b"TZRS", 1, self.version,
                              period_ms, size, n["I"], n["Q"], n["T"] | n["F"] << 4,
                              initial_memory, state, n["W"] | n["D"] << 4, n["MS"] | n["C"] << 4)
+        if self.version >= 8:
+            header += bytes((n["B"] | n["UW"] << 4, n["UD"]))
         body = header + initial + self.code
         return body + struct.pack("<I", zlib.crc32(body))
 
