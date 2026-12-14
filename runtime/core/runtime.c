@@ -1,4 +1,5 @@
 #include "tizi_runtime.h"
+#include "tizi_resource.h"
 static uint64_t now(TzRuntime*r)
 {
     return r->platform.now_us(r->platform.context);
@@ -205,8 +206,10 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         return TZ_OK;
     }
     case TZ_DOWNLOAD_BEGIN:
-        if (len != 9 || !(p[0] & r->platform.modes) || (p[0] != 1 && p[0] != 2)) return TZ_UNSUPPORTED;
+        if (len != 9 || !(p[0] & r->platform.modes) ||
+            (p[0] != 1 && p[0] != 2 && p[0] != TZ_MODE_RESOURCE)) return TZ_UNSUPPORTED;
         if (!tz_u32(p + 1) || tz_u32(p + 1) > r->platform.image_limit) return TZ_LIMIT;
+        if (p[0] == TZ_MODE_RESOURCE && tz_u32(p + 1) > TZ_RESOURCE_MAX_IMAGE) return TZ_LIMIT;
         release(r);
         stop(r, TZ_DOWNLOADING);
         r->image_size = tz_u32(p + 1);

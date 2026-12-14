@@ -8,6 +8,8 @@ Runtime 已拆为平台无关核心、执行后端和平台适配层。它不依
 | LPC824 | ARM UserLogic B，ABI v2 | 不适合此资源配置 | 无网络硬件适配 | 硬件 UART | A/B 交叉编译完成，待真机验收 |
 | 其他 MCU / RTOS | 平台接口可移植 | 需要足够内存与 WAMR 移植 | 按平台实现 | 按平台实现 | 不宣称已移植 |
 
+Linux 另提供默认关闭的实验后端。使用 `-DTIZI_ENABLE_RESOURCE=ON` 后可以加载和下载 `.tzr` 布尔指令程序。构建、样例和限制见 [Resource v1](../docs/runtime-resource-v1.md)。
+
 ## Linux 构建和运行
 
 在仓库根目录：

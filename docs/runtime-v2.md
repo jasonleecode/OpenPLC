@@ -50,7 +50,7 @@ HELLO 通过后，事务序号严格递增。最后一条请求原样重发，�
 | 42 DOWNLOAD_COMMIT | 空 | 校验、加载、提交成功；保持停止 |
 | 43 DOWNLOAD_ABORT | 空 | 空 |
 
-Modes：bit0=NCC、bit1=XCODE。Native format：1=宿主 ELF 模块，2=ARM UserLogic ABI v2。编辑器在开始下载前检查类型，避免将 Linux 模块当成 ARM 镜像擦写。NCC 不保证跨架构；目标执行后端进一步验证可加载性。
+模式位包括 bit0（NCC）、bit1（XCODE）和 bit3（可选的 [Resource v1](runtime-resource-v1.md)）。bit2 保留给 CAPABILITIES 的宽校验标志。DOWNLOAD_BEGIN 只接受单个已启用的模式值。Resource 模式值为 `0x08`，镜像上限为设备上报值和 4096 B 中的较小者，暂不提供符号调试。Native format：1=宿主 ELF 模块，2=ARM UserLogic ABI v2。编辑器在开始下载前检查类型，避免将 Linux 模块当成 ARM 镜像擦写。NCC 不保证跨架构；目标执行后端进一步验证可加载性。
 
 状态：0 Stopped、1 Running、2 Paused、3 Fault、4 Empty、5 Downloading。符号能力：bit0 单步、bit1 复位、bit3 条件暂停。条件运算依次为 `== != > >= < <=`，在扫描结束后评估；不是源代码语句断点。
 

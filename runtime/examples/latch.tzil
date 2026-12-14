@@ -1,0 +1,9 @@
+# Hold after Start (I0) until Stop (I1). Q1 follows after 20 ms.
+LD I0
+OR M0
+ANDN I1
+ST M0
+ST Q0
+TON T0 20
+ST Q1
+END

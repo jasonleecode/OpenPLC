@@ -9,7 +9,7 @@
 /* Backend owns code/memory. All callbacks execute at scan boundaries on the runtime thread. */
 typedef struct {
     void *context;
-    uint8_t (*mode)(void*); /* 0=unloaded, 1=NCC, 2=XCODE */
+    uint8_t (*mode)(void*); /* 0=unloaded, 1=NCC, 2=XCODE, 8=Resource */
     uint32_t (*period_ms)(void*);
     bool (*reset)(void*);
     bool (*scan)(void*, uint64_t logical_ms);

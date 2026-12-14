@@ -1,0 +1,120 @@
+#include "tizi_resource.h"
+#include "tizi_wire.h"
+#include <assert.h>
+#include <stdio.h>
+
+/* Independent fixture for the latch.tzil sample. */
+static const uint8_t latch[] = {1,0, 5,16, 4,1, 8,16, 8,8, 10,0,20,0,0,0, 8,9, 255};
+static TzResource vm;
+static uint8_t state[TZ_RESOURCE_MAX_STATE], image[TZ_RESOURCE_MAX_IMAGE];
+
+static void seal(uint8_t *bytes, size_t size)
+{
+    tz_p32(bytes + 8, (uint32_t)size);
+    tz_p32(bytes + size - 4, tz_crc(bytes, size - 4));
+}
+
+static size_t make_image(const uint8_t *code, size_t len)
+{
+    const uint8_t header[] = {'T','Z','R','S',1,1,10,0,0,0,0,0,2,2,1,0,8,0,0,0};
+    memcpy(image, header, sizeof header);
+    memcpy(image + sizeof header, code, len);
+    size_t size = sizeof header + len + 4;
+    seal(image, size);
+    return size;
+}
+
+static TzResourceResult load(size_t size)
+{
+    return tz_resource_load(&vm, image, size, 2, 2, state, sizeof state);
+}
+
+static void step(uint32_t now, uint8_t di, uint8_t expected)
+{
+    uint8_t dout = 0xff;
+    assert(tz_resource_scan(&vm, now, di, &dout) && dout == expected);
+}
+
+static void test_scans(void)
+{
+    size_t n = make_image(latch, sizeof latch);
+    assert(n == 43 && load(n) == TZ_RES_OK && vm.period_ms == 10 && vm.state_size == 8);
+    step(0, 0, 0);
+    step(10, 1, 1);
+    step(29, 0, 1);
+    step(30, 0, 3);
+    step(31, 3, 0);
+    step(32, 0, 0);
+    step(UINT32_MAX - 9, 1, 1);
+    step(9, 0, 1);
+    step(10, 0, 3);
+    step(UINT32_MAX - 8, 0, 3);
+    tz_resource_reset(&vm);
+    step(0, 0, 0);
+
+    uint8_t alternate[43];
+    memcpy(alternate, image, n);
+    alternate[15] = 1;
+    seal(alternate, n);
+    assert(tz_resource_load(&vm, alternate, n, 2, 2, state, 8) == TZ_RES_OK);
+    step(0, 0, 1);
+    step(10, 2, 0);
+    tz_resource_reset(&vm);
+    step(20, 0, 1);
+    assert(tz_resource_load(&vm, image, n, 1, 2, state, sizeof state) == TZ_RES_CAPACITY);
+    assert(tz_resource_load(&vm, image, n, 2, 1, state, sizeof state) == TZ_RES_CAPACITY);
+    assert(tz_resource_load(&vm, image, n, 2, 2, state, 7) == TZ_RES_CAPACITY);
+    image[20] = 0;
+    seal(image, n);
+    assert(load(n) == TZ_RES_CODE);
+    step(40, 0, 3); /* rejected replacements preserve code and timer */
+}
+
+static void test_validation(void)
+{
+    size_t n = make_image(latch, sizeof latch);
+    for (size_t i = 0; i < n; i++) assert(load(i) != TZ_RES_OK);
+    assert(load(TZ_RESOURCE_MAX_IMAGE + 1) == TZ_RES_FORMAT);
+    image[15] ^= 1;
+    assert(load(n) == TZ_RES_CRC);
+    const uint8_t mutations[][2] = {
+        {0,0}, {4,2}, {5,2}, {6,0}, {12,9}, {13,9}, {14,9}, {16,4}, {18,1},
+        {20,5}, {21,2}, {23,24}, {26,88}, {27,0}, {29,10}, {31,1}, {35,128}, {38,9}
+    };
+    for (size_t i = 0; i < sizeof mutations / sizeof mutations[0]; i++) {
+        make_image(latch, sizeof latch);
+        image[mutations[i][0]] = mutations[i][1];
+        seal(image, n);
+        assert(load(n) != TZ_RES_OK);
+    }
+    for (size_t i = 0; i < sizeof latch; i++) {
+        size_t truncated = make_image(latch, i);
+        assert(load(truncated) == TZ_RES_CODE);
+    }
+    const uint8_t duplicate[] = {1,0, 10,0,0,0,0,0, 10,0,0,0,0,0, 255};
+    assert(load(make_image(duplicate, sizeof duplicate)) == TZ_RES_CODE);
+    const uint8_t trailing[] = {1,0,255,9};
+    assert(load(make_image(trailing, sizeof trailing)) == TZ_RES_CODE);
+}
+
+static void test_boolean(void)
+{
+    for (uint8_t op = 1; op <= 7; op++) {
+        const uint8_t code[] = {1,0, op,1, 8,8, 9, 8,9, 255};
+        assert(load(make_image(code, sizeof code)) == TZ_RES_OK);
+        for (uint8_t i = 0; i < 4; i++) {
+            bool a = i & 1, b = i & 2;
+            bool result[] = {false, b, !b, a && b, a && !b, a || b, a || !b, a != b};
+            step(0, i, result[op] ? 1 : 2);
+        }
+    }
+}
+
+int main(void)
+{
+    test_scans();
+    test_validation();
+    test_boolean();
+    puts("TZRS v1 validation, logic, latch and TON passed");
+    return 0;
+}
