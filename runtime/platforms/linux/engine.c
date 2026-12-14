@@ -509,6 +509,11 @@ TzPlatform tz_host_platform(TzHost*h, const char*token, bool stop_on_disconnect)
     p.native_format=1;
     p.di_count = p.do_count = 4;
     p.image_limit = 1048576;
+#ifdef TIZI_WITH_UCODE
+    p.ucode.max_version = tz_resource_instruction_version();
+    p.ucode.image_bytes = TZ_RESOURCE_MAX_IMAGE;
+    p.ucode.state_bytes = TZ_RESOURCE_MAX_STATE;
+#endif
     p.stop_on_disconnect = stop_on_disconnect;
     p.access_token = token;
     return p;

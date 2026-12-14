@@ -9,7 +9,8 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from tizi_resource import Assembler, CONVERSIONS, REAL_MATH, real_bytes
+from tizi_resource import (Assembler, CONVERSIONS, CRC_BYTES, HEADER_BYTES, MAX_IMAGE, MAX_STATE,
+                           REAL_MATH, SLOT_BYTES, real_bytes)
 
 TOKEN = re.compile(r"\s+|\(\*.*?\*\)|//[^\n]*|(?:T|TIME)#[0-9]+(?:MS|S|M|H)\b|"
                    r"(?:REAL#[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?|"
@@ -37,6 +38,7 @@ class Token:
     line: int
     column: int
     node: int
+    generated: bool = False
 
     def error(self, message):
         origin = f" LD #{self.node}" if self.node else ""
@@ -45,9 +47,12 @@ class Token:
 
 def tokenize(source, probes):
     line, column, node = 1, 1, 0
+    generated = False
     for match in TOKEN.finditer(source):
         value = match[0]
         if value.startswith("(*"):
+            if value == "(* TIZI_TEMP *)":
+                generated = True
             mark = re.fullmatch(r"\(\* TIZI_LD ([0-9]+) \*\)", value)
             if mark:
                 node = int(mark[1])
@@ -55,7 +60,8 @@ def tokenize(source, probes):
             if probe:
                 probes.append((line, probe[1], probe[2].upper()))
         elif not value.isspace() and not value.startswith("//"):
-            yield Token(value.upper(), line, column, node)
+            yield Token(value.upper(), line, column, node, generated)
+            generated = False
         line += value.count("\n")
         column = len(value) - value.rfind("\n") if "\n" in value else column + len(value)
     yield Token("<EOF>", line, column, 0)
@@ -111,6 +117,9 @@ class Frontend:
         self.initial = 0
         self.real_initial = {}
         self.used = set()
+        # Unlike the live set, keep scratch addresses after release. The VM
+        # reserves each physical slot once, however many times it is reused.
+        self.roles = {}
         self.ir = []
 
     def take(self, expected=None):
@@ -132,13 +141,16 @@ class Frontend:
             raise t.error("expected identifier")
         return t
 
-    def allocate(self, bank, token):
+    def allocate(self, bank, token, role="instances"):
         for i in range(8):
             addr = bank + str(i)
             if addr not in self.used:
                 self.used.add(addr)
+                self.roles[addr] = role
                 return addr
-        raise token.error(f"{bank} slot capacity exceeded (8)")
+        owners = [self.roles.get(bank + str(i), "variables") for i in range(8)]
+        detail = ", ".join(f"{name} {owners.count(name)}" for name in sorted(set(owners)))
+        raise token.error(f"{bank} slot capacity exceeded (8), need {role} slot ({detail})")
 
     def declarations(self):
         pending = []
@@ -164,6 +176,7 @@ class Frontend:
                         raise location.error(f"duplicate address {location.text}")
                     self.used.add(addr)
                     self.locations[addr] = location
+                    self.roles[addr] = "variables"
                 pending.append((name, kind, addr, init))
         # Reserve explicit AT locations before assigning any unlocated variable.
         for name, kind, addr, init in pending:
@@ -182,7 +195,7 @@ class Frontend:
                 if kind == "CTUD":
                     self.down_edges[addr] = self.allocate("E", name)
             if not addr:
-                addr = self.allocate(BANK[kind], name)
+                addr = self.allocate(BANK[kind], name, "graph" if name.generated else "variables")
             self.symbols[name.text] = (kind, addr)
             if init:
                 if kind == "BOOL" and addr.startswith("M") and init.text in ("TRUE", "FALSE"):
@@ -435,8 +448,10 @@ class Backend:
 
     def emit(self, *words):
         self.asm.instruction(*words)
-        if len(self.asm.code) + 24 > 4096:
-            raise ValueError("UCODE resource exceeds 4096 B")
+        if self.asm.image_size() > MAX_IMAGE:
+            raise ValueError(f"image bytes: at least {self.asm.image_size()} required, format limit {MAX_IMAGE} "
+                             f"(code {len(self.asm.code)}, initial {4 * self.asm.count['F']}, "
+                             f"header + CRC {HEADER_BYTES + CRC_BYTES})")
 
     def operand(self, expr, expected):
         if expr.kind == "INTEGER" and expected in ("INT", "DINT", "REAL"):
@@ -451,7 +466,7 @@ class Backend:
         operand = self.operand(expr, kind)
         if expr.args or operand in ("TRUE", "FALSE"):
             self.evaluate(expr, kind)
-            operand = self.src.allocate(BANK[kind], expr.token)
+            operand = self.src.allocate(BANK[kind], expr.token, "scratch")
             temporary.append(operand)
             self.emit("ST", operand)
         return operand
@@ -481,7 +496,7 @@ class Backend:
                 operand = self.operand(arg, kind)
                 if arg.args or operand in ("TRUE", "FALSE"):
                     # MIN/MAX commute. Save only the running result, not all inputs.
-                    slot = self.src.allocate(BANK[kind], arg.token)
+                    slot = self.src.allocate(BANK[kind], arg.token, "scratch")
                     self.emit("ST", slot)
                     self.evaluate(arg, kind)
                     self.emit(op, slot)
@@ -530,7 +545,7 @@ class Backend:
             # Expressions have no side effects. Spill a compound RHS before loading LHS.
             if right.args or right.op in ("TRUE", "FALSE"):
                 self.evaluate(right, kind)
-                addr = self.src.allocate(BANK[kind], right.token)
+                addr = self.src.allocate(BANK[kind], right.token, "scratch")
                 self.emit("ST", addr)
                 self.evaluate(left, kind)
                 self.src.used.remove(addr)
@@ -628,24 +643,75 @@ class Backend:
             self.mapping.append(dict(start=start, end=len(self.asm.code), line=t.line,
                                      column=t.column, node=t.node))
         self.emit("END")
-        return self.asm.image(self.src.period, self.src.initial)
+
+    def memory_report(self, image_limit, state_limit, partition_bytes, reserved_bytes):
+        asm = self.asm
+        image_bytes = asm.image_size()
+        usable = min(MAX_IMAGE, image_limit)
+        if partition_bytes is not None:
+            usable = min(usable, partition_bytes - reserved_bytes)
+        image = dict(used_bytes=image_bytes, limit_bytes=usable, free_bytes=usable - image_bytes,
+                     partition_bytes=partition_bytes, reserved_bytes=reserved_bytes,
+                     target_limit_bytes=image_limit, format_limit_bytes=MAX_IMAGE,
+                     header_bytes=HEADER_BYTES, crc_bytes=CRC_BYTES, initial_bytes=asm.count["F"] * 4,
+                     code_bytes=len(asm.code), inline_literal_bytes=asm.literal_bytes)
+        size, layout = asm.state_layout()
+        budget = min(MAX_STATE, state_limit)
+        fixed = sum(layout[key]["bytes"] for key in ("Q", "M", "timer_flags", "history"))
+        roles = ("variables", "instances", "graph", "scratch")
+        storage = dict.fromkeys(roles, 0)
+        bits = dict.fromkeys(roles, 0)
+        banks = {}
+        for bank in ("M", "E", *SLOT_BYTES):
+            slots = {addr: role for addr, role in sorted(self.src.roles.items()) if addr[:-1] == bank}
+            banks[bank] = dict(used=len(slots), capacity=8, slots=slots)
+            for role in slots.values():
+                if bank == "M":
+                    bits[role] += 1
+                elif bank in SLOT_BYTES:
+                    storage[role] += SLOT_BYTES[bank]
+        if fixed + sum(storage.values()) != size:
+            raise ValueError("inconsistent UCODE slot accounting")
+        state = dict(used_bytes=size, limit_bytes=budget, free_bytes=budget - size,
+                     target_limit_bytes=state_limit, format_limit_bytes=MAX_STATE,
+                     fixed_bytes=fixed, allocated_bytes=storage, m_bits=bits,
+                     layout=layout, banks=banks)
+        # The accumulator VM has no operand stack in the resource. Native stack
+        # requirements depend on the linked firmware and cannot be inferred here.
+        return dict(image=image, state=state, operand_stack_bytes=0, native_stack_bytes=None)
 
 
-def compile_st(source, *, di=4, do=4, image_limit=4096, state_limit=134):
+def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STATE, instruction_limit=255,
+               partition_bytes=None, reserved_bytes=0):
+    if not 1 <= instruction_limit <= 255:
+        raise ValueError("instruction limit must be in 1..255")
+    if reserved_bytes < 0 or (partition_bytes is None and reserved_bytes) or (
+            partition_bytes is not None and reserved_bytes >= partition_bytes):
+        raise ValueError("reserved bytes require a larger program partition")
     front = Frontend(source)
     front.parse()
     backend = Backend(front)
-    image = backend.build()
-    for label, need, limit in (("DI", image[12], di), ("DO", image[13], do),
-                               ("image bytes", len(image), image_limit),
-                               ("state bytes", int.from_bytes(image[16:18], "little"), state_limit)):
+    backend.build()
+    memory = backend.memory_report(image_limit, state_limit, partition_bytes, reserved_bytes)
+    rom, ram = memory["image"], memory["state"]
+    for label, need, limit in (("DI", backend.asm.count["I"], di), ("DO", backend.asm.count["Q"], do),
+                               ("instruction version", backend.asm.version, instruction_limit),
+                               ("image bytes", rom["used_bytes"], rom["limit_bytes"]),
+                               ("state bytes", ram["used_bytes"], ram["limit_bytes"])):
         if need > limit:
             message = f"{label}: {need} required, target limit {limit}"
             if label in ("DI", "DO") and need:
                 raise front.locations[("I" if label == "DI" else "Q") + str(need-1)].error(message)
+            if label == "image bytes":
+                message += (f" (code {rom['code_bytes']}, initial {rom['initial_bytes']}, "
+                            f"header + CRC {HEADER_BYTES + CRC_BYTES}, reserved {reserved_bytes})")
+            elif label == "state bytes":
+                parts = ", ".join(f"{k} {v}" for k, v in ram["allocated_bytes"].items())
+                message += f" (fixed {ram['fixed_bytes']}, {parts})"
             raise ValueError(message)
-    metadata = dict(program=front.program, instance=front.instance, period_ms=front.period,
-                    sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image),
+    image = backend.asm.image(front.period, front.initial)
+    metadata = dict(instruction_version=image[5], program=front.program, instance=front.instance, period_ms=front.period,
+                    sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image), memory=memory,
                     state_bytes=int.from_bytes(image[16:18], "little"), symbols=front.symbols,
                     instructions=backend.mapping, probes=backend.graph_probes(), presets=front.presets)
     return image, metadata
@@ -655,7 +721,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
     cli.add_argument("-o", "--output", type=Path, required=True)
-    for key, limit in (("di", 4), ("do", 4), ("image_limit", 4096), ("state_limit", 134)):
+    for key, limit in (("di", 4), ("do", 4), ("image_limit", MAX_IMAGE), ("state_limit", MAX_STATE),
+                       ("instruction_limit", 255), ("partition_bytes", None), ("reserved_bytes", 0)):
         cli.add_argument("--" + key.replace("_", "-"), type=int, default=limit)
     args = cli.parse_args()
     try:
@@ -663,7 +730,9 @@ def main():
         if target.suffix != ".tzr" or target.resolve() == args.source.resolve():
             raise ValueError("expected a separate .tzr output file")
         image, metadata = compile_st(args.source.read_text(encoding="utf-8"), di=args.di, do=args.do,
-                                     image_limit=args.image_limit, state_limit=args.state_limit)
+                                     image_limit=args.image_limit, state_limit=args.state_limit,
+                                     instruction_limit=args.instruction_limit,
+                                     partition_bytes=args.partition_bytes, reserved_bytes=args.reserved_bytes)
         with TemporaryDirectory(dir=target.parent) as tmp:
             binary = Path(tmp) / target.name
             binary.write_bytes(image)

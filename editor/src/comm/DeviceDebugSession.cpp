@@ -409,7 +409,8 @@ void DeviceDebugSession::poll()
     if (!m_connected || !m_protocol) return;
     m_protocol->sendGetStatus();
     if (!m_symbolic) {
-        if (!m_ucodeActive) m_protocol->sendReadIo();
+        // A mismatched build may only show device status, even on later polls.
+        if (!m_ucodeActive && !m_mismatch) m_protocol->sendReadIo();
         return;
     }
     if (m_readIndex >= 0) return;

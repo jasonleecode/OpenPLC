@@ -25,6 +25,16 @@ Linux 驱动支持把单个 ST 或 LD 程序编译为 Resource v1 镜像。Smart
 
 [选择与数学函数样例](ucode-functions.md)演示了相同计算在 ST 嵌套表达式和 LD 连线中的写法。切换 I0，变量 Result 在 10 和 7 之间变化。
 
+## 构建和下载前的容量检查
+
+[构建报告](ucode-memory.md)显示指令、内嵌常量、初值、变量、功能块实例、图形中间变量和表达式临时槽的实际占用。可通过驱动的 `partition_bytes` 和 `reserved_bytes` 指定程序分区大小及预留空间。映射文件中的 `memory` 字段保留每个状态段的偏移和各槽用途。
+
+Linux 驱动在 `compiler.ucode` 中声明 I/O 数量、可用镜像与状态区字节数，以及 `max_instruction_version`。完整 VM 填 7，按 v6 精简 VM 构建的目标填 6。旧驱动未填写该字段时，编辑器按本地编译器和加载器的支持范围检查。构建控制台显示镜像实际需要的版本，PC 端的映射文件记录 `instruction_version`。手动选择 .tzr 也会按目标驱动检查。
+
+连接设备后，编辑器按[下载前能力协商](runtime-v2.md#ucode-下载前能力协商)确认 PLC 是否支持当前镜像。以 [ST 数学样例](../editor/tests/fixtures/ucode_math_st.tizi)为例，完整 Linux Runtime 的下载日志显示 `UCODE v7（PLC v1～v7），镜像 64/4096 B，状态区 18/134 B`。连接精简版时，版本检查在发送下载开始命令之前失败。驱动配置高于设备能力时，以镜像的实际需求和设备返回值判定。例如，完整驱动构建的 v6 程序仍可下载到精简设备。
+
+旧版 Runtime v2 未声明查询能力时，编辑器会在日志中说明无法预检指令版本和状态区，继续执行原有镜像大小与 I/O 检查。设备在提交时仍可能拒绝不兼容的镜像。建议升级 Runtime 后再使用新指令。会话断开时设备仍按原来的策略处理运行状态。
+
 ## 将同一份镜像交给 Linux Runtime
 
 在仓库根目录构建并启动支持 UCODE 的运行时。Linux 端需要 OpenSSL 的 libcrypto 开发包（Debian/Ubuntu 使用 `libssl-dev`）计算镜像摘要。以下命令只为本次演示关闭 XCODE。

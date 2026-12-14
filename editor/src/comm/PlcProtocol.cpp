@@ -93,6 +93,8 @@ void PlcProtocol::receiveV2(const TzMessage& a)
             return;
         }
         m_session = a.session;
+        m_helloModes = a.data[0];
+        m_helloImageLimit = tz_u32(a.data + 3);
         m_diCount=a.data[11];
         m_doCount=a.data[12];
         m_nativeFormat=a.data[15];
@@ -205,8 +207,28 @@ void PlcProtocol::beginErase()
     const bool xcode = m_binData.size() >= 4 && qFromLittleEndian<quint32>(m_binData.constData()) == XCODE_WASM_MAGIC;
     const bool ucode = m_binData.startsWith(TZ_RESOURCE_MAGIC);
     const quint8 mode = ucode ? TZ_MODE_UCODE : xcode ? 2 : 1;
-    if (ucode && (!m_v2 || !validUcode(m_binData, m_diCount, m_doCount))) {
-        fail(tr("UCODE requires Runtime v2, a valid resource and compatible I/O."));
+    if (ucode) {
+        if (!m_v2 || !validUcode(m_binData)) {
+            fail(tr("UCODE requires Runtime v2 and a valid .tzr file."));
+            return;
+        }
+        if (!(m_helloModes & m_capFlags & TZ_MODE_UCODE)) {
+            fail(tr("The PLC does not advertise UCODE support."));
+            return;
+        }
+        const auto* header = reinterpret_cast<const quint8*>(m_binData.constData());
+        if (header[12] > m_diCount || header[13] > m_doCount) {
+            fail(tr("UCODE requires %1 DI and %2 DO. The PLC provides %3 DI and %4 DO.")
+                 .arg(header[12]).arg(header[13]).arg(m_diCount).arg(m_doCount));
+            return;
+        }
+        if (m_capFlags & TZ_CAP_UCODE_LIMITS) {
+            m_dlStep = DlStep::UcodeLimits;
+            sendFrame(TZ_UCODE_LIMITS);
+            return;
+        }
+        emit logMessage(tr("This PLC does not report UCODE limits. Instruction version and state size cannot be checked before download."));
+        startV2Download(mode);
         return;
     }
     if (!(m_capFlags & mode)) {
@@ -217,18 +239,7 @@ void PlcProtocol::beginErase()
         if(!xcode && !ucode && ((m_nativeFormat==1 && !m_binData.startsWith("\177ELF")) ||
                       (m_nativeFormat==2 && (m_binData.size()<24 || qFromLittleEndian<quint32>(m_binData.constData())!=USER_LOGIC_MAGIC || qFromLittleEndian<quint32>(m_binData.constData()+4)!=2)) ||
                       (m_nativeFormat!=1 && m_nativeFormat!=2))){fail("NCC image format does not match this runtime platform; no erase performed");return;}
-        if (quint64(m_binData.size()) > m_flashSize) {
-            fail("Image exceeds target capacity");
-            return;
-        }
-        QByteArray begin(9, 0);
-        begin[0] = mode;
-        qToLittleEndian<quint32>(m_binData.size(), begin.data() + 1);
-        qToLittleEndian<quint32>(tz_crc(reinterpret_cast<const uint8_t*>(m_binData.constData()),
-                                        m_binData.size()), begin.data() + 5);
-        m_dlTotal = (m_binData.size() + 255) / 256;
-        m_dlStep = DlStep::Erase;
-        sendFrame(TZ_DOWNLOAD_BEGIN, begin);
+        startV2Download(mode);
         return;
     }
     if (m_binData.startsWith("\177ELF")) {
@@ -248,6 +259,49 @@ void PlcProtocol::beginErase()
                         m_flashSize));
     armTimeout(8000);
     sendFrame(CMD_ERASE);
+}
+
+void PlcProtocol::checkUcodeLimits(const QByteArray& data)
+{
+    const auto* limits = reinterpret_cast<const quint8*>(data.constData());
+    if (data.size() != TZ_UCODE_LIMITS_SIZE || limits[0] != TZ_UCODE_LIMITS_SCHEMA ||
+        !limits[1] || !limits[2] || limits[2] > limits[3] || !tz_u32(limits + 4) || !tz_u32(limits + 8)) {
+        fail(tr("Invalid UCODE limits response from the PLC."));
+        return;
+    }
+    const auto* header = reinterpret_cast<const quint8*>(m_binData.constData());
+    const auto state = tz_u16(header + 16);
+    const auto stateLimit = tz_u32(limits + 8);
+    m_flashSize = qMin(m_flashSize, tz_u32(limits + 4));
+    emit logMessage(tr("UCODE v%1 (PLC v%2–v%3), image %4/%5 B, state %6/%7 B")
+                    .arg(header[5]).arg(limits[2]).arg(limits[3]).arg(m_binData.size())
+                    .arg(m_flashSize).arg(state).arg(stateLimit));
+    if (header[4] != limits[1]) {
+        fail(tr("UCODE format %1 is incompatible with PLC format %2.").arg(header[4]).arg(limits[1]));
+    } else if (header[5] < limits[2] || header[5] > limits[3]) {
+        fail(tr("UCODE requires instruction version %1. The PLC supports versions %2–%3.")
+             .arg(header[5]).arg(limits[2]).arg(limits[3]));
+    } else if (state > stateLimit) {
+        fail(tr("UCODE state requires %1 B. The PLC allows %2 B.").arg(state).arg(stateLimit));
+    } else {
+        startV2Download(TZ_MODE_UCODE);
+    }
+}
+
+void PlcProtocol::startV2Download(quint8 mode)
+{
+    if (quint64(m_binData.size()) > m_flashSize) {
+        fail(tr("Image requires %1 B. The PLC allows %2 B.").arg(m_binData.size()).arg(m_flashSize));
+        return;
+    }
+    QByteArray begin(9, 0);
+    begin[0] = mode;
+    qToLittleEndian<quint32>(m_binData.size(), begin.data() + 1);
+    qToLittleEndian<quint32>(tz_crc(reinterpret_cast<const uint8_t*>(m_binData.constData()),
+                                    m_binData.size()), begin.data() + 5);
+    m_dlTotal = (m_binData.size() + 255) / 256;
+    m_dlStep = DlStep::Erase;
+    sendFrame(TZ_DOWNLOAD_BEGIN, begin);
 }
 
 void PlcProtocol::abort()
@@ -383,7 +437,8 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
     // Unrelated frames must not acknowledge a pending destructive command.
     if (m_dlStep != DlStep::Idle && cmd != 0 &&
         !((m_dlStep == DlStep::Ping && cmd == CMD_PING) ||
-          (m_dlStep == DlStep::Capabilities && cmd == CMD_CAPABILITIES))) return;
+          (m_dlStep == DlStep::Capabilities && cmd == CMD_CAPABILITIES) ||
+          (m_dlStep == DlStep::UcodeLimits && cmd == TZ_UCODE_LIMITS))) return;
     if (m_dlStep == DlStep::Idle) {
         if (m_pendingCommand < 0) return;
         const int pending = m_pendingCommand;
@@ -418,7 +473,12 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
             fail("Invalid target partition/page geometry");
             return;
         }
+        if (m_v2) m_flashSize = qMin(m_flashSize, m_helloImageLimit);
         beginErase();
+        return;
+    }
+    if (m_dlStep == DlStep::UcodeLimits) {
+        checkUcodeLimits(data);
         return;
     }
 

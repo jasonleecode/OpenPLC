@@ -208,6 +208,11 @@ static bool valid_code(const TzResource *vm, uint8_t version)
     return false;
 }
 
+uint8_t tz_resource_instruction_version(void)
+{
+    return TZ_INSTRUCTION_VERSION;
+}
+
 TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t size,
                                   uint8_t di_count, uint8_t do_count,
                                   uint8_t *state, size_t capacity)
@@ -216,7 +221,7 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
         memcmp(image, TZ_RESOURCE_MAGIC, 4) || tz_u32(image + 8) != size) return TZ_RES_FORMAT;
     if (tz_crc(image, size - 4) != tz_u32(image + size - 4)) return TZ_RES_CRC;
     bool extended = image[5] >= 2 && image[5] <= TZ_INSTRUCTION_VERSION;
-    if (image[4] != 1 || (!extended && (image[5] != 1 || tz_u16(image + 18)))) return TZ_RES_VERSION;
+    if (image[4] != TZ_RESOURCE_FORMAT || (!extended && (image[5] != 1 || tz_u16(image + 18)))) return TZ_RES_VERSION;
 
     TzResource candidate = {
         .code = image + TZ_RESOURCE_HEADER, .code_size = size - TZ_RESOURCE_HEADER - 4,

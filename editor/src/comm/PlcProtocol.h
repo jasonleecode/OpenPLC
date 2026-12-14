@@ -84,6 +84,8 @@ signals:
 private:
     bool m_v2 = false;
     uint8_t m_nativeFormat=0;
+    uint8_t m_helloModes = 0;
+    uint32_t m_helloImageLimit = 0;
     uint8_t m_diCount=0, m_doCount=0;
     QByteArray m_token, m_wireRequest, m_deferredPayload;
     uint8_t m_wireCommand = 0, m_deferredCommand = 0;
@@ -106,7 +108,7 @@ private:
 
     // ── 下载流程步骤 ──────────────────────────────────────────
     enum class DlStep {
-        Idle, Ping, Capabilities, Erase, Write, Verify, Reset
+        Idle, Ping, Capabilities, UcodeLimits, Erase, Write, Verify, Reset
     };
 
     QQueue<QPair<uint8_t, QByteArray> > m_commands;
@@ -133,6 +135,8 @@ private:
     uint32_t m_pageSize = FLASH_PAGE_SIZE;
     uint8_t m_capFlags = 1; // legacy firmware: NCC only, 16 KiB
     void beginErase();
+    void checkUcodeLimits(const QByteArray& data);
+    void startV2Download(quint8 mode);
 
     static constexpr uint8_t SOF = 0xAA;
     static constexpr uint8_t ACK = 0x06;

@@ -23,6 +23,9 @@ CONVERSIONS = {
     "TRUNC_INT": (58, "REAL", "INT"), "TRUNC_DINT": (59, "REAL", "DINT"),
 }
 ABS_REAL, NEG_REAL = 51, 60
+MAX_IMAGE, MAX_STATE = 4096, 134
+HEADER_BYTES, CRC_BYTES = 20, 4
+SLOT_BYTES = {"T": 4, "C": 2, "W": 2, "D": 4, "MS": 4, "F": 4}
 REAL_MATH = {"SQRT": 61, "SIN": 62, "COS": 63, "EXP": 64}
 
 
@@ -44,6 +47,7 @@ class Assembler:
     def __init__(self):
         self.code = bytearray()
         self.real_initial = {}
+        self.literal_bytes = 0
         self.count = dict.fromkeys(("I", "Q", "M", "T", "E", "C", *BANKS), 0)
         self.instances = {}
         self.time_writes = set()
@@ -125,6 +129,7 @@ class Assembler:
             raise ValueError("TIME supports addition, subtraction and comparisons")
         self.code.append(address)
         self.code.extend(data)
+        self.literal_bytes += len(data)
         return TYPES[bank]
 
     def mux(self, args):
@@ -137,7 +142,9 @@ class Assembler:
         self.code.extend((MUX_BIT if bits else FUNCTIONS["MUX"], len(args)))
         if bits:
             for value in args:
-                self.code.append(24 + (value == "TRUE") if value in ("TRUE", "FALSE") else self.bit(value))
+                literal = value in ("TRUE", "FALSE")
+                self.code.append(24 + (value == "TRUE") if literal else self.bit(value))
+                self.literal_bytes += int(literal)
             self.acc = "BOOL"
         else:
             self.acc = self.numeric_operand("MUX", args[0])
@@ -237,6 +244,7 @@ class Assembler:
                 raise ValueError("expected 0..2147483647 milliseconds")
             binding = (op, args[2]) if op.endswith("_ET") else None
             self.code.extend(struct.pack("<BI", self.instance(args[0], "T", binding), int(args[1])))
+            self.literal_bytes += 4  # PT
             if op.endswith("_ET"):
                 self.require_version(3)
                 if args[2] in self.time_writes:
@@ -254,22 +262,37 @@ class Assembler:
                 self.code.append(self.instance(args[1], "E", args[0]))
                 self.code.extend(self.bit(bit) for bit in args[2:4])
             self.code.extend(struct.pack("<BH", self.bit(args[-2]), int(args[-1])))
+            self.literal_bytes += 2  # PV
         elif op != "NOT":
             self.code.append(self.bit(args[0], op == "ST"))
+
+    def state_layout(self):
+        # Keep the byte order identical to tz_resource_load. Bits in Q, M,
+        # timer flags and history occupy fixed bytes even when unused.
+        sizes = {"Q": 1, "M": 1, "timer_flags": 2, "T": SLOT_BYTES["T"] * self.count["T"],
+                 "history": 2 if self.version >= 2 else 0}
+        for bank in ("C", *BANKS):
+            sizes[bank] = SLOT_BYTES[bank] * self.count[bank]
+        offset, sections = 0, {}
+        for name, size in sizes.items():
+            sections[name] = dict(offset=offset, bytes=size)
+            offset += size
+        return offset, sections
+
+    def image_size(self):
+        return HEADER_BYTES + 4 * self.count["F"] + len(self.code) + CRC_BYTES
 
     def image(self, period_ms, initial_memory):
         if not self.ended:
             raise ValueError("missing END")
         n = self.count
-        state = 4 + 4 * n["T"]
-        if self.version >= 2:
-            state += 2 + 2 * (n["C"] + n["W"]) + 4 * (n["D"] + n["MS"] + n["F"])
+        state, _ = self.state_layout()
         initial = b"".join(self.real_initial.get(f"F{i}", bytes(4)) for i in range(n["F"]))
-        size = 24 + len(initial) + len(self.code)
-        if size > 4096:
-            raise ValueError("resource exceeds 4096 bytes")
-        if state > 134:
-            raise ValueError(f"state bytes: {state} required, target limit 134")
+        size = self.image_size()
+        if size > MAX_IMAGE:
+            raise ValueError(f"image bytes: {size} required, target limit {MAX_IMAGE}")
+        if state > MAX_STATE:
+            raise ValueError(f"state bytes: {state} required, target limit {MAX_STATE}")
         header = struct.pack("<4sBBHIBBBBHBB", b"TZRS", 1, self.version,
                              period_ms, size, n["I"], n["Q"], n["T"] | n["F"] << 4,
                              initial_memory, state, n["W"] | n["D"] << 4, n["MS"] | n["C"] << 4)
@@ -286,7 +309,7 @@ def assemble(source, period_ms=10, initial_memory=0):
         if words:
             try:
                 assembler.instruction(*words)
-                if len(assembler.code) + 24 > 4096:
+                if assembler.image_size() > MAX_IMAGE:
                     raise ValueError("resource exceeds 4096 bytes")
             except ValueError as exc:
                 raise ValueError(f"line {number}: {exc}") from None

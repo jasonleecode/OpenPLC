@@ -6,7 +6,7 @@
 
 ## UCODE 模式
 
-在 Project Settings 选择 Linux 和 UCODE，即可将单个 ST 或 LD 程序编译为 `.tzr`。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime，并通过扫描快照监视变量和画布。支持[定时器、计数器及算术故障定位](../docs/ucode-blocks.md)、[REAL 运算与数值转换](../docs/ucode-real.md)和[浮点数学函数](../docs/ucode-math.md)。双击带位置的诊断可跳到 ST、LD 图元或变量表。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
+在 Project Settings 选择 Linux 和 UCODE，即可将单个 ST 或 LD 程序编译为 `.tzr`。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime，并通过扫描快照监视变量和画布。支持[定时器、计数器及算术故障定位](../docs/ucode-blocks.md)、[REAL 运算与数值转换](../docs/ucode-real.md)和[浮点数学函数](../docs/ucode-math.md)。双击带位置的诊断可跳到 ST、LD 图元或变量表。[构建报告](../docs/ucode-memory.md)列出镜像与状态区明细。构建和下载前会检查指令版本、I/O 及容量，详见[驱动和设备能力检查](../docs/ucode-editor.md#构建和下载前的容量检查)。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
 
 ## 功能特性
 
@@ -122,7 +122,7 @@ include/             平台专用头文件 (嵌入式平台)
   "name": "Linux x86_64",
   "mode": ["UCODE", "NCC", "XCODE"],
   "compiler": {
-    "ucode": {"max_image_bytes": 4096, "max_state_bytes": 134, "di_count": 4, "do_count": 4},
+    "ucode": {"max_instruction_version": 7, "max_image_bytes": 4096, "max_state_bytes": 134, "di_count": 4, "do_count": 4},
     "ncc": {
       "cc": "gcc",
       "cflags": ["-w"],

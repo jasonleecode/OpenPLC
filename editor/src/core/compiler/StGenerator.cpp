@@ -136,12 +136,18 @@ static void emitVarBlock(const QDomElement& varsEl,
     out << indent + "END_VAR";
 }
 
+static QString generatedVar(const QString& name, const QString& type)
+{
+    // Mark generated declarations explicitly. User identifiers may also begin with TIZI_.
+    return QString("  %1%2 : %3;").arg(g_graphLocations ? "(* TIZI_TEMP *) " : "", name, type);
+}
+
 static void emitBoolTemps(const QStringList& names, QStringList& out)
 {
     if (names.isEmpty()) return;
     out << "VAR";
     for (const QString& name : names)
-        out << QString("  %1 : BOOL;").arg(name);
+        out << generatedVar(name, "BOOL");
     out << "END_VAR";
 }
 
@@ -1569,7 +1575,7 @@ static QStringList convertPou(const QDomElement& pouEl)
     if (!context.temporaries.isEmpty()) {
         out << "VAR";
         for (auto it = context.temporaries.cbegin(); it != context.temporaries.cend(); ++it)
-            out << QString("  %1 : %2;").arg(it.key(), it.value());
+            out << generatedVar(it.key(), it.value());
         out << "END_VAR";
     }
     for (const auto& group : ch(iface, "externalVars")) emitVarBlock(group, "VAR_EXTERNAL", out);
@@ -1740,7 +1746,7 @@ static QStringList convertNativePou(const QDomElement& pouEl)
     if (!context.temporaries.isEmpty()) {
         out << "VAR";
         for (auto it = context.temporaries.cbegin(); it != context.temporaries.cend(); ++it)
-            out << QString("  %1 : %2;").arg(it.key(), it.value());
+            out << generatedVar(it.key(), it.value());
         out << "END_VAR";
     }
     emitNativeVarBlock(externalVars, "VAR_EXTERNAL", out);

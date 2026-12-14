@@ -48,6 +48,13 @@ void tz_runtime_init(TzRuntime*r, TzEngine e, TzPlatform p, uint32_t seed)
 {
     memset(r, 0, sizeof *r);
     r->engine = e;
+    if (p.modes & TZ_MODE_UCODE) {
+        if (p.ucode.image_bytes > p.image_limit) p.ucode.image_bytes = p.image_limit;
+        if (p.ucode.image_bytes > TZ_RESOURCE_MAX_IMAGE) p.ucode.image_bytes = TZ_RESOURCE_MAX_IMAGE;
+        if (p.ucode.state_bytes > TZ_RESOURCE_MAX_STATE) p.ucode.state_bytes = TZ_RESOURCE_MAX_STATE;
+        if (!p.ucode.max_version || !p.ucode.image_bytes || !p.ucode.state_bytes)
+            p.modes &= (uint8_t)~TZ_MODE_UCODE;
+    }
     r->platform = p;
     r->session_counter = seed ? seed : 1;
     r->state = r->fault ? TZ_ERROR : mode(r) ? TZ_STOPPED : TZ_EMPTY;
@@ -105,6 +112,7 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
     memcpy(b, "TZCP", 4);
         b[4] = 1;
         b[5] = r->platform.modes | 4;
+        if (r->platform.modes & TZ_MODE_UCODE) b[5] |= TZ_CAP_UCODE_LIMITS;
         tz_p16(b + 6, 256);
         tz_p32(b + 8, 0);
         tz_p32(b + 12, r->platform.image_limit);
@@ -172,6 +180,17 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         a->length = n;
         return TZ_OK;
     }
+    case TZ_UCODE_LIMITS:
+        if (len) return TZ_INVALID;
+        if (!(r->platform.modes & TZ_MODE_UCODE)) return TZ_UNSUPPORTED;
+        b[0] = TZ_UCODE_LIMITS_SCHEMA;
+        b[1] = TZ_RESOURCE_FORMAT;
+        b[2] = 1;
+        b[3] = r->platform.ucode.max_version;
+        tz_p32(b + 4, r->platform.ucode.image_bytes);
+        tz_p32(b + 8, r->platform.ucode.state_bytes);
+        a->length = TZ_UCODE_LIMITS_SIZE;
+        return TZ_OK;
     case TZ_UCODE_FAULT:
         if (len || !r->fault) return TZ_INVALID;
         if (mode(r) != TZ_MODE_UCODE || !debug(r, TZ_UCODE_FAULT, 0, b, &n)) return TZ_UNSUPPORTED;
@@ -233,7 +252,7 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         if (len != 9 || !(p[0] & r->platform.modes) ||
             (p[0] != 1 && p[0] != 2 && p[0] != TZ_MODE_UCODE)) return TZ_UNSUPPORTED;
         if (!tz_u32(p + 1) || tz_u32(p + 1) > r->platform.image_limit) return TZ_LIMIT;
-        if (p[0] == TZ_MODE_UCODE && tz_u32(p + 1) > TZ_RESOURCE_MAX_IMAGE) return TZ_LIMIT;
+        if (p[0] == TZ_MODE_UCODE && tz_u32(p + 1) > r->platform.ucode.image_bytes) return TZ_LIMIT;
         release(r);
         stop(r, TZ_DOWNLOADING);
         r->image_size = tz_u32(p + 1);

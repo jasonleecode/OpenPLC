@@ -1,3 +1,4 @@
+#include <QtEndian>
 #include <QUrl>
 #include <QCryptographicHash>
 #include <QUrlQuery>
@@ -328,17 +329,32 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
     if (!(m_allowedModes & mode)) {
         QMessageBox::critical(this,tr("Download"),tr("Selected target does not support this image mode.")); return false;
     }
-    if (quint64(data.size()) > m_imageLimit) {
+    if (kind == BinaryKind::UcodeImage && !m_ucodeTarget.valid()) {
+        QMessageBox::critical(this, tr("Download"), tr("Invalid UCODE driver limits."));
+        return false;
+    }
+    const auto imageLimit = kind == BinaryKind::UcodeImage
+        ? qMin(m_imageLimit, quint64(m_ucodeTarget.imageLimit())) : m_imageLimit;
+    if (quint64(data.size()) > imageLimit) {
         QMessageBox::critical(this, tr("Download"),
             tr("Binary exceeds the selected target image limit.\n\n"
                     "File: %1 bytes\nLimit: %2 bytes")
                 .arg(data.size())
-                .arg(m_imageLimit));
+                .arg(imageLimit));
         return false;
     }
 
     if (kind == BinaryKind::UcodeImage) {
-        if (!m_legacy && PlcProtocol::validUcode(data)) return true;
+        if (!m_legacy && PlcProtocol::validUcode(data)) {
+            if (quint8(data[5]) > m_ucodeTarget.instructionVersion ||
+                quint8(data[12]) > m_ucodeTarget.di || quint8(data[13]) > m_ucodeTarget.dout ||
+                qFromLittleEndian<quint16>(data.constData() + 16) > m_ucodeTarget.stateLimit()) {
+                QMessageBox::critical(this, tr("Download"),
+                    tr("The UCODE image is incompatible with the selected driver's instruction, I/O or state limits."));
+                return false;
+            }
+            return true;
+        }
         QMessageBox::critical(this, tr("Download"), tr("UCODE requires Runtime v2 and a valid .tzr file."));
         return false;
     }

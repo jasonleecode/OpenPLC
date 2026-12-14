@@ -745,6 +745,10 @@
 <context>
     <name>DownloadDialog</name>
     <message>
+        <source>Invalid UCODE driver limits.</source>
+        <translation>UCODE 驱动容量配置无效。</translation>
+    </message>
+    <message>
         <source>Download Program to PLC</source>
         <translation>下载程序到 PLC</translation>
     </message>
@@ -919,6 +923,10 @@ Runtime is stopped; use Run to start.</source>
     <message>
         <source>Unsupported download file. Select a UCODE .tzr, NCC .so or .bin, or XCODE .xcode.bin file.</source>
         <translation>不支持此下载文件。请选择 UCODE .tzr、NCC .so 或 .bin、XCODE .xcode.bin 文件。</translation>
+    </message>
+    <message>
+        <source>The UCODE image is incompatible with the selected driver's instruction, I/O or state limits.</source>
+        <translation>UCODE 镜像不符合所选驱动的指令版本、I/O 或状态区限制。</translation>
     </message>
     <message>
         <source>UCODE requires Runtime v2 and a valid .tzr file.</source>
@@ -2468,8 +2476,32 @@ Reopen Project Settings to use the new driver.</source>
         <translation>UCODE 资源校验失败。</translation>
     </message>
     <message>
-        <source>UCODE image: %1/%2 bytes, state: %3/%4 bytes, cycle: %5 ms</source>
-        <translation>UCODE 镜像：%1/%2 字节，状态区：%3/%4 字节，周期：%5 ms</translation>
+        <source>Program partition %1 B, reserved %2 B, usable image limit %3 B</source>
+        <translation>程序分区 %1 B，预留 %2 B，可用镜像上限 %3 B</translation>
+    </message>
+    <message>
+        <source>Image — header %1 B, initial values %2 B, code %3 B (including %4 B of constants), CRC %5 B, free %6 B</source>
+        <translation>镜像 — 文件头 %1 B，初值 %2 B，指令 %3 B（含常量 %4 B），CRC %5 B，剩余 %6 B</translation>
+    </message>
+    <message>
+        <source>State — fixed %1 B, variables %2 B, instances %3 B, graph %4 B, scratch %5 B, free %6 B</source>
+        <translation>状态区 — 固定区 %1 B，变量 %2 B，实例 %3 B，图形中间变量 %4 B，表达式临时槽 %5 B，剩余 %6 B</translation>
+    </message>
+    <message>
+        <source>M bits in fixed storage — variables %1, instances %2, graph %3, scratch %4</source>
+        <translation>固定区内的 M 位 — 变量 %1，实例 %2，图形中间变量 %3，表达式临时槽 %4</translation>
+    </message>
+    <message>
+        <source>Slots used — %1</source>
+        <translation>槽位使用量 — %1</translation>
+    </message>
+    <message>
+        <source>Operand stack %1 B. Native stack usage depends on the firmware.</source>
+        <translation>操作数栈 %1 B。原生调用栈的用量取决于固件。</translation>
+    </message>
+    <message>
+        <source>UCODE v%1 image: %2/%3 bytes, state: %4/%5 bytes, cycle: %6 ms</source>
+        <translation>UCODE v%1 镜像：%2/%3 字节，状态区：%4/%5 字节，周期：%6 ms</translation>
     </message>
     <message>
         <source>Double-click a UCODE diagnostic to locate its source.</source>
@@ -2618,8 +2650,44 @@ Reopen Project Settings to use the new driver.</source>
 <context>
     <name>PlcProtocol</name>
     <message>
-        <source>UCODE requires Runtime v2, a valid resource and compatible I/O.</source>
-        <translation>UCODE 需要 Runtime v2、有效的资源及兼容的 I/O。</translation>
+        <source>UCODE requires Runtime v2 and a valid .tzr file.</source>
+        <translation>UCODE 需要 Runtime v2 和有效的 .tzr 文件。</translation>
+    </message>
+    <message>
+        <source>The PLC does not advertise UCODE support.</source>
+        <translation>PLC 未声明支持 UCODE。</translation>
+    </message>
+    <message>
+        <source>UCODE requires %1 DI and %2 DO. The PLC provides %3 DI and %4 DO.</source>
+        <translation>UCODE 需要 %1 路输入和 %2 路输出，PLC 提供 %3 路输入和 %4 路输出。</translation>
+    </message>
+    <message>
+        <source>This PLC does not report UCODE limits. Instruction version and state size cannot be checked before download.</source>
+        <translation>该 PLC 未提供 UCODE 能力信息，下载前无法检查指令版本和状态区容量。</translation>
+    </message>
+    <message>
+        <source>Invalid UCODE limits response from the PLC.</source>
+        <translation>PLC 返回的 UCODE 能力信息无效。</translation>
+    </message>
+    <message>
+        <source>UCODE v%1 (PLC v%2–v%3), image %4/%5 B, state %6/%7 B</source>
+        <translation>UCODE v%1（PLC v%2～v%3），镜像 %4/%5 B，状态区 %6/%7 B</translation>
+    </message>
+    <message>
+        <source>UCODE format %1 is incompatible with PLC format %2.</source>
+        <translation>UCODE 镜像格式 %1 与 PLC 支持的格式 %2 不兼容。</translation>
+    </message>
+    <message>
+        <source>UCODE requires instruction version %1. The PLC supports versions %2–%3.</source>
+        <translation>UCODE 需要指令版本 %1，PLC 支持版本 %2～%3。</translation>
+    </message>
+    <message>
+        <source>UCODE state requires %1 B. The PLC allows %2 B.</source>
+        <translation>UCODE 状态区需要 %1 B，PLC 上限为 %2 B。</translation>
+    </message>
+    <message>
+        <source>Image requires %1 B. The PLC allows %2 B.</source>
+        <translation>镜像需要 %1 B，PLC 上限为 %2 B。</translation>
     </message>
 </context>
 <context>

@@ -30,6 +30,10 @@ typedef struct {
     bool stop_on_disconnect;
     uint8_t native_format; /* 1=host ELF module, 2=ARM UserLogic ABI v2 */
     const char *access_token; /* Provision over a trusted channel; not transport encryption. */
+    struct {
+        uint8_t max_version;
+        uint32_t image_bytes, state_bytes;
+    } ucode; /* Usable budgets after platform reservations. Zero for non-UCODE targets. */
 } TzPlatform;
 typedef struct {
     TzEngine engine;

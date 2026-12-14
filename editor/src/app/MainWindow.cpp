@@ -2491,6 +2491,40 @@ void MainWindow::updateRecentProjectsMenu()
 // ============================================================
 // 编译：将整个项目 PLCopen XML 转换为 ST 中间代码，显示到控制台
 // ============================================================
+static QStringList ucodeMemoryLines(const QJsonObject& memory)
+{
+    const auto image = memory["image"].toObject();
+    const auto state = memory["state"].toObject();
+    const auto bytes = state["allocated_bytes"].toObject();
+    const auto bits = state["m_bits"].toObject();
+    const auto banks = state["banks"].toObject();
+    QStringList lines;
+    if (image["partition_bytes"].isDouble()) {
+        lines << MainWindow::tr("Program partition %1 B, reserved %2 B, usable image limit %3 B")
+                 .arg(image["partition_bytes"].toInt()).arg(image["reserved_bytes"].toInt())
+                 .arg(image["limit_bytes"].toInt());
+    }
+    lines << MainWindow::tr("Image — header %1 B, initial values %2 B, code %3 B (including %4 B of constants), CRC %5 B, free %6 B")
+             .arg(image["header_bytes"].toInt()).arg(image["initial_bytes"].toInt())
+             .arg(image["code_bytes"].toInt()).arg(image["inline_literal_bytes"].toInt())
+             .arg(image["crc_bytes"].toInt()).arg(image["free_bytes"].toInt());
+    lines << MainWindow::tr("State — fixed %1 B, variables %2 B, instances %3 B, graph %4 B, scratch %5 B, free %6 B")
+             .arg(state["fixed_bytes"].toInt()).arg(bytes["variables"].toInt()).arg(bytes["instances"].toInt())
+             .arg(bytes["graph"].toInt()).arg(bytes["scratch"].toInt()).arg(state["free_bytes"].toInt());
+    lines << MainWindow::tr("M bits in fixed storage — variables %1, instances %2, graph %3, scratch %4")
+             .arg(bits["variables"].toInt()).arg(bits["instances"].toInt())
+             .arg(bits["graph"].toInt()).arg(bits["scratch"].toInt());
+    QStringList counts;
+    for (const auto& key : QStringList{"M", "T", "C", "E", "W", "D", "MS", "F"}) {
+        const auto bank = banks[key].toObject();
+        counts << QString("%1 %2/%3").arg(key).arg(bank["used"].toInt()).arg(bank["capacity"].toInt());
+    }
+    lines << MainWindow::tr("Slots used — %1").arg(counts.join(", "));
+    lines << MainWindow::tr("Operand stack %1 B. Native stack usage depends on the firmware.")
+             .arg(memory["operand_stack_bytes"].toInt());
+    return lines;
+}
+
 void MainWindow::buildProject()
 {
     if (!m_project) {
@@ -2736,18 +2770,23 @@ void MainWindow::buildProject()
         const QString image = buildDir + "/plc_program.tzr";
         QString script = QCoreApplication::applicationDirPath() + "/ucode/tizi_ucode.py";
         if (!QFileInfo::exists(script)) script = QString(UCODE_TOOLS_DIR) + "/tizi_ucode.py";
-        const int di = compObj["di_count"].toInt(), dout = compObj["do_count"].toInt();
-        const int maxImage = compObj["max_image_bytes"].toInt();
-        const int maxState = compObj["max_state_bytes"].toInt();
-        if (di < 0 || di > 8 || dout < 0 || dout > 8 || maxImage <= 0 || maxState <= 0) {
+        const auto limits = UcodeTarget::fromDriver(compObj);
+        const int di = limits.di, dout = limits.dout;
+        if (!limits.valid()) {
             m_consoleEdit->appendPlainText(tr("Invalid UCODE driver limits."));
             return;
         }
         m_consoleEdit->appendPlainText(tr("[ 3/3 ] Compiling ST to UCODE ..."));
         QProcess compiler;
-        compiler.start("python3", {"-B", script, stFile, "-o", image,
-                                   "--di", QString::number(di), "--do", QString::number(dout),
-                                   "--image-limit", QString::number(maxImage), "--state-limit", QString::number(maxState)});
+        QStringList arguments{"-B", script, stFile, "-o", image,
+                              "--instruction-limit", QString::number(limits.instructionVersion),
+                              "--di", QString::number(di), "--do", QString::number(dout),
+                              "--image-limit", QString::number(limits.imageBytes),
+                              "--state-limit", QString::number(limits.stateBytes)};
+        if (limits.partitionBytes)
+            arguments << "--partition-bytes" << QString::number(limits.partitionBytes)
+                      << "--reserved-bytes" << QString::number(limits.reservedBytes);
+        compiler.start("python3", arguments);
         if (!compiler.waitForStarted() || !compiler.waitForFinished(30000) ||
             compiler.exitStatus() != QProcess::NormalExit || compiler.exitCode() != 0) {
             const auto detail = QString::fromUtf8(compiler.readAllStandardError()).trimmed();
@@ -2760,9 +2799,14 @@ void MainWindow::buildProject()
         const auto data = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
         QFile mapping(buildDir + "/plc_program.map.json");
         const auto map = mapping.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(mapping.readAll()).object() : QJsonObject();
+        const auto memory = map["memory"].toObject();
+        const int maxImage = limits.imageLimit(), maxState = limits.stateLimit();
         if (map["sha256"].toString().toLatin1() != QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex() ||
             data.size() > maxImage || !PlcProtocol::validUcode(data, di, dout) ||
-            qFromLittleEndian<quint16>(data.constData() + 16) > maxState) {
+            quint8(data[5]) > limits.instructionVersion || qFromLittleEndian<quint16>(data.constData() + 16) > maxState ||
+            memory["image"]["used_bytes"].toInt() != data.size() || memory["image"]["limit_bytes"].toInt() != maxImage ||
+            memory["state"]["used_bytes"].toInt() != qFromLittleEndian<quint16>(data.constData() + 16) ||
+            memory["state"]["limit_bytes"].toInt() != maxState) {
             m_consoleEdit->appendPlainText(tr("UCODE resource failed validation."));
             statusBar()->showMessage(tr("Build failed."), 4000);
             return;
@@ -2770,9 +2814,10 @@ void MainWindow::buildProject()
         m_lastBuildIdentity = DebugSymbols::fingerprint(m_project);
         m_lastBuildOutput = image;
         m_lastUcodeMap = map;
-        m_consoleEdit->appendPlainText(tr("UCODE image: %1/%2 bytes, state: %3/%4 bytes, cycle: %5 ms")
-            .arg(data.size()).arg(maxImage).arg(qFromLittleEndian<quint16>(data.constData()+16))
+        m_consoleEdit->appendPlainText(tr("UCODE v%1 image: %2/%3 bytes, state: %4/%5 bytes, cycle: %6 ms")
+            .arg(quint8(data[5])).arg(data.size()).arg(maxImage).arg(qFromLittleEndian<quint16>(data.constData()+16))
             .arg(maxState).arg(qFromLittleEndian<quint16>(data.constData()+6)));
+        m_consoleEdit->appendPlainText(ucodeMemoryLines(memory).join('\n'));
         m_consoleEdit->appendPlainText(tr("[ Build ] SUCCESS  -->  %1").arg(image));
         statusBar()->showMessage(tr("Build complete -- %1 (%2 bytes)")
                                  .arg(QFileInfo(image).fileName()).arg(data.size()), 5000);
@@ -3220,7 +3265,12 @@ void MainWindow::downloadProject()
             const auto modes=driver["mode"];
             const auto supports=[&](const QString& mode) {return modes.isArray() ? modes.toArray().contains(mode) : modes.toString()==mode;};
             dlg.setAllowedModes((supports("UCODE") ? TZ_MODE_UCODE : 0) | (supports("NCC") ? 1 : 0) | (supports("XCODE") ? 2 : 0));
-            const auto compiler=driver["compiler"].toObject()[m_project->mode.toLower()].toObject();
+            const auto compilers = driver["compiler"].toObject();
+            if (supports("UCODE")) {
+                const auto config = compilers["ucode"].toObject();
+                dlg.setUcodeTarget(UcodeTarget::fromDriver(config.isEmpty() ? compilers : config));
+            }
+            const auto compiler=compilers[m_project->mode.toLower()].toObject();
             const auto limit=compiler["max_image_bytes"].toInteger(driver["memory_map"].toObject()["user_flash_size_kb"].toInteger()*1024);
             if(limit>0) dlg.setImageLimit(limit);
             break;

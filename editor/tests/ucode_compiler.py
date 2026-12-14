@@ -63,6 +63,74 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(image[15], 2)
         self.assertEqual(meta["state_bytes"], 10)
 
+    def test_memory_report(self):
+        image, meta = compile_st(source("""
+            t(IN := run, PT := T#50ms);
+            n := 1 + (2 * 3);
+            n := 4 + (5 * 6);
+            x := REAL#1.25;
+            motor := run AND (x >= 1.0);
+        """, """t : TON; n : INT; x : REAL := 0.5; mark AT %MX0.7 : BOOL;
+                TIZI_VALUE5 : DINT; (* TIZI_TEMP *) TIZI_VALUE6 : REAL;"""))
+        mem = meta["memory"]
+        rom, ram = mem["image"], mem["state"]
+        self.assertEqual(len(image), rom["used_bytes"])
+        self.assertEqual(rom["header_bytes"] + rom["code_bytes"] + rom["initial_bytes"] + rom["crc_bytes"],
+                         len(image))
+        self.assertEqual(rom["initial_bytes"], 8)
+        self.assertEqual(rom["inline_literal_bytes"], 4 + 6 * 2 + 2 * 4)
+        self.assertEqual(rom["code_bytes"], meta["instructions"][-1]["end"] + 1)
+        self.assertEqual(ram["fixed_bytes"], 6)
+        self.assertEqual(ram["allocated_bytes"], dict(variables=10, instances=8, graph=4, scratch=2))
+        self.assertEqual(ram["m_bits"], dict(variables=1, instances=1, graph=0, scratch=1))
+        self.assertEqual(ram["banks"]["M"]["used"], 3)  # sparse M7, not 8 occupied bits
+        self.assertEqual(ram["banks"]["W"]["slots"], {"W0": "variables", "W1": "scratch"})
+        self.assertEqual(ram["banks"]["F"]["slots"]["F1"], "graph")
+        self.assertEqual(ram["layout"]["MS"], dict(offset=18, bytes=4))
+        self.assertEqual(ram["layout"]["F"], dict(offset=22, bytes=8))
+        self.assertEqual(ram["used_bytes"], int.from_bytes(image[16:18], "little"))
+        self.assertEqual(ram["used_bytes"], sum(v["bytes"] for v in ram["layout"].values()))
+        self.assertEqual(mem["operand_stack_bytes"], 0)
+        self.assertIsNone(mem["native_stack_bytes"])
+
+    def test_memory_shared_slots(self):
+        _, meta = compile_st(source("latch(S1 := run, R := motor); motor := latch.Q1;", "latch : SR;"))
+        ram = meta["memory"]["state"]
+        self.assertEqual(ram["fixed_bytes"], 4)
+        self.assertEqual(ram["layout"]["history"]["bytes"], 0)
+        self.assertEqual(ram["m_bits"]["instances"], 1)
+        self.assertEqual(ram["used_bytes"], 4)
+        repeated = Path(__file__).resolve().parents[2] / "runtime/tests/repeated.st"
+        _, meta = compile_st(repeated.read_text(), di=8, do=8)
+        ram = meta["memory"]["state"]
+        self.assertEqual(ram["allocated_bytes"]["instances"], 48)
+        self.assertEqual(ram["banks"]["E"]["slots"], {"E0": "instances"})
+        self.assertEqual(ram["banks"]["C"]["used"], 3)
+        self.assertEqual(ram["banks"]["MS"]["used"], 6)
+        self.assertEqual(ram["banks"]["W"]["used"], 3)
+        self.assertEqual(ram["used_bytes"], 54)
+
+    def test_memory_budgets(self):
+        program = source("motor := run;")
+        _, meta = compile_st(program, image_limit=8192, state_limit=2048)
+        mem = meta["memory"]
+        self.assertEqual(mem["image"]["limit_bytes"], 4096)
+        self.assertEqual(mem["state"]["limit_bytes"], 134)
+        self.assertIsNone(mem["image"]["partition_bytes"])
+        for partition, reserved in ((None, 1), (4096, -1), (4096, 4096), (64, 65)):
+            with self.assertRaisesRegex(ValueError, "partition"):
+                compile_st(program, partition_bytes=partition, reserved_bytes=reserved)
+        # 953 * 4 B assignments + three NOT instructions, 24 B framing and END.
+        full = source("motor := run;" * 952 + "motor := NOT NOT NOT run;")
+        image, meta = compile_st(full, partition_bytes=4096, reserved_bytes=256, image_limit=3840)
+        self.assertEqual(len(image), 3840)
+        self.assertEqual(meta["memory"]["image"]["free_bytes"], 0)
+        self.assertEqual(compile_st(full)[0], image)
+        with self.assertRaisesRegex(ValueError, "3840 required, target limit 3839.*reserved 257"):
+            compile_st(full, partition_bytes=4096, reserved_bytes=257)
+        with self.assertRaisesRegex(ValueError, "state bytes: 10 required.*fixed 6, variables 4"):
+            compile_st(source("x := 0.5;", "x : REAL;"), state_limit=9)
+
     def test_limits(self):
         program = source("motor := run;")
         for limit in ("di", "do", "image_limit", "state_limit"):
@@ -155,6 +223,13 @@ class CompilerTests(unittest.TestCase):
         image, info = compile_st(source("motor := run; x := EXP(COS(IN := SIN(SQRT(x))));", "x : REAL;"))
         self.assertEqual(image, assemble("LD I0\nST Q0\nLD F0\nSQRT\nSIN\nCOS\nEXP\nST F0\nEND"))
         self.assertEqual(image[5], 7)
+        self.assertEqual(info["instruction_version"], 7)
+        with self.assertRaisesRegex(ValueError, "instruction version: 7 required, target limit 6"):
+            compile_st(source("x := SIN(x);", "x : REAL;"), instruction_limit=6)
+        self.assertEqual(compile_st(source("x := SIN(x);", "x : REAL;"), instruction_limit=7)[0][5], 7)
+        for invalid in (0, 256):
+            with self.assertRaisesRegex(ValueError, "instruction limit"):
+                compile_st(source("motor := run;"), instruction_limit=invalid)
         self.assertEqual(info["state_bytes"], 10)
         for op in ("SQRT", "SIN", "COS", "EXP"):
             for expr, detail in ((f"{op}(run)", "expected REAL"), (f"{op}(DINT#3)", "expected REAL"),

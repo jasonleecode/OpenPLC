@@ -46,6 +46,8 @@ HELLO 通过后，事务序号严格递增。最后一条请求原样重发，�
 | 32 SNAPSHOT | 所选 index:u16 数组 | bytes:u32、scanCounter:u64、logicNs:u64 |
 | 33 SNAPSHOT_READ | offset:u32 | 不超过 272 字节的快照片段 |
 | 34 UCODE_SNAPSHOT | 空 | tick:u64、logicNs:u64、实际输出:u8、镜像 SHA-256:32 字节、采样输入:u8、扫描前 Q:u8、扫描前 M:u8、扫描后状态区 |
+| 35 UCODE_FAULT | 空 | 见下文故障记录 |
+| 36 UCODE_LIMITS | 空 | schema:u8、format:u8、minVersion:u8、maxVersion:u8、imageBytes:u32、stateBytes:u32 |
 | 40 DOWNLOAD_BEGIN | mode:u8、size:u32、crc32:u32 | 空 |
 | 41 DOWNLOAD_WRITE | offset:u32 + 1–256 字节，严格顺序 | 空 |
 | 42 DOWNLOAD_COMMIT | 空 | 校验、加载、提交成功；保持停止 |
@@ -56,6 +58,18 @@ HELLO 通过后，事务序号严格递增。最后一条请求原样重发，�
 状态：0 Stopped、1 Running、2 Paused、3 Fault、4 Empty、5 Downloading。符号能力：bit0 单步、bit1 复位、bit3 条件暂停。条件运算依次为 `== != > >= < <=`，在扫描结束后评估；不是源代码语句断点。
 
 错误码：0 成功、1 参数/值无效、2 不支持、3 无程序、4 忙、5 会话无效、6 拒绝访问、7 存储/I/O 失败、8 镜像/CRC 错误、9 执行故障、10 容量不足、11 事务顺序错误、12 超时保留码。拒绝请求有带命令/序号的响应，不再使用裸 ACK/NAK。
+
+## UCODE 下载前能力协商
+
+HELLO 与 CAPABILITIES 均保持原有 16 B 布局。仅 CAPABILITIES 的标志字节新增 bit4（`0x10`），表示支持命令 `0x36`。该位不属于 HELLO 模式位，也与 DEBUG_INFO 中的同值标志独立。
+
+- 下载 UCODE 时，先核对 HELLO 和 CAPABILITIES 的 UCODE 模式位，以及 HELLO 的 DI、DO 数量。声明 bit4 的设备必须在 DOWNLOAD_BEGIN 之前响应 UCODE_LIMITS。查询无须已安装用户程序，读取设备能力不改变运行状态。
+- 响应固定 12 B，小端序。schema 为 1，format 为 Resource 容器版本。minVersion 和 maxVersion 是连续支持的指令集闭区间。imageBytes 是可用的整份镜像字节数，含头部、初值和 CRC。stateBytes 是可供 VM 使用的状态区字节数，不含 VM 描述符、栈和调试快照。
+- 编辑器取 HELLO 的通用上限、CAPABILITIES 的分区容量与 UCODE_LIMITS 的镜像上限三者的最小值。根据镜像头部检查格式、指令版本和状态区需求。查询失败、响应损坏或资源不兼容时不发送 DOWNLOAD_BEGIN。
+- 未声明 bit4 的旧版 Runtime v2 沿用原下载流程，编辑器在下载日志中提示无法预检指令版本与状态容量。最终仍由设备加载器校验。NCC、XCODE 和旧串口协议不发送新查询。
+- 当前 Linux 完整 VM 支持格式 1、指令 v1～v7、镜像 4096 B、状态区 134 B。精简 VM 最高为 v6。这里报告可用预算，Linux 上的镜像通过文件存储，容量与设备物理 Flash 总量无关。
+
+移植新平台时，在初始化 `TzPlatform` 时填写 `ucode.max_version`、`ucode.image_bytes` 和 `ucode.state_bytes`，并启用 `TZ_MODE_UCODE`。使用共享 VM 的平台可调用 `tz_resource_instruction_version()` 获取实际编译的最高版本。任一字段为零时，当前 Runtime 不声明 UCODE 支持。通用层将镜像预算限制在设备分区和格式上限之内，平台加载器仍需用实际状态缓冲区和 I/O 数量校验镜像。
 
 ## UCODE 只读监视
 

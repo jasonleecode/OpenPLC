@@ -47,9 +47,148 @@ public:
         return true;
     }
 };
+
+// A v2 peer with independently configurable storage, VM and I/O budgets.
+// Record every transaction, including any premature DOWNLOAD_BEGIN.
+class LimitsPeer : public IPlcTransport {
+public:
+    quint8 modes = TZ_MODE_UCODE, flags = TZ_MODE_UCODE | TZ_CAP_UCODE_LIMITS | 4;
+    quint8 di = 1, dout = 1, status = TZ_OK;
+    quint32 capacity = 4096;
+    QByteArray limits = QByteArray::fromHex("010101072a0000000a000000");
+    QVector<int> commands;
+    bool open() override { return true; }
+    void close() override {}
+    bool isOpen() const override { return true; }
+    QString displayName() const override { return "UCODE test peer"; }
+    bool write(const QByteArray& bytes) override {
+        TzParser parser{};
+        TzMessage req{}, reply{};
+        for (unsigned char c : bytes) {
+            if (tz_feed(&parser, c, 0, &req) != 1) continue;
+            commands.append(req.command);
+            reply.flags = TZ_REPLY;
+            reply.command = req.command;
+            reply.sequence = req.sequence;
+            reply.session = 7;
+            auto* data = reply.data;
+            switch (req.command) {
+            case TZ_CLOSE: return true;
+            case TZ_HELLO:
+                reply.length = 16;
+                data[0] = modes;
+                tz_p16(data + 1, TZ_PAYLOAD);
+                tz_p32(data + 3, capacity);
+                tz_p32(data + 7, 65536);
+                data[11] = di;
+                data[12] = dout;
+                tz_p16(data + 13, 5000);
+                data[15] = 1;
+                break;
+            case PlcProtocol::CMD_CAPABILITIES:
+                reply.length = 16;
+                memcpy(data, "TZCP", 4);
+                data[4] = 1;
+                data[5] = flags;
+                tz_p16(data + 6, 256);
+                tz_p32(data + 12, 4096);
+                break;
+            case TZ_UCODE_LIMITS:
+                if (req.length) return false;
+                reply.status = status;
+                reply.length = status ? 0 : limits.size();
+                memcpy(data, limits.constData(), reply.length);
+                break;
+            }
+            quint8 encoded[TZ_ENCODED_MAX];
+            const int n = tz_encode(&reply, encoded);
+            const QByteArray response(reinterpret_cast<const char*>(encoded), n);
+            QTimer::singleShot(0, this, [this, response] { emit dataReceived(response); });
+            return true;
+        }
+        return false;
+    }
+};
+
 class ProtocolTest : public QObject {
     Q_OBJECT
 private slots:
+    void ucodePreflight_data()
+    {
+        QTest::addColumn<QString>("scenario");
+        QTest::addColumn<QString>("error");
+        auto row = [](const char* name, const char* error) {
+            QTest::newRow(name) << QString(name) << QString(error);
+        };
+        row("exact limits", "");
+        row("old v2", "");
+        row("compact VM", "instruction version 7");
+        row("newer VM", "versions 8");
+        row("format", "format 2");
+        row("image", "42 B");
+        row("hello limit", "42 B");
+        row("state", "10 B");
+        row("DI", "1 DI");
+        row("DO", "1 DO");
+        row("missing mode", "support");
+        row("schema", "Invalid UCODE");
+        row("truncated", "Invalid UCODE");
+        row("inverted range", "Invalid UCODE");
+        row("zero RAM", "Invalid UCODE");
+        row("query rejected", "Runtime error 2");
+    }
+
+    void ucodePreflight()
+    {
+        QFETCH(QString, scenario);
+        QFETCH(QString, error);
+        LimitsPeer peer;
+        if (scenario == "old v2") peer.flags &= ~TZ_CAP_UCODE_LIMITS;
+        if (scenario == "compact VM") peer.limits[3] = 6;
+        if (scenario == "newer VM") peer.limits[2] = peer.limits[3] = 8;
+        if (scenario == "format") peer.limits[1] = 2;
+        if (scenario == "image") peer.limits[4] = 41;
+        if (scenario == "hello limit") peer.capacity = 41;
+        if (scenario == "state") peer.limits[8] = 9;
+        if (scenario == "DI") peer.di = 0;
+        if (scenario == "DO") peer.dout = 0;
+        if (scenario == "missing mode") peer.modes = 1;
+        if (scenario == "schema") peer.limits[0] = 2;
+        if (scenario == "truncated") peer.limits.chop(1);
+        if (scenario == "inverted range") peer.limits[2] = 8;
+        if (scenario == "zero RAM") peer.limits[8] = 0;
+        if (scenario == "query rejected") peer.status = TZ_UNSUPPORTED;
+        PlcProtocol protocol(&peer);
+        protocol.enableV2();
+        QSignalSpy completed(&protocol, &PlcProtocol::downloadComplete);
+        QSignalSpy failed(&protocol, &PlcProtocol::downloadFailed);
+        QSignalSpy logs(&protocol, &PlcProtocol::logMessage);
+        // LD I0, ST Q0, LD REAL:1, SQRT, ST F0, END (42 B, 10 B state).
+        protocol.downloadBinary(QByteArray::fromHex(
+            "545a525301070a002a000000010110000a000000000000000100080820a00000803f3d2120ff744d10b9"));
+        QTRY_COMPARE(completed.size() + failed.size(), 1);
+        QCOMPARE(peer.commands.count(TZ_DOWNLOAD_BEGIN), error.isEmpty() ? 1 : 0);
+        QCOMPARE(peer.commands.count(TZ_DOWNLOAD_WRITE), error.isEmpty() ? 1 : 0);
+        QCOMPARE(peer.commands.count(TZ_DOWNLOAD_COMMIT), error.isEmpty() ? 1 : 0);
+        if (!error.isEmpty()) {
+            QCOMPARE(failed.size(), 1);
+            const auto message = failed.first().first().toString();
+            QVERIFY2(message.contains(error), qPrintable(message));
+        } else {
+            QCOMPARE(completed.size(), 1);
+            QStringList messages;
+            for (const auto& entry : logs) messages << entry.first().toString();
+            if (scenario == "old v2") {
+                QVERIFY(!peer.commands.contains(TZ_UCODE_LIMITS));
+                QVERIFY(messages.join(" ").contains("cannot be checked"));
+            } else {
+                QCOMPARE(peer.commands.count(TZ_UCODE_LIMITS), 1);
+                QVERIFY(peer.commands.indexOf(TZ_UCODE_LIMITS) < peer.commands.indexOf(TZ_DOWNLOAD_BEGIN));
+                QVERIFY(messages.join(" ").contains("42/42 B, state 10/10 B"));
+            }
+        }
+    }
+
     void ucodeSession_data()
     {
         QTest::addColumn<QString>("fixture");
@@ -202,10 +341,15 @@ private slots:
         TcpTransport transport;transport.setHost("127.0.0.1");transport.setPort(port);QVERIFY(transport.open());
         {
             PlcProtocol protocol(&transport);protocol.enableV2();QSignalSpy completed(&protocol,&PlcProtocol::downloadComplete),failed(&protocol,&PlcProtocol::downloadFailed);
+            QSignalSpy logs(&protocol, &PlcProtocol::logMessage);
             QFile f(image);QVERIFY(f.open(QFile::ReadOnly));protocol.downloadBinary(f.readAll());
             QTRY_VERIFY_WITH_TIMEOUT(completed.count()+failed.count()>0,15000);
             QVERIFY2(failed.isEmpty(),failed.isEmpty()?"":qPrintable(failed.first().first().toString()));QCOMPARE(completed.count(),1);
             if (mode == "UCODE") {
+                QStringList messages;
+                for (const auto& entry : logs) messages << entry.first().toString();
+                QVERIFY(messages.join(" ").contains("/4096 B, state "));
+                QVERIFY(messages.join(" ").contains("/134 B"));
                 QFile installed(dir.filePath("program.bin"));
                 QVERIFY(installed.open(QIODevice::ReadOnly));
                 QVERIFY(f.seek(0));
@@ -246,9 +390,11 @@ private slots:
                 QVERIFY(otherMap.open(QIODevice::ReadOnly));
                 UcodeDebug wrongBuild;
                 QVERIFY(wrongBuild.load(otherImage.readAll(), QJsonDocument::fromJson(otherMap.readAll()).object()));
+                QSignalSpy states(&session, &DeviceDebugSession::runStateChanged);
                 QVERIFY(session.connectTo(uri, {}, wrongBuild));
                 QTRY_VERIFY(session.isConnected());
                 QVERIFY(session.programMismatch());
+                QTRY_VERIFY(states.size() >= 2);
                 QVERIFY(values.isEmpty());
                 session.control("start");
                 QCOMPARE(errors.size(), 1);

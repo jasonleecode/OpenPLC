@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define TZ_RESOURCE_MAGIC "TZRS"
+#define TZ_RESOURCE_FORMAT 1u
 #define TZ_RESOURCE_HEADER 20u
 #define TZ_RESOURCE_MAX_IMAGE 4096u
 #define TZ_RESOURCE_MAX_TIMERS 8u
@@ -30,6 +31,9 @@ typedef enum {
     TZ_RES_OK, TZ_RES_FORMAT, TZ_RES_VERSION, TZ_RES_CRC,
     TZ_RES_CAPACITY, TZ_RES_CODE
 } TzResourceResult;
+
+/* Query the linked VM, including builds without libm. */
+uint8_t tz_resource_instruction_version(void);
 
 /* The image must stay immutable and the separate state buffer must remain
  * writable for the lifetime of the VM. Failed loads leave both VM and RAM intact. */

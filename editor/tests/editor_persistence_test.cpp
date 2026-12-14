@@ -2485,6 +2485,30 @@ static void toggleUcodeInput(SmartSimWidget* sim, int index)
     QFAIL("missing input LED");
 }
 
+static void checkUcodeMemory(const QByteArray& image, const QJsonObject& map)
+{
+    // Cross-check host metadata with the production C loader, including zero-length banks.
+    TzResource vm{};
+    uint8_t state[TZ_RESOURCE_MAX_STATE];
+    const auto* bytes = reinterpret_cast<const uint8_t*>(image.constData());
+    QCOMPARE(tz_resource_load(&vm, bytes, image.size(), 8, 8, state, sizeof state), TZ_RES_OK);
+    const auto memory = map["memory"].toObject();
+    const auto rom = memory["image"].toObject();
+    const auto ram = memory["state"].toObject();
+    QCOMPARE(rom["used_bytes"].toInt(), image.size());
+    QCOMPARE(rom["code_bytes"].toInt(), int(vm.code_size));
+    QCOMPARE(rom["header_bytes"].toInt() + rom["initial_bytes"].toInt(), int(vm.code - bytes));
+    QCOMPARE(rom["free_bytes"].toInt(), int(TZ_RESOURCE_MAX_IMAGE - image.size()));
+    QCOMPARE(ram["used_bytes"].toInt(), int(vm.state_size));
+    QCOMPARE(ram["free_bytes"].toInt(), int(TZ_RESOURCE_MAX_STATE - vm.state_size));
+    const auto layout = ram["layout"].toObject();
+    const QStringList banks{"W", "D", "MS", "F"};
+    for (int i = 0; i < banks.size(); ++i)
+        QCOMPARE(layout[banks[i]]["offset"].toInt(-1), int(vm.offsets[i]));
+    QCOMPARE(layout["C"]["offset"].toInt(-1), int(vm.offsets[0]) - 2 * vm.counters);
+    QCOMPARE(layout["T"]["bytes"].toInt(-1), 4 * vm.timers);
+}
+
 void EditorPersistenceTest::ucodeBuild()
 {
     QTemporaryDir tmp;
@@ -2512,6 +2536,7 @@ void EditorPersistenceTest::ucodeBuild()
                                                        + "/plc_program.map.json")).object();
         QCOMPARE(map["sha256"].toString().toLatin1(), QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
         QCOMPARE(map["period_ms"].toInt(), 10);
+        checkUcodeMemory(data, map);
         bool timerNode = false;
         for (auto position : map["instructions"].toArray()) {
             QVERIFY(position.toObject()["line"].toInt() > 0);
@@ -2691,6 +2716,7 @@ void EditorPersistenceTest::ucodeBlocks()
         w.buildProject();
         QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
         QCOMPARE(read(w.m_lastBuildOutput).at(5), char(3));
+        checkUcodeMemory(read(w.m_lastBuildOutput), w.m_lastUcodeMap);
         w.openSmartSim();
         w.downloadProject();
         auto* sim = w.m_smartSimWindow;
@@ -2848,6 +2874,37 @@ void EditorPersistenceTest::ucodeMath()
         QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
         const auto image = read(w.m_lastBuildOutput);
         QCOMPARE(image.at(5), char(7));
+        checkUcodeMemory(image, w.m_lastUcodeMap);
+        const auto allocation = w.m_lastUcodeMap.value("memory")["state"]["allocated_bytes"].toObject();
+        QCOMPARE(allocation["variables"].toInt(), 12);
+        QCOMPARE(allocation["graph"].toInt(), lang == "ld" ? 20 : 0);
+        QVERIFY(w.m_consoleEdit->toPlainText().contains("Slots used"));
+        QVERIFY(w.m_consoleEdit->toPlainText().contains(lang == "ld" ? "F 8/8" : "F 3/8"));
+        QCOMPARE(w.m_lastUcodeMap["instruction_version"].toInt(), 7);
+        QVERIFY(w.m_consoleEdit->toPlainText().contains("UCODE v7"));
+        DownloadDialog dialog;
+        QJsonObject config{{"di_count", 1}, {"do_count", 0}, {"max_image_bytes", image.size()},
+                           {"max_state_bytes", int(quint8(image[16]))}};
+        dialog.setUcodeTarget(UcodeTarget::fromDriver(config));
+        QVERIFY(dialog.validateBinary(path + ".tzr", image)); // older driver with no instruction limit
+        config["partition_bytes"] = image.size() + 256;
+        config["reserved_bytes"] = 256;
+        dialog.setUcodeTarget(UcodeTarget::fromDriver(config));
+        QVERIFY(dialog.validateBinary(path + ".tzr", image));
+        config["reserved_bytes"] = 257;
+        dialog.setUcodeTarget(UcodeTarget::fromDriver(config));
+        chooseMessage(QMessageBox::Ok);
+        QVERIFY(!dialog.validateBinary(path + ".tzr", image));
+        config["reserved_bytes"] = 256;
+        config["max_instruction_version"] = 6;
+        dialog.setUcodeTarget(UcodeTarget::fromDriver(config));
+        chooseMessage(QMessageBox::Ok);
+        QVERIFY(!dialog.validateBinary(path + ".tzr", image));
+        config["max_instruction_version"] = 7;
+        config["max_state_bytes"] = int(quint8(image[16])) - 1;
+        dialog.setUcodeTarget(UcodeTarget::fromDriver(config));
+        chooseMessage(QMessageBox::Ok);
+        QVERIFY(!dialog.validateBinary(path + ".tzr", image));
         const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
         if (!dir.isEmpty()) {
             const QString base = dir + "/math_" + lang;

@@ -131,6 +131,7 @@ set(PROJECT_SOURCES
     src/comm/TcpTransport.h
     src/comm/TcpTransport.cpp
     src/comm/PlcProtocol.h
+    src/comm/UcodeTarget.h
     src/comm/PlcProtocol.cpp
     src/comm/DownloadDialog.h
     src/comm/DownloadDialog.cpp

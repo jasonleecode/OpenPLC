@@ -135,7 +135,7 @@ int main(void)
         NULL, mode, period, reset, scan, debug, NULL
     };
     TzPlatform p = {
-        NULL, time_now, off, io, begin, write_data, commit, abort_data, 1, 4, 4, 4096, true, 1, "secret"
+        NULL, time_now, off, io, begin, write_data, commit, abort_data, 1, 4, 4, 4096, true, 1, "secret", {0}
     };
     tz_runtime_init(&runtime, e, p, 123);
     send(TZ_HELLO);
@@ -151,6 +151,10 @@ int main(void)
     send(TZ_DOWNLOAD_BEGIN);
     assert(a.status == TZ_UNSUPPORTED && runtime.state == TZ_STOPPED && !writes);
     q.length = 0;
+    send(0x13);
+    assert(a.status == TZ_OK && a.length == 16 && !(a.data[5] & TZ_CAP_UCODE_LIMITS));
+    send(TZ_UCODE_LIMITS);
+    assert(a.status == TZ_UNSUPPORTED);
     TzMessage other = q, reply;
     other.command = TZ_HELLO;
     other.session = 0;
@@ -241,5 +245,33 @@ int main(void)
     assert(a.status == 0 && runtime.fault == 0);
     tz_runtime_disconnect(&runtime, 7);
     assert(!runtime.session);
+    /* A compact target may reserve part of its program partition. */
+    p.modes |= TZ_MODE_UCODE;
+    p.ucode.max_version = 6;
+    p.ucode.image_bytes = 3840;
+    p.ucode.state_bytes = 72;
+    tz_runtime_init(&runtime, e, p, 123);
+    q.session = 0;
+    q.length = 6;
+    memcpy(q.data, "secret", 6);
+    send(TZ_HELLO);
+    assert(a.status == TZ_OK && a.length == 16 && a.data[0] == (1 | TZ_MODE_UCODE));
+    q.session = a.session;
+    q.length = 0;
+    send(0x13);
+    assert(a.status == TZ_OK && a.length == 16 && (a.data[5] & TZ_CAP_UCODE_LIMITS));
+    send(TZ_UCODE_LIMITS);
+    assert(a.status == TZ_OK && a.length == 12 && a.data[0] == 1 && a.data[1] == 1);
+    assert(a.data[2] == 1 && a.data[3] == 6 && tz_u32(a.data+4) == 3840 && tz_u32(a.data+8) == 72);
+    q.length = 9;
+    q.data[0] = TZ_MODE_UCODE;
+    tz_p32(q.data+1, 3841);
+    int before = off_count;
+    send(TZ_DOWNLOAD_BEGIN);
+    assert(a.status == TZ_LIMIT && runtime.state == TZ_STOPPED && off_count == before);
+    p.image_limit = 2048;
+    p.ucode.state_bytes = 4096;
+    tz_runtime_init(&runtime, e, p, 123);
+    assert(runtime.platform.ucode.image_bytes == 2048 && runtime.platform.ucode.state_bytes == 134);
     puts("Runtime core: framing, sessions, replay, scheduling, snapshots, download and fault recovery passed");
 }
