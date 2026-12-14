@@ -1,0 +1,20 @@
+# Truncation toward zero, signed comparison and millisecond arithmetic.
+LD INT:-7
+DIV INT:2
+MUL INT:-4
+SUB INT:2
+ST W0
+EQ INT:10
+ST Q0
+LD DINT:-2147483648
+ADD DINT:1
+DIV DINT:3
+ST D0
+GT DINT:-2147483648
+ST Q1
+LD TIME:250
+SUB TIME:750
+ST MS0
+LT TIME:0
+ST Q2
+END

@@ -30,6 +30,21 @@ if(TIZI_ENABLE_RESOURCE)
   target_link_libraries(tizi-resource-test PRIVATE tizi_resource)
   add_test(NAME resource_vm COMMAND tizi-resource-test)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_executable(tizi-resource-trace tests/resource_trace.c)
+  target_compile_options(tizi-resource-trace PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(tizi-resource-trace PRIVATE tizi_resource)
+  add_test(NAME resource_extended COMMAND ${Python3_EXECUTABLE} -B
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_extended.py $<TARGET_FILE:tizi-resource-trace>)
+  find_program(ARM_NONE_EABI_GCC arm-none-eabi-gcc)
+  find_program(QEMU_SYSTEM_ARM qemu-system-arm)
+  if(ARM_NONE_EABI_GCC AND QEMU_SYSTEM_ARM)
+    add_test(NAME resource_cortex_m0 COMMAND ${Python3_EXECUTABLE} -B
+             ${CMAKE_CURRENT_SOURCE_DIR}/tests/cortex_m0/compare.py $<TARGET_FILE:tizi-resource-trace>
+             ${ARM_NONE_EABI_GCC} ${QEMU_SYSTEM_ARM})
+  endif()
+  add_executable(tizi-resource-models tests/resource_models.c)
+  target_compile_options(tizi-resource-models PRIVATE -O2 -Wall -Wextra -Werror -UNDEBUG)
+  add_test(NAME resource_models COMMAND tizi-resource-models)
   add_test(NAME resource_download COMMAND ${Python3_EXECUTABLE} -B
            ${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_download.py $<TARGET_FILE:tizi-runtime>)
 endif()

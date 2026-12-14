@@ -9,7 +9,9 @@
 #define TZ_RESOURCE_HEADER 20u
 #define TZ_RESOURCE_MAX_IMAGE 4096u
 #define TZ_RESOURCE_MAX_TIMERS 8u
-#define TZ_RESOURCE_MAX_STATE (4u + 4u * TZ_RESOURCE_MAX_TIMERS)
+/* Q/M, timer flags and timestamps, edge and counter flags, then up to
+ * eight slots each for counters, INT, DINT and TIME. */
+#define TZ_RESOURCE_MAX_STATE (6u + 4u * TZ_RESOURCE_MAX_TIMERS + 8u * (2u + 2u + 4u + 4u))
 
 typedef struct {
     const uint8_t *code;
@@ -17,6 +19,7 @@ typedef struct {
     uint8_t *state;
     uint16_t period_ms, state_size;
     uint8_t initial_memory, inputs, outputs, timers;
+    uint8_t counters, slots[3], offsets[3];
 } TzResource;
 
 typedef enum {

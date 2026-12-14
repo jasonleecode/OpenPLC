@@ -2,6 +2,8 @@
 
 2026-12-14。对应[调研方案](infoteam-openpcs-resource-and-ucode.md)和[待办 R1～R3](../todo/todo.md)。本轮验证一条最短路径，使用自定义的布尔累加器指令生成可下载文件，在 Linux Runtime 的独立工作进程中执行。格式仍处于实验阶段，与 infoteam 的 `.pcd` 文件不兼容。
 
+> 本页记录提交 `3a6a83c` 的基础指令和测量结果。当前执行内核还支持[扩展指令、数值类型和跨架构对照](runtime-resource-r4.md)。原布尔资源仍按后端 1 加载。
+
 ## 快速验证
 
 在仓库根目录运行以下命令。新后端默认关闭，使用独立的构建目录不会改变原来的构建配置。仅验证此原型时，可在第一条命令末尾追加 `-DTIZI_ENABLE_XCODE=OFF` 以免依赖 WAMR。
@@ -77,7 +79,7 @@ C 单元测试可逐扫描改变输入。Linux 示例的 `--inputs 1` 保持 I0 
 - [C 单元测试](../runtime/tests/resource_test.c)覆盖布尔真值表、自保持、互锁、初值、复位、计时回绕、截断、非法指令和失败后保留原状态。地址和未定义行为检查通过。
 - [下载测试](../runtime/tests/resource_download.py)覆盖 4096 B 分片传输、4097 B 拒绝、CRC 和通道不兼容、单步和连续运行、重启恢复及直接加载。旧模式拒绝测试见 [core_test.c](../runtime/tests/core_test.c)。
 - 启用新后端后，现有 `runtime/tests/verify_runtime.py` 的 NCC 和 XCODE 编译、TCP、伪串口、异常隔离和 Qt 客户端回归通过。
-- Cortex-M0+ 的独立 `resource.c` 目标文件在本机使用下列命令测得 text 897 B，data 和 bss 均为 0。这不含链接依赖、调用方提供的状态区和运行栈，不能据此推算完整固件的占用量。
+- 提交 `3a6a83c` 中 Cortex-M0+ 的独立 `resource.c` 目标文件在本机使用下列命令测得 text 897 B，data 和 bss 均为 0。这不含链接依赖、调用方提供的状态区和运行栈，不能据此推算完整固件的占用量。
 
 ```sh
 arm-none-eabi-gcc -std=c11 -mcpu=cortex-m0plus -mthumb -Os -ffreestanding \

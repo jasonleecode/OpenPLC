@@ -29,6 +29,7 @@ def check_program(client):
 def run(binary, root):
     source = (ROOT / "runtime/examples/latch.tzil").read_text()
     image = assemble(source)
+    branch = assemble((ROOT / "runtime/examples/branch.tzil").read_text())
     assert len(image) == 43
     for invalid in ("LD I0\nST I0\nEND", "LD I0", "END", source + "NOT",
                     "LD I0\nTON T0 1\nTON T0 2\nEND", "LD I0\nTON T8 0\nEND",
@@ -49,6 +50,24 @@ def run(binary, root):
         assert len(full) == 4096
         c.download(full, MODE)
         assert struct.unpack_from("<I", c.status(), 25)[0] == 25
+        c.call(0x25, b"\1")
+        assert c.call(0x12)[1] == 1
+        c.download(branch, MODE)
+        for expected in (1, 1, 2):
+            c.call(0x25, b"\1")
+            assert c.call(0x12)[1] == expected
+        c.call(0x25, b"\0")
+        c.call(0x25, b"\1")
+        assert c.call(0x12)[1] == 1
+        # First scan succeeds. Second scan must enter Fault and clear outputs.
+        fault = assemble("LD D0\nADD DINT:1\nST D0\nLD DINT:2\nSUB D0\n"
+                         "ST D1\nLD I0\nST Q0\nLD DINT:10\nDIV D1\nEND")
+        c.download(fault, MODE)
+        c.call(0x25, b"\1")
+        assert c.call(0x12)[1] == 1
+        c.call(0x25, b"\1", status=9)
+        assert c.status()[0] == 3 and c.call(0x12)[1] == 0
+        c.call(0x25, b"\0")
         c.call(0x25, b"\1")
         assert c.call(0x12)[1] == 1
         c.download(image, MODE)

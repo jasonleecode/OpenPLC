@@ -1,0 +1,17 @@
+# Count scans and drive Q0 for the first two scans, Q1 thereafter.
+LD D0
+ADD DINT:1
+ST D0
+GT DINT:2
+IF
+    LD I0
+    ST Q1
+    NOT
+    ST Q0
+ELSE
+    LD I0
+    ST Q0
+    NOT
+    ST Q1
+END_IF
+END

@@ -10,65 +10,77 @@
 
 | 目录 | 说明 |
 |------|------|
-| `editor/` | TiZi — Qt6 图形化 PLC 编程工具 |
+| `editor/` | TiZi 图形化 PLC 编程工具，支持简体中文和英文界面切换 |
 | `runtime/` | PLC Runtime — 运行在目标硬件上的 PLC 执行核心 |
 | `library/` | 第三方库（matiec 编译器源码、WAMR WebAssembly 运行时等）|
-| `tools/` | 辅助工具（lpc21isp 烧录工具等）|
+| `tools/` | Resource 汇编器、lpc21isp 烧录工具等 |
+| `docs/` | 编译、仿真、通信协议和字节码实验记录 |
 
 ---
 
-## 编译模式
+## 编译与执行方式
 
-OpenPLC-X 支持两种编译模式，由 **driver** 的硬件能力决定可选范围，由用户在 Project Settings 中选择：
+TiZi 编辑器通过 matiec 将 IEC 程序转换为 C，再按目标驱动提供的选项编译。在 **Project Settings** 中可选择 NCC 或 XCODE。实验性的 Resource 路径使用独立命令行工具。
 
-### NCC — Native Code Compiler（原生机器码）
+| 方式 | 生成物 | 运行环境 |
+|---|---|---|
+| NCC 原生代码 | GCC 生成 Linux `.so`，ARM 工具链生成 LPC824 `.bin` | 对应 CPU 和 ABI 的 Runtime |
+| XCODE WebAssembly | WASI Clang 生成 WASM，封装为 `.xcode.bin` | 启用 WAMR 的 Runtime，当前参考实现为 Linux |
+| Resource 实验字节码 | [汇编器](tools/tizi_resource.py)将 `.tzil` 转换为 `.tzr` | 显式启用 Resource 的 Linux Runtime 或独立 C 执行器 |
 
-```
-PLC 程序 (LD/ST/...) → matiec → C 代码 → arm-none-eabi-gcc / gcc → 原生可执行文件
-```
+Resource 支持布尔逻辑、INT、DINT、TIME、条件分支、边沿、计数器和定时器。镜像上限为 4096 字节。当前 `.tzil` 是实验指令文本，编辑器和 SmartSim 尚未接入 `.tzr`。
 
-- 适用于所有目标平台，包括资源受限的 MCU（如 LPC824，8KB RAM）
-- 直接运行 ARM/x86 机器码，性能最优
-- LPC824 B 区存储 `UserLogic_t` 接口表 + ARM 机器码；Linux 生成由 Runtime 加载的 `.so` 模块
-
-### XCODE — WebAssembly 字节码
-
-```
-PLC 程序 (LD/ST/...) → matiec → C 代码 → wasi-clang → .wasm 字节码
-```
-
-- 需要目标平台有足够 RAM 运行 WAMR（WebAssembly Micro Runtime）
-- 字节码由支持 XCODE 的 Runtime 内嵌 WAMR 解释执行；当前真实参考适配为 Linux
-- 下载镜像 `.xcode.bin` 包含魔数、字节码大小和 `.wasm` 载荷；下载前查询目标容量与支持的模式
-- 适用于资源较丰富的平台（Linux、macOS、资源充裕的 MCU）
+[五个样例](runtime/examples/)在 x86-64 与 QEMU Cortex-M0 上各执行了 128 次扫描，同一份镜像的 640 次输出对照全部一致。LPC824 当前仅支持 NCC，Resource 的真机时序和内存预算仍待验证。详见 [Resource 格式](docs/runtime-resource-v1.md)和[指令集与跨架构测试](docs/runtime-resource-r4.md)。
 
 ---
-
-Runtime 现有 Linux NCC/XCODE 双模式参考实现和 LPC824 NCC 适配，共享调度与 TCP/串口在线调试协议。构建、协议和实机待验收项见 [Runtime README](runtime/readme.md)。
 
 ## 快速开始
 
-### 1. 构建 Editor
+以下各节均从仓库根目录执行，可按目标独立选择。
+
+### 构建 TiZi 编辑器
 
 ```bash
-cd editor
-cmake -B build -S .
-cmake --build build --parallel
-# macOS: open build/TiZi.app
-# Linux: ./build/TiZi
+cmake -S editor -B editor/build
+cmake --build editor/build --parallel
+# macOS: open editor/build/TiZi.app
+# Linux: ./editor/build/TiZi
 ```
 
-依赖：Qt6（Widgets / Core / Gui / Xml / Svg / SerialPort / Network）、CMake 3.16+
+需要 CMake 3.16+、C++17 和 Qt 6（Widgets、Core、Gui、Xml、Svg、PrintSupport、SerialPort、Network、LinguistTools）。
 
-### 2. 构建 Runtime（NCC 模式）
+### 在 Linux 上运行编辑器生成的程序
 
 ```bash
-cd runtime
-make                    # 默认 NCC 模式 → firmware.bin
-make upload TTY=/dev/ttyACM0   # 通过串口烧录到 LPC824
+cmake -S runtime -B runtime/build-host -DCMAKE_BUILD_TYPE=Release
+cmake --build runtime/build-host --parallel
+./runtime/build-host/tizi-runtime --store /tmp/tizi-runtime --port 6699
 ```
 
-### 3. 构建 XCODE 字节码（资源充足的目标）
+编辑器选择 Linux 驱动，构建程序后连接 `tcp://127.0.0.1:6699`，下载并点击 Run。默认构建启用 NCC 和 XCODE。串口、存储、调试和平台适配见 [Runtime README](runtime/readme.md)。
+
+### 在 Linux 上试跑 Resource 样例
+
+只需 Python 3、CMake 和 C 编译器。下面的独立构建关闭 XCODE，无需 Qt、WAMR 或 PLC 硬件。
+
+```bash
+build_dir=$(mktemp -d)
+cmake -S runtime -B "$build_dir" -DTIZI_ENABLE_RESOURCE=ON -DTIZI_ENABLE_XCODE=OFF
+cmake --build "$build_dir" --parallel
+python3 tools/tizi_resource.py runtime/examples/branch.tzil -o "$build_dir/branch.tzr"
+printf '10 1\n20 1\n30 1\n' | "$build_dir/tizi-resource-trace" "$build_dir/branch.tzr"
+```
+
+每行输入为逻辑时间（毫秒）和数字输入位图。[分支样例](runtime/examples/branch.tzil)保持 I0 为真，前两次扫描接通 Q0，第三次切换到 Q1。预期输出位图依次为 `1`、`1`、`2`。
+
+### 构建 LPC824 固件（NCC）
+
+```bash
+make -C runtime                    # 生成 runtime/firmware.bin
+make -C runtime upload TTY=/dev/ttyACM0   # 确认串口和目标板后再烧录
+```
+
+### 构建 XCODE 字节码
 
 ```bash
 python3 editor/tools/install_wasi_sdk.py

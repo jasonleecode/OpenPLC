@@ -1,0 +1,14 @@
+# I0 pulses. I1 resets the up counter and loads the down counter.
+LD I0
+R_TRIG E0
+ST Q0
+LD I0
+F_TRIG E1
+ST Q1
+LD I0
+CTU C0 I1 3
+ST Q2
+LD I0
+CTD C1 I1 2
+ST Q3
+END
