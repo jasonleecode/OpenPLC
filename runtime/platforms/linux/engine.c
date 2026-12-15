@@ -14,6 +14,7 @@ static bool utc_ms(void *context, uint64_t *value)
     return true;
 }
 #include "retain.h"
+#include "deployment.h"
 #endif
 #ifdef TIZI_WITH_XCODE
 #include "app/xcode_runner.h"
@@ -79,7 +80,7 @@ static bool module_debug(uint8_t mode, const UserLogic_t*u, uint8_t op, uint16_t
     return false;
 #endif
 }
-static void worker(int fd, const char*path, uint8_t mode, const char *store, unsigned watchdog_ms)
+static void worker(int fd, const char*path, uint8_t mode, const char *store, unsigned watchdog_ms, struct TzPackage *old)
 {
     /* Isolate faults/hangs in user code. The parent remains the transport/scheduling supervisor. */
     for (int i = 3; i < 4096; i++) if (i != fd) close(i);
@@ -99,6 +100,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
     /* One forked worker owns one VM. Keep the full image off its stack. */
     static uint8_t resource[TZ_RESOURCE_MAX_IMAGE + 1], state[TZ_RESOURCE_MAX_STATE];
 #else
+    (void)old;
     (void)watchdog_ms;
     (void)store;
 #endif
@@ -123,12 +125,10 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
     }
 #ifdef TIZI_WITH_UCODE
     else if (mode == TZ_MODE_UCODE) {
-        FILE *file = fopen(path, "rb");
-        if (!file) goto done;
-        size_t length = fread(resource, 1, sizeof resource, file);
-        bool complete = feof(file) && !ferror(file);
-        fclose(file);
-        if (!complete) goto done;
+        TzPackage pkg;
+        if (!tz_package_open(&pkg, path)) goto done;
+        size_t length = pkg.length;
+        memcpy(resource, pkg.image, length);
         TzFirmwareError missing;
         TzResourceResult result = tz_resource_load_bound(&vm, resource, length, 4, 4, state, sizeof state,
                                                          tz_firmware_default(), &missing);
@@ -140,6 +140,11 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
         if (result != TZ_RES_OK) goto done;
         if (!SHA256(resource, length, digest)) goto done;
         reply.index = tz_retain_restore(&retain, &vm);
+        uint16_t copied;
+        if (!tz_migrate_slots(&vm, pkg.rows, pkg.count, old ? &old->vm : NULL,
+                              old ? old->rows : NULL, old ? old->count : 0, &copied)) goto done;
+        tz_p16(reply.data, copied);
+        free(pkg.data);
         prior_m = state[1];
         reply.ms = vm.period_ms;
     }
@@ -181,6 +186,15 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
         reply = q;
         reply.ok = 0;
         if (q.length > 264) break;
+#ifdef TIZI_WITH_UCODE
+        /* Private supervisor RPC. Never expose the raw state through the wire protocol. */
+        if (q.op == 4 && mode == TZ_MODE_UCODE && q.index < vm.state_size) {
+            reply.length = vm.state_size - q.index;
+            if (reply.length > sizeof reply.data) reply.length = sizeof reply.data;
+            memcpy(reply.data, vm.state + q.index, reply.length);
+            reply.ok = 1;
+        } else
+#endif
         if (q.op == 1) {
             clock_ms = (uint32_t)q.ms;
             if (mode != TZ_MODE_UCODE) inputs = q.inputs;
@@ -391,6 +405,25 @@ static bool rpc(TzHost*h, Rpc*r)
     }
     return receive(h, r, h->watchdog_ms);
 }
+#ifdef TIZI_WITH_UCODE
+bool tz_capture_state(TzHost *h, TzPackage *old)
+{
+    uint8_t digest[32], info[264];
+    uint16_t len = 0;
+    if (!SHA256(old->image, old->length, digest) ||
+        !tz_host_engine(h).debug(h, 0x20, 0, info, &len) || len != 36 || memcmp(info+4, digest, 32) ||
+        tz_resource_load(&old->vm, old->image, old->length, 4, 4, old->state, sizeof old->state) != TZ_RES_OK)
+        return false;
+    for (unsigned offset = 0; offset < old->vm.state_size;) {
+        Rpc request = {.op=4, .index=offset};
+        if (!rpc(h, &request) || !request.length || request.length > sizeof request.data ||
+            offset + request.length > old->vm.state_size) return false;
+        memcpy(old->state+offset, request.data, request.length);
+        offset += request.length;
+    }
+    return true;
+}
+#endif
 static uint8_t supported_modes(void)
 {
     uint8_t modes = 1;
@@ -424,7 +457,7 @@ bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
     }
     if (!child) {
         close(pair[0]);
-        worker(pair[1], path, mode, h->store, h->watchdog_ms);
+        worker(pair[1], path, mode, h->store, h->watchdog_ms, h->migration);
     }
     close(pair[1]);
     TzHost candidate = *h;
@@ -435,6 +468,7 @@ bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
     kill_worker(h);
     h->worker = candidate.worker;
     h->restored = reply.index != 0;
+    h->migrated = tz_u16(reply.data);
     h->rpc = candidate.rpc;
     h->mode = mode;
     rewind_inputs(h);
@@ -568,6 +602,7 @@ static bool write_upload(void*ctx, uint32_t offset, const uint8_t*b, uint16_t n)
     TzHost*h = ctx;
     return h->upload >= 0 && pwrite(h->upload, b, n, offset) == n;
 }
+bool tz_publish(TzHost *, const char *, uint8_t, bool, struct TzPackage *);
 static bool commit_upload(void*ctx, uint32_t expected)
 {
     TzHost*h = ctx;
@@ -581,15 +616,38 @@ static bool commit_upload(void*ctx, uint32_t expected)
         total += (uint32_t)n;
     }
     if (n < 0 || total != h->upload_size || ~crc != expected) return false;
-    /* Validate in a separate worker before publishing. Preserve the running image on rejection. */
+    if (!tz_publish(h, h->staging, h->upload_mode, false, NULL)) return false;
+    close(h->upload);
+    h->upload = -1;
+    h->staging[0] = 0;
+    return true;
+}
+bool tz_publish(TzHost*h, const char *path, uint8_t mode, bool rollback, struct TzPackage *old)
+{
     TzHost candidate = *h;
     candidate.worker = 0;
     candidate.rpc = -1;
     candidate.mode = 0;
-    if (!tz_host_load(&candidate, h->staging, h->upload_mode)) return false;
-    char target[PATH_MAX];
+    candidate.migration = old;
+    if (!tz_host_load(&candidate, path, mode)) return false;
+    char target[PATH_MAX], previous[PATH_MAX], linkpath[PATH_MAX];
     snprintf(target, sizeof target, "%s/program.bin", h->store);
-    if (rename(h->staging, target)) {
+    snprintf(previous, sizeof previous, "%s/previous.bin", h->store);
+    snprintf(linkpath, sizeof linkpath, "%s/previous.new", h->store);
+    /* Keep program.bin valid throughout publication. Rollback exchanges
+     * the directory entries in a single operation, retaining the newer slot. */
+    bool ok = true;
+    if (rollback) {
+        ok = !renameat2(AT_FDCWD, path, AT_FDCWD, target, RENAME_EXCHANGE);
+    } else {
+        if (h->mode == TZ_MODE_UCODE && !strcmp(h->loaded, target)) {
+            unlink(linkpath);
+            ok = !link(target, linkpath) && !rename(linkpath, previous);
+            unlink(linkpath);
+        }
+        if (ok) ok = !rename(path, target);
+    }
+    if (!ok) {
         kill_worker(&candidate);
         return false;
     }
@@ -598,10 +656,12 @@ static bool commit_upload(void*ctx, uint32_t expected)
         fsync(dir);
         close(dir);
     }
-    close(h->upload);
-    h->upload = -1;
-    h->staging[0] = 0;
+    uint8_t last_outputs = h->outputs;
     kill_worker(h);
+    h->read_size = 0;
+    h->migrated = candidate.migrated;
+    h->restored = candidate.restored;
+    h->halt_reason = 0;
     h->worker = candidate.worker;
     h->rpc = candidate.rpc;
     h->mode = candidate.mode;
@@ -610,7 +670,8 @@ static bool commit_upload(void*ctx, uint32_t expected)
     if (!candidate.restored && !tz_retain_clear(h->store))
         fprintf(stderr, "Cannot remove previous UCODE RETAIN record\n");
 #endif
-    rewind_inputs(h);
+    if (old) h->outputs = last_outputs;
+    else rewind_inputs(h);
     h->period = candidate.period;
     snprintf(h->loaded, sizeof h->loaded, "%s", target);
     return true;
@@ -621,7 +682,10 @@ void tz_host_init(TzHost*h, const char*store, unsigned watchdog_ms)
     h->rpc = h->upload = -1;
     h->period = 10;
     h->watchdog_ms = watchdog_ms;
-    snprintf(h->store, sizeof h->store, "%s", store);
+    char resolved[PATH_MAX];
+    if (realpath(store, resolved) && strlen(resolved) < sizeof h->store) store = resolved;
+    if (strlen(store) >= sizeof h->store) abort();
+    memcpy(h->store, store, strlen(store) + 1);
 }
 void tz_host_close(TzHost*h)
 {
@@ -646,6 +710,8 @@ TzPlatform tz_host_platform(TzHost*h, const char*token, bool stop_on_disconnect)
     p.di_count = p.do_count = 4;
     p.image_limit = 1048576;
 #ifdef TIZI_WITH_UCODE
+    p.ucode.service = tz_deployment;
+    p.ucode.record_fault = tz_log_fault;
     p.ucode.max_version = tz_resource_instruction_version();
     p.ucode.firmware = tz_firmware_default();
     p.ucode.image_bytes = TZ_RESOURCE_MAX_IMAGE;

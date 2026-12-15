@@ -84,6 +84,7 @@ private:
     bool cleanBuild();
     bool clearBuildFiles(const QString& dir);
     void buildProject();     // 编译当前模式的下载镜像
+    void openDeployment();
     void downloadProject();  // 下载：打开下载对话框
     void connectToPlc();     // 连接/断开 PLC
 

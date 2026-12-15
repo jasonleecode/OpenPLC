@@ -16,7 +16,10 @@ typedef struct {
     char store[PATH_MAX - 64], staging[PATH_MAX], loaded[PATH_MAX];
     int upload;
     uint8_t upload_mode;
-    uint32_t upload_size;
+    uint32_t upload_size, read_size;
+    uint8_t read_slot;
+    uint16_t migrated;
+    struct TzPackage *migration;
 } TzHost;
 uint64_t tz_host_now(void*);
 void tz_host_init(TzHost*, const char *store, unsigned watchdog_ms);

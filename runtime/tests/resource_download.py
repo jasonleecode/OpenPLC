@@ -188,6 +188,85 @@ def check_edits(binary, store):
         c.close()
 
 
+def check_deployment(binary, store):
+    from tizi_image import package
+    def build(extra="", op="n + 1", name="Station", source=b""):
+        text = f"""PROGRAM main VAR {extra} n: INT := 1; out1 AT %QX0.0:BOOL; END_VAR
+        n := {op}; out1 := n >= 3; END_PROGRAM CONFIGURATION C RESOURCE R ON PLC
+        TASK fast(INTERVAL := T#10ms, PRIORITY := 0);
+        PROGRAM first WITH fast : main; END_RESOURCE END_CONFIGURATION"""
+        image, info = compile_st(text, project=name, resource_format=2)
+        return package(image, info, source)
+
+    def digest(data):
+        return hashlib.sha256(data).digest()
+
+    def stage(c, data, start=0, limit=None):
+        assert c.call(0x46, struct.pack("<I", len(data)) + digest(data)) == struct.pack("<I", start)
+        for off in range(start, limit or len(data), 256):
+            c.call(0x47, struct.pack("<I", off) + data[off:off+256])
+
+    def readback(c, slot):
+        info = c.call(0x44, bytes([slot]))
+        assert len(info) == 77
+        size = struct.unpack_from("<I", info)[0]
+        data = b"".join(c.call(0x45, struct.pack("<BI", slot, off)) for off in range(0, size, 272))
+        assert digest(data) == info[16:48]
+        return data
+
+    source = b"<TiZiProject/>" + bytes(700)
+    one = build(source=source)
+    two = build("added:INT := 42;", source=source)
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        stage(c, one)
+        c.call(0x48, b"\0" + digest(one))
+        assert readback(c, 0) == one
+        stage(c, two, limit=256)
+        c.call(0x48, b"\1" + digest(two), status=1)
+        c.call(0x47, bytes(5), status=1)
+        c.close()
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        c.call(0x25, b"\1")
+        assert c.call(0x34)[16] == 0
+        stage(c, two, start=256)
+        assert c.call(0x48, b"\1" + digest(two)) == b"\1\0"
+        assert struct.unpack_from("<Q", c.status(), 5)[0] == 1
+        c.call(0x25, b"\1")
+        assert c.call(0x34)[16] == 1
+        assert readback(c, 1) == one and readback(c, 0) == two
+        c.call(0x49, bytes(32), status=1)
+        c.call(0x49, digest(one))
+        assert readback(c, 0) == one and readback(c, 1) == two
+        c.call(0x11, b"\1")
+        c.call(0x49, digest(two), status=4)
+        for bad in [two[:-1]+bytes([two[-1]^1]), build(name="Other")]:
+            stage(c, bad)
+            c.call(0x48, b"\1" + digest(bad), status=8)
+            assert c.status()[0] == 1 and readback(c, 0) == one
+        stage(c, two)
+        c.call(0x48, b"\1" + digest(two))
+        assert c.status()[0] == 1
+        c.call(0x11, b"\0")
+        fault = build(op="1 / 0")
+        stage(c, fault)
+        c.call(0x48, b"\0" + digest(fault))
+        c.call(0x25, b"\1", status=9)
+        history = c.call(0x4a, b"\0")
+        assert len(history) == 56 and history[24] == 1
+        c.close()
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        assert c.call(0x4a, b"\0") == history
+        c.call(0x49, digest(two))
+        assert readback(c, 0) == two
+        c.close()
+
+
 def check_retain(binary, store):
     text = Path(__file__).with_name("retain.st").read_text()
     image = compile_st(text)[0]
@@ -410,6 +489,7 @@ def run(binary, root):
         except ValueError:
             continue
         raise AssertionError(invalid)
+    check_deployment(binary, root / "deploy")
     check_retain(binary, root / "retain")
     store = root / "installed"
     with server(binary, store) as (_, port):

@@ -1167,6 +1167,8 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
     elif resource_format != 1:
         raise ValueError("unknown resource format")
     metadata.setdefault("build_id", metadata["sha256"])
+    from tizi_image import migration
+    metadata["migration"] = migration(metadata, project)
     metadata["format"] = resource_format
     metadata["source_sha256"] = hashlib.sha256(source.encode("utf-8")).hexdigest()
     return image, metadata

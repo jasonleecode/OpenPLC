@@ -35,6 +35,7 @@ public:
     bool programReady() const { return m_programLoaded && m_runtimeReady && m_debugValid; }
 
 public slots:
+    bool onlineChange(const QByteArray& image, const QJsonObject& mapping);
     bool downloadProgram(const QByteArray& image = {}, const QJsonObject& mapping = {});
     bool runProgram();
     void stopProgram();
@@ -88,7 +89,9 @@ private:
     bool stepUcode(bool instruction);
     void configureExecution(const QByteArray& request);
     void consumeUcode();
-    void editUcode(int action, const QString& name, const QVariant& value = {});
+    void editUcode(int action, const QString& name, const QVariant& value = {}, bool panel = false);
+    void refreshIoPanel();
+    void setAnalogInput(int index);
     quint8 m_inputBits = 0, m_outputBits = 0;
     bool ensureSimulator();
     QByteArray fingerprint() const;

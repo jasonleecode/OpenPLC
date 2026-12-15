@@ -62,6 +62,7 @@ extern "C" {
 #include "../src/editor/items/SfcItem.h"
 #include <QDialogButtonBox>
 #include <QPushButton>
+#include <QProgressBar>
 #include <QSpinBox>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -169,6 +170,8 @@ private slots:
     void cleanAndRebuild();
     void ucodeBuild();
     void ucodeModern();
+    void smartSimMappings();
+    void deployment();
     void ucodeWideGraph();
     void driverPackage();
     void scheduleEditing();
@@ -3092,6 +3095,158 @@ void EditorPersistenceTest::graphBreakpoints()
     QVERIFY(!w.currentLinePoints().isEmpty());
     w.m_project->markDirty();
     QVERIFY(w.currentLinePoints().isEmpty());
+}
+
+void EditorPersistenceTest::smartSimMappings()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("mapped.tizi");
+    write(path, R"XML(<TiZiProject name="Mapped" targetType="Linux" driver="linux" mode="UCODE">
+    <pou name="Main" type="program" language="ST"><variables>
+    <var name="button1" class="Local" type="BOOL"/>
+    <var name="lamp1" class="Local" type="BOOL"/>
+    <var name="volts1" class="Local" type="REAL"/>
+    <var name="volts2" class="Local" type="REAL"/>
+    <var name="mv1" class="Local" type="INT"/>
+    <var name="mv2" class="Local" type="INT"/>
+    <var name="count1" class="Local" type="INT"/>
+    </variables><code><![CDATA[lamp1 := button1;
+volts2 := volts1;
+mv2 := mv1;
+count1 := count1 + 1;
+]]></code></pou></TiZiProject>)XML");
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(path));
+    w.buildProject();
+    QVERIFY2(!w.currentUcodeImage().isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    auto select = [&](const QString& name) {
+        for (int i=0; i<w.m_lastDebugValues.size(); ++i) {
+            if (w.m_lastDebugValues[i].name.section('.', -1) == name) {
+                w.m_debuggerTable->selectRow(i);
+                return;
+            }
+        }
+        QFAIL(qPrintable("No variable " + name));
+    };
+    auto assign = [&](const QString& name, const QString& role, int index) {
+        select(name);
+        w.addDebuggerVariableToSimIo(role, index);
+        QCOMPARE(w.m_debuggerTable->item(w.m_debuggerTable->currentRow(), 4)->text(), role+QString::number(index));
+    };
+    assign("BUTTON1","DI",13);
+    assign("LAMP1","DO",15);
+    auto* di = sim->findChild<QLabel*>("simDI13");
+    auto* dout = sim->findChild<QLabel*>("simDO15");
+    QVERIFY(di && dout);
+    toggleUcodeInput(sim,13);
+    QTRY_VERIFY(di->styleSheet().contains("#22c55e"));
+    QVERIFY(sim->stepProgram());
+    QVERIFY(dout->styleSheet().contains("#38bdf8"));
+    assign("LAMP1","DO",8);
+    QVERIFY(!dout->styleSheet().contains("#38bdf8"));
+    auto* moved = sim->findChild<QLabel*>("simDO8");
+    QVERIFY(moved->styleSheet().contains("#38bdf8"));
+    toggleUcodeInput(sim,13);
+    QVERIFY(sim->stepProgram());
+    QVERIFY(!moved->styleSheet().contains("#38bdf8"));
+    toggleUcodeInput(sim,13);
+    select("BUTTON1");
+    w.removeDebuggerVariableFromSimIo();
+    QTRY_VERIFY(!w.m_lastDebugValues.at(w.m_debuggerTable->currentRow()).forced);
+    QVERIFY(!di->styleSheet().contains("#22c55e"));
+
+    auto analog = [&](QString input, QString output, double value, int mv) {
+        assign(input,"AI",2);
+        assign(output,"AO",3);
+        auto* ai = sim->findChild<QProgressBar*>("simAI2");
+        auto* ao = sim->findChild<QProgressBar*>("simAO3");
+        QVERIFY(ai && ao);
+        QTimer::singleShot(0, [value] {
+            auto* dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dlg);
+            dlg->setDoubleValue(value);
+            dlg->accept();
+        });
+        QTest::mouseClick(ai,Qt::LeftButton);
+        QTRY_COMPARE(ai->value(),mv);
+        QVERIFY(sim->stepProgram());
+        QCOMPARE(ao->value(),mv);
+        w.removeDebuggerVariableFromSimIo();
+        QCOMPARE(ao->value(),0);
+    };
+    analog("VOLTS1","VOLTS2",3.125,3125);
+    analog("MV1","MV2",7,7);
+    select("COUNT1");
+    int count = w.m_lastDebugValues.at(w.m_debuggerTable->currentRow()).value.toInt();
+    QVERIFY(count>0);
+    QVERIFY(sim->onlineChange(w.currentUcodeImage(), w.m_lastUcodeMap));
+    QVERIFY(sim->stepProgram());
+    select("COUNT1");
+    QCOMPARE(w.m_lastDebugValues.at(w.m_debuggerTable->currentRow()).value.toInt(),count+1);
+}
+
+void EditorPersistenceTest::deployment()
+{
+    const auto binary = qEnvironmentVariable("TIZI_RUNTIME_BIN");
+    if (binary.isEmpty()) QSKIP("Requires Linux Runtime");
+    QTemporaryDir dir;
+    const auto file = dir.filePath("deploy.tizi");
+    write(file, read(QString(TIZI_TEST_SOURCE_DIR)+"/tests/fixtures/ucode_latch_st.tizi"));
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(file));
+    w.buildProject();
+    QVERIFY(!w.currentUcodeImage().isEmpty());
+    QProcess server;
+    server.start(binary, {"--port","0","--store",dir.path()});
+    QVERIFY(server.waitForStarted());
+    QVERIFY(server.waitForReadyRead(5000));
+    const auto addr = QRegularExpression("127.0.0.1:([0-9]+)").match(QString::fromUtf8(server.readAllStandardOutput()));
+    QVERIFY(addr.hasMatch());
+    w.m_plcUri = "tcp://" + addr.captured(0);
+    QVERIFY(w.connectDevice(w.m_plcUri));
+    QTRY_VERIFY(w.m_deviceDebug->isConnected());
+    auto deploy = [&](int action) {
+        QTimer timer;
+        int elapsed = 0;
+        bool clicked = false;
+        connect(&timer, &QTimer::timeout, &w, [&] {
+            auto* dlg = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dlg) return;
+            if (++elapsed > 300) { dlg->reject(); return; }
+            if (auto* box = qobject_cast<QMessageBox*>(dlg)) {
+                if (box->button(QMessageBox::Yes)) box->button(QMessageBox::Yes)->click();
+                else box->reject();
+                return;
+            }
+            auto* button = dlg->findChild<QPushButton*>("deploy"+QString::number(action));
+            if (!button || !button->isEnabled()) return;
+            if (clicked) { dlg->reject(); return; }
+            dlg->findChild<QCheckBox*>()->setChecked(true);
+            clicked = true;
+            QTimer::singleShot(0, button, &QPushButton::click);
+        });
+        timer.start(20);
+        w.openDeployment();
+        timer.stop();
+        QVERIFY(clicked);
+        QTRY_VERIFY(w.m_deviceDebug->ucodeActive());
+    };
+    deploy(5);
+    const auto first = read(dir.filePath("program.bin"));
+    QVERIFY(first.startsWith("TZDP"));
+    QVERIFY(first.contains(read(file)));
+    w.m_deviceDebug->control("start");
+    QTRY_VERIFY(w.m_runState == PlcRunState::Running);
+    deploy(6);
+    QCOMPARE(read(dir.filePath("previous.bin")),first);
+    QTRY_VERIFY(w.m_runState == PlcRunState::Running);
+    w.m_deviceDebug->disconnectDevice();
+    server.terminate();
+    QVERIFY(server.waitForFinished());
 }
 
 void EditorPersistenceTest::ucodeModern()

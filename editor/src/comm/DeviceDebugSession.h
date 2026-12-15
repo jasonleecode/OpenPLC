@@ -12,6 +12,9 @@ public:
     ~DeviceDebugSession() override;
     bool connectTo(const QString& uri, const QByteArray& expectedBuild = {}, const UcodeDebug& ucode = {});
     void disconnectDevice();
+    void detachProgram();
+    void bindProgram(const UcodeDebug& debug);
+    void deploymentRequest(quint8 command, const QByteArray& bytes = {});
     void watchVariables(const QStringList& names) { m_watch = names; }
     void watchVariable(const QString& name)
     {
@@ -58,6 +61,8 @@ public:
         return m_uri;
     }
 signals:
+    void deploymentReply(quint8 command, const QByteArray& bytes, const QString& error);
+    void scanStatus(quint8 state, quint64 tick, quint32 period, quint32 scan, quint32 overruns);
     void executionPosition(int reason, int pc, const QList<int>& points,
                            const QList<int>& conditional, quint32 acc, quint64 wide);
     void connectionChanged(bool connected);
@@ -94,6 +99,7 @@ private:
     bool m_startAfterReset = false;
     quint8 m_capabilities = 0;
     QStringList m_watch;
+    bool m_detached = false;
     int m_lastState = -1;
     quint64 m_generation = 0;
     QVector<int> m_sampleIndices;

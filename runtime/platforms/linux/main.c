@@ -155,7 +155,7 @@ int main(int argc, char**argv)
             if (n == 4) {
                 uint8_t m = !memcmp(magic, "\177ELF", 4) ? 1 :
                             tz_u32(magic) == 0x57415300 ? 2 :
-                            !memcmp(magic, TZ_RESOURCE_MAGIC, 4) ? TZ_MODE_UCODE : 0;
+                            (!memcmp(magic, TZ_RESOURCE_MAGIC, 4) || !memcmp(magic, "TZDP", 4)) ? TZ_MODE_UCODE : 0;
                 if (m && !tz_host_load(&host, path, m)) fprintf(stderr, "Stored image rejected; awaiting download\n");
             }
         }

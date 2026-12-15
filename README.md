@@ -32,6 +32,8 @@ OpenPLC-X 是基于 IEC 61131-3 的开源 PLC 开发平台。TiZi 编辑器支�
 
 UCODE（Universal Code）是 TiZi 的跨平台 PLC 字节码。Resource 是存放字节码、扫描周期和状态区需求的资源文件（`.tzr`）。
 
+[UCODE 部署与诊断](docs/ucode-batch-6.md)支持 Linux Runtime 在线修改、变量迁移、工程源码恢复、双槽回滚、断点续传和故障记录。首次请从 PLC 菜单选择“UCODE 部署与诊断”。SmartSim 支持从 Debugger 手动绑定 DI、DO、AI 和 AO。
+
 [UCODE v18 与 Resource 格式 2](docs/ucode-batches-1-5.md) 增加 WSTRING、字符串函数、日期时间运算、RTC、复合返回值和多输入多输出固件块。任务配置支持多个资源、启动任务、事件任务和看门狗。在线调试时可在右侧监视页管理变量、断点和引用，查看多变量趋势并导出 CSV。
 
 新建工程选择随附的 Linux 驱动时默认使用 UCODE，支持[多 POU 联合编译、用户函数与功能块、混合语言和多周期任务](docs/ucode-projects.md)。旧工程保留原模式。

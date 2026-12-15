@@ -67,6 +67,7 @@ set(PROJECT_SOURCES
     src/app/LibraryPanel.h
     src/app/MainWindow.cpp
     src/app/DebugTools.cpp
+    src/app/DeploymentDialog.cpp
     src/app/MainWindow.h
     src/app/ProjectManager.cpp
     src/app/ProjectManager.h

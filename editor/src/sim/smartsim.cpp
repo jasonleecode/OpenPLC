@@ -2,6 +2,7 @@ extern "C" {
 #include "../../../runtime/include/tizi_resource.h"
 }
 #include "UcodeDebug.h"
+#include <QInputDialog>
 #include "../app/UiLanguage.h"
 #include "smartsim.h"
 
@@ -93,11 +94,13 @@ QString moduleStyle()
 
 struct SmartSimWidget::UcodeSimulation {
     QByteArray image;
+    QByteArray migrationRows, projectId;
     TzResource vm{};
     TzProfile profile{};
     QStringList taskNames;
     TzExecution execution{};
     TzForces forces{};
+    QSet<QString> panelForces;
     QStringList traceNames;
     QJsonArray history;
     QElapsedTimer lastRefresh;
@@ -175,6 +178,7 @@ struct SmartSimWidget::UcodeSimulation {
         execution = {};
         tz_resource_clear_forces(&vm);
         debug.setForces({});
+        panelForces.clear();
     }
     bool scan();
     void snapshot(bool completed = false, bool position = false, QString error = {});
@@ -184,6 +188,9 @@ bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mappi
 {
     auto sim = std::make_unique<UcodeSimulation>();
     sim->image = image;
+    const auto migration = mapping["migration"].toObject();
+    sim->migrationRows = QByteArray::fromHex(migration["rows"].toString().toLatin1());
+    sim->projectId = migration["project"].toString().toLatin1();
     if (!sim->debug.load(image, mapping) ||
         tz_resource_load(&sim->vm, reinterpret_cast<const uint8_t*>(sim->image.constData()), image.size(),
                          8, 8, sim->state, sizeof(sim->state)) != TZ_RES_OK) {
@@ -278,7 +285,8 @@ void SmartSimWidget::UcodeSimulation::snapshot(bool completedScan, bool position
     if (suspended) view.state = sim.execution.working;
     tz_resource_debug_state(&view, 0, reinterpret_cast<uint8_t*>(state.data()), view.state_size);
     const auto inputs = tz_resource_debug_bits(&view, TZ_EDIT_I, suspended ? sim.execution.inputs : sim.inputs);
-    const auto values = sim.debug.values({state, inputs, suspended ? quint8(state[0]) : sim.outputs,
+    const auto values = sim.debug.values({state, inputs, suspended ? quint8(state[0]) :
+        tz_resource_debug_bits(&view, TZ_EDIT_Q, sim.outputs),
         sim.sampledInputs, sim.oldOutputs, sim.oldMemory, tick && !suspended});
     if (completedScan && !sim.traceNames.isEmpty()) {
         QJsonArray vars;
@@ -305,7 +313,7 @@ void SmartSimWidget::UcodeSimulation::snapshot(bool completedScan, bool position
     frame.timings = describe(tr("Scan"), profile.scan);
     for (int i = 0; i < vm.task_count && i < taskNames.size(); ++i)
         frame.timings += "\n" + describe(taskNames.at(i), profile.tasks[i]);
-    frame.inputs = sim.inputs;
+    frame.inputs = inputs;
     frame.outputs = outputs;
     frame.status = status;
     frame.error = error;
@@ -457,6 +465,47 @@ SmartSimWidget::~SmartSimWidget()
 {
     stopRuntime();
     emit simulationConnectionChanged(false);
+}
+
+bool SmartSimWidget::onlineChange(const QByteArray& image, const QJsonObject& mapping)
+{
+    if (!m_ucode || !m_project || m_project->isDirty() || m_project->mode != "UCODE") return false;
+    const auto migration = mapping["migration"].toObject();
+    const auto id = migration["project"].toString().toLatin1();
+    const auto rows = QByteArray::fromHex(migration["rows"].toString().toLatin1());
+    if (id.isEmpty() || id != m_ucode->projectId || rows.size()%18 || m_ucode->migrationRows.size()%18) return false;
+    UcodeDebug checked;
+    if (!checked.load(image, mapping)) return false;
+    auto& live = *m_ucode;
+    TzResource next{};
+    uint8_t state[TZ_RESOURCE_MAX_STATE];
+    if (tz_resource_load(&next, reinterpret_cast<const uint8_t*>(image.constData()), image.size(),
+                         8, 8, state, sizeof state) != TZ_RES_OK) return false;
+    bool ok = false, running = false;
+    uint16_t copied = 0;
+    live.command([&] {
+        if (live.fault || tz_execution_pending(&live.execution)) return;
+        if (!tz_migrate_slots(&next, reinterpret_cast<const uint8_t*>(rows.constData()), rows.size()/18,
+                              &live.vm, reinterpret_cast<const uint8_t*>(live.migrationRows.constData()),
+                              live.migrationRows.size()/18, &copied)) return;
+        running = live.timer->isActive();
+        live.timer->stop();
+        ok = true;
+    });
+    if (!ok) return false;
+    const auto tick = live.tick;
+    const auto inputs = live.inputs;
+    if (!downloadProgram(image, mapping)) return false;
+    m_ucode->command([&] {
+        memcpy(m_ucode->state, state, next.state_size);
+        m_ucode->tick = tick;
+        m_ucode->inputs = inputs;
+        m_ucode->snapshot(false, true);
+    });
+    consumeUcode();
+    if (running) runProgram();
+    appendLog(tr("Online change completed. Migrated %1 slots.").arg(copied));
+    return true;
 }
 
 bool SmartSimWidget::downloadProgram(const QByteArray& image, const QJsonObject& mapping)
@@ -626,17 +675,33 @@ bool SmartSimWidget::stepUcode(bool instruction)
     });
 }
 
-void SmartSimWidget::editUcode(int action, const QString& name, const QVariant& value)
+void SmartSimWidget::editUcode(int action, const QString& name, const QVariant& value, bool panel)
 {
     if (!ensureSimulator()) return;
     auto& sim = *m_ucode;
-    sim.dispatch(m_queued, [&sim, name, value, action] {
+    sim.dispatch(m_queued || panel, [&sim, name, value, action, panel] {
         if (sim.fault) return false;
+        if (panel && action == TZ_RELEASE && !sim.panelForces.contains(name)) return true;
         if (tz_execution_pending(&sim.execution)) {
             sim.reject(tr("Finish or stop the suspended scan before editing variables."));
             return false;
         }
-        const auto request = sim.debug.edit(name, action, value);
+        QVariant next = value;
+        if (panel && action == TZ_FORCE && !value.isValid()) {
+            // Resolve each click on the scan thread, even when two clicks
+            // arrive before the GUI has painted the first snapshot.
+            QByteArray state(sim.vm.state_size, Qt::Uninitialized);
+            tz_resource_debug_state(&sim.vm, 0, reinterpret_cast<uint8_t*>(state.data()), sim.vm.state_size);
+            const auto vars = sim.debug.values({state, tz_resource_debug_bits(&sim.vm, TZ_EDIT_I, sim.inputs),
+                tz_resource_debug_bits(&sim.vm, TZ_EDIT_Q, sim.outputs), 0, 0, 0, false});
+            for (const auto& v : vars)
+                if (v.name == name && v.type == "BOOL" && v.forceable) next = !v.value.toBool();
+            if (!next.isValid()) {
+                sim.reject(tr("DI requires a forceable BOOL variable."));
+                return false;
+            }
+        }
+        const auto request = sim.debug.edit(name, action, next);
         uint8_t reply[2 * TZ_FORCE_MAX];
         uint16_t length = 0;
         if (!tz_resource_edit(&sim.vm, reinterpret_cast<const uint8_t*>(request.constData()), request.size(),
@@ -645,6 +710,8 @@ void SmartSimWidget::editUcode(int action, const QString& name, const QVariant& 
             return false;
         }
         sim.debug.setForces(QByteArrayView(reply, length));
+        if (panel && action == TZ_FORCE) sim.panelForces.insert(name);
+        else sim.panelForces.remove(name);
         sim.snapshot();
         return true;
     });
@@ -738,10 +805,16 @@ void SmartSimWidget::setIoMappings(const QStringList& diVars,
         return vars;
     };
 
+    if (m_ucode && m_debugValid) {
+        for (const auto& name : m_diVars + m_aiVars)
+            if (!name.isEmpty() && !diVars.contains(name) && !aiVars.contains(name))
+                editUcode(TZ_RELEASE, name, {}, true);
+    }
     m_diVars = normalized(diVars, m_diLeds.size());
     m_doVars = normalized(doVars, m_doLeds.size());
     m_aiVars = normalized(aiVars, m_aiBars.size());
     m_aoVars = normalized(aoVars, m_aoBars.size());
+    refreshIoPanel();
 }
 
 QWidget* SmartSimWidget::createStatusPanel()
@@ -873,6 +946,7 @@ QWidget* SmartSimWidget::createDigitalPanel(const QString& title, bool output)
         name->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         name->setMinimumWidth(16);
         auto* led = makeLed();
+        led->setObjectName(QString(output ? "simDO%1" : "simDI%1").arg(i));
         if (!output) {
             name->setCursor(Qt::PointingHandCursor);
             led->setCursor(Qt::PointingHandCursor);
@@ -909,6 +983,15 @@ QWidget* SmartSimWidget::createAnalogPanel(const QString& title, bool output)
     for (int i = 0; i < kAnalogCount; ++i) {
         auto* name = new QLabel(QString("%1%2").arg(output ? "AQ" : "AI").arg(i));
         auto* bar = new QProgressBar;
+        bar->setObjectName(QString(output ? "simAO%1" : "simAI%1").arg(i));
+        if (!output) {
+            for (auto* widget : {static_cast<QWidget*>(name), static_cast<QWidget*>(bar)}) {
+                widget->setCursor(Qt::PointingHandCursor);
+                widget->setProperty("simAiIndex", i);
+                widget->installEventFilter(this);
+                UiLanguage::bind(widget, [widget] { widget->setToolTip(tr("Click to set analog input")); });
+            }
+        }
         bar->setRange(0, 10000);
         bar->setFormat("%v mV");
         bar->setMinimumWidth(120);
@@ -1250,27 +1333,34 @@ void SmartSimWidget::handleRuntimeVariables(const QVector<SimDebugValue>& vars)
     m_lastValues.clear();
     for (const auto& var : vars) m_lastValues.insert(var.name, var);
 
+    refreshIoPanel();
+    emit debugValuesChanged(vars);
+}
+
+void SmartSimWidget::refreshIoPanel()
+{
     const auto setDigital = [this](const QStringList& names, const QList<QLabel*>& leds,
                                    const QString& color, quint8 bits) {
         for (int i = 0; i < leds.size(); ++i) {
-            const bool on = m_ucode ? (m_debugValid && i < 8 && (bits & (1 << i)))
-                                    : m_lastValues.value(names.value(i)).value.toBool();
+            const auto name = names.value(i);
+            const bool on = name.isEmpty() ? (m_ucode && m_debugValid && i < 8 && (bits & (1 << i)))
+                                           : m_lastValues.value(name).value.toBool();
             const auto style = ledStyle(on, color);
             if (leds[i]->styleSheet() != style) leds[i]->setStyleSheet(style);
         }
     };
     const auto setAnalog = [this](const QStringList& names, const QList<QProgressBar*>& bars) {
         for (int i = 0; i < bars.size(); ++i) {
-            const double raw = m_lastValues.value(names.value(i)).value.toDouble();
-            const double scaled = raw >= 0.0 && raw <= 10.0 ? raw * 1000.0 : raw;
-            bars[i]->setValue(int(qBound(0.0, scaled, 10000.0)));
+            const auto var = m_lastValues.value(names.value(i));
+            const bool volts = var.type == "REAL" || var.type == "LREAL";
+            const double scaled = var.value.toDouble() * (volts ? 1000.0 : 1.0);
+            bars[i]->setValue(qRound(qBound(0.0, scaled, 10000.0)));
         }
     };
     setDigital(m_diVars, m_diLeds, "#22c55e", m_inputBits);
     setDigital(m_doVars, m_doLeds, "#38bdf8", m_outputBits);
     setAnalog(m_aiVars, m_aiBars);
     setAnalog(m_aoVars, m_aoBars);
-    emit debugValuesChanged(vars);
 }
 
 void SmartSimWidget::stopRuntime()
@@ -1336,6 +1426,11 @@ void SmartSimWidget::appendLog(const QString& message)
 bool SmartSimWidget::eventFilter(QObject* watched, QEvent* event)
 {
     if (event->type() == QEvent::MouseButtonRelease) {
+        const auto ai = watched->property("simAiIndex");
+        if (ai.isValid() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+            setAnalogInput(ai.toInt());
+            return true;
+        }
         const QVariant indexValue = watched->property("simDiIndex");
         if (indexValue.isValid()) {
             auto* mouseEvent = static_cast<QMouseEvent*>(event);
@@ -1349,8 +1444,28 @@ bool SmartSimWidget::eventFilter(QObject* watched, QEvent* event)
     return QWidget::eventFilter(watched, event);
 }
 
+void SmartSimWidget::setAnalogInput(int index)
+{
+    const auto name = m_aiVars.value(index);
+    const auto var = m_lastValues.value(name);
+    if (name.isEmpty() || !var.forceable || !var.value.isValid())
+        return appendLog(tr("AI requires a forceable numeric variable."));
+    const bool volts = var.type == "REAL" || var.type == "LREAL";
+    bool ok = false;
+    const auto value = QInputDialog::getDouble(this, QString("AI%1 · %2").arg(index).arg(name),
+        volts ? tr("Voltage (V)") : tr("Voltage (mV)"), var.value.toDouble(), 0, volts ? 10 : 10000, volts ? 3 : 0, &ok);
+    if (!ok || m_aiVars.value(index) != name || !m_debugValid) return;
+    const QVariant input = volts ? QVariant(value) : QVariant(qRound(value));
+    if (m_ucode) editUcode(TZ_FORCE, name, input, true);
+    else forceVariable(name, input);
+}
+
 void SmartSimWidget::toggleDigitalInput(int index)
 {
+    if (m_ucode && !m_diVars.value(index).isEmpty()) {
+        editUcode(TZ_FORCE, m_diVars.at(index), {}, true);
+        return;
+    }
     if (m_ucode) {
         if (index >= 0 && ensureSimulator()) {
             auto& sim = *m_ucode;

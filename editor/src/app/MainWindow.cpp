@@ -235,8 +235,11 @@ MainWindow::MainWindow(QWidget *parent)
     auto* deviceValidity=new QTimer(this);deviceValidity->setInterval(250);
     connect(deviceValidity,&QTimer::timeout,this,[this]{
         if(m_plcUri=="SIM://SmartSim" || !m_deviceDebug->isConnected())return;
-        if(!m_project || m_project->isDirty() || DebugSymbols::fingerprint(m_project)!=m_deviceFingerprint){
-            m_deviceDebug->disconnectDevice();appendPlcLog(tr("Program changed. Save, build and download before debugging."));
+        if(m_project && (m_project->isDirty() || DebugSymbols::fingerprint(m_project)!=m_deviceFingerprint)){
+            if (m_deviceDebug->programMismatch()) return;
+            if (m_project && m_project->mode == "UCODE") m_deviceDebug->detachProgram();
+            else m_deviceDebug->disconnectDevice();
+            appendPlcLog(tr("Program changed. Save, build and download before debugging."));
         }
     });deviceValidity->start();
     connect(m_deviceDebug,&DeviceDebugSession::connectionChanged,this,[this](bool online){
@@ -399,6 +402,9 @@ void MainWindow::setupMenuBar()
 
     m_plcControls = new QActionGroup(this);
     m_plcControls->setExclusive(false);
+    auto* deployment = plcMenu->addAction(QT_TR_NOOP("UCODE deployment and diagnostics…"));
+    deployment->setObjectName("ucodeDeployment");
+    connect(deployment, &QAction::triggered, this, &MainWindow::openDeployment);
     using Restart = SmartSimWidget::Restart;
     auto restartAction = [this, plcMenu](const char* label, Restart kind) {
         auto* action = plcMenu->addAction(label);
@@ -1843,8 +1849,13 @@ void MainWindow::showDebuggerContextMenu(const QPoint& pos)
         return;
 
     QMenu menu(this);
-    auto addChannelMenu = [this, &menu](const QString& role, int count) {
+    const auto var = m_lastDebugValues.value(index.row());
+    const bool digital = var.type == "BOOL";
+    const bool analog = QStringList{"INT","DINT","SINT","LINT","UINT","UDINT","USINT","ULINT","REAL","LREAL"}.contains(var.type);
+    auto addChannelMenu = [this, &menu, &var, digital, analog](const QString& role, int count) {
         QMenu* channelMenu = menu.addMenu(tr("Add to SmartSim %1").arg(role));
+        channelMenu->setEnabled((role.startsWith('D') ? digital : analog) &&
+                                (!role.endsWith('I') || var.forceable));
         for (int i = 0; i < count; ++i) {
             channelMenu->addAction(QString("%1%2").arg(role).arg(i), this, [this, role, i] {
                 addDebuggerVariableToSimIo(role, i);

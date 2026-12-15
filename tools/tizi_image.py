@@ -15,6 +15,54 @@ def validate(blob):
         raise ValueError("invalid resource header or CRC")
 
 
+def migration(info, project):
+    """Stable, typed identities for named storage only. Never copy VM-private bytes."""
+    from tizi_resource import BANKS, bank_name
+    rows, seen = [], set()
+    readonly = set(info.get("read_only", []))
+    def add(name, kind, address):
+        bank = bank_name(address)
+        if bank not in (*BANKS, "M") or len(address) == len(bank) or address in seen:
+            return
+        seen.add(address)
+        key = hashlib.sha256((name.upper() + "\0" + kind).encode()).digest()[:16]
+        rows.append(key + bytes([(*BANKS, "M").index(bank), int(address[len(bank):])]))
+    tasks = info.get("tasks", [])
+    multiple = len({t["resource"] for t in tasks}) > 1
+    for task in tasks:
+        # Preserve startup/event latches and countdowns only for identical schedules.
+        label = "$TASK." + (task["resource"] + "." if multiple else "") + task["name"]
+        if label in info["symbols"]:
+            kind, address = info["symbols"][label]
+            signature = (kind, task["resource"], task.get("trigger"), task.get("event"),
+                         task["period_ms"], info["period_ms"])
+            add(label, str(signature), address)
+    for name, (kind, address) in sorted(info["symbols"].items()):
+        if name in readonly or "$" in name or any(x.startswith(("TIZI_", "_AUTOVAR")) for x in name.split(".")):
+            continue
+        if kind in info.get("enums", {}):
+            kind += str(info["enums"][kind])
+        text = info.get("strings", {}).get(name)
+        if text:
+            kind += str(text["capacity"])
+            for i, word in enumerate(text["words"]):
+                add(name + f".$DATA{i}", kind, word)
+        add(name, kind, address)
+    return dict(project=hashlib.sha256((project or info["program"]).encode()).hexdigest()[:32],
+                rows=b"".join(sorted(rows)).hex())
+
+
+def package(image, info, source=b""):
+    if hashlib.sha256(image).hexdigest() != info["sha256"]:
+        raise ValueError("image and map do not match")
+    rows = bytes.fromhex(info["migration"]["rows"])
+    header = struct.pack("<4sIII", b"TZDP", len(image), len(rows)//18, len(source))
+    data = header + bytes.fromhex(info["migration"]["project"]) + image + rows + source
+    if len(data)+4 > 2*1024*1024:
+        raise ValueError("deployment exceeds 2 MiB")
+    return data + struct.pack("<I", zlib.crc32(data))
+
+
 def section(kind, data):
     return struct.pack("<HI", kind, len(data)) + data
 

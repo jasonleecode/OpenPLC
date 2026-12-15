@@ -727,6 +727,8 @@
 </context>
 <context>
     <name>DeviceDebugSession</name>
+    <message><source>Connect to a Runtime v2 device first.</source><translation>请先连接 Runtime v2 设备。</translation></message>
+
     <message>
         <source>Cannot edit %1. Check the type, address and active forces.</source>
         <translation>无法修改 %1，请检查数据类型、地址和当前强制状态。</translation>
@@ -1149,6 +1151,12 @@ Runtime is stopped; use Run to start.</source>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>UCODE deployment and diagnostics…</source><translation>UCODE 部署与诊断…</translation></message>
+    <message><source>Online change</source><translation>在线修改</translation></message>
+    <message><source>Migrate matching variables to the new SmartSim program?</source><translation>将匹配的变量迁移到新的 SmartSim 程序吗？</translation></message>
+    <message><source>Build the same project and finish the current scan first.</source><translation>请先构建同一工程并完成当前扫描。</translation></message>
+    <message><source>PLC program switched. Refreshing debug symbols.</source><translation>PLC 程序已切换，正在刷新调试符号。</translation></message>
+
     <message><source>Warm Start</source><translation>暖启动</translation></message>
 
     <message><source>[ 2/3 ] Using UCODE type checking.</source><translation>[ 2/3 ] 使用 UCODE 类型检查。</translation></message>
@@ -3004,6 +3012,13 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>SmartSimWidget</name>
+    <message><source>Online change completed. Migrated %1 slots.</source><translation>在线修改完成，已迁移 %1 个槽位。</translation></message>
+    <message><source>Click to set analog input</source><translation>单击设置模拟量输入</translation></message>
+    <message><source>Voltage (V)</source><translation>电压（V）</translation></message>
+    <message><source>Voltage (mV)</source><translation>电压（mV）</translation></message>
+    <message><source>AI requires a forceable numeric variable.</source><translation>AI 需要绑定可强制的数值变量。</translation></message>
+    <message><source>DI requires a forceable BOOL variable.</source><translation>DI 需要绑定可强制的 BOOL 变量。</translation></message>
+
     <message><source>Warm restart requires UCODE.</source><translation>暖启动需要 UCODE 模式。</translation></message>
 
     <message><source>Cold restart</source><translation>冷启动</translation></message>
@@ -4289,5 +4304,44 @@ Reopen Project Settings to use the new driver.</source>
     <message><source>Invalid or duplicate name %1</source><translation>名称无效或重复 %1</translation></message>
     <message><source>Unknown or recursive type %1</source><translation>类型未知或递归引用 %1</translation></message>
     <message><source>Empty declaration</source><translation>声明不能为空</translation></message>
+</context>
+<context>
+    <name>DeploymentDialog</name>
+    <message><source>UCODE deployment and diagnostics</source><translation>UCODE 部署与诊断</translation></message>
+    <message><source>Include saved project source (readable by connected clients)</source><translation>附带已保存的工程源码（已连接的客户端可读取）</translation></message>
+    <message><source>Deploy and stop</source><translation>部署并停机</translation></message>
+    <message><source>Online change</source><translation>在线修改</translation></message>
+    <message><source>Roll back</source><translation>回滚</translation></message>
+    <message><source>Upload image…</source><translation>上传镜像…</translation></message>
+    <message><source>Recover source…</source><translation>恢复源码…</translation></message>
+    <message><source>Save backup…</source><translation>保存备份…</translation></message>
+    <message><source>Restore backup…</source><translation>恢复备份…</translation></message>
+    <message><source>Refresh</source><translation>刷新</translation></message>
+    <message><source>Stop PLC</source><translation>停止 PLC</translation></message>
+    <message><source>Fault history (newest first)</source><translation>故障历史（最近的在前）</translation></message>
+    <message><source>Stopped</source><translation>停止</translation></message>
+    <message><source>Running</source><translation>运行</translation></message>
+    <message><source>Paused</source><translation>暂停</translation></message>
+    <message><source>Fault</source><translation>故障</translation></message>
+    <message><source>Empty</source><translation>无程序</translation></message>
+    <message><source>Downloading</source><translation>下载中</translation></message>
+    <message><source>%1 · scan %2 · period %3 ms · last %4 µs · overruns %5</source><translation>%1 · 扫描 %2 · 周期 %3 ms · 上次耗时 %4 µs · 超期 %5 次</translation></message>
+    <message><source>Disconnected. Repeat the same transfer to resume.</source><translation>已断开。重新传输同一文件即可续传。</translation></message>
+    <message><source>Invalid backup or incompatible image.</source><translation>备份无效或镜像不兼容。</translation></message>
+    <message><source>Rebuild the project and check the 2 MiB package limit.</source><translation>请重新构建工程，确保部署包不超过 2 MiB。</translation></message>
+    <message><source>Replace the running program? Matching variables are migrated. New variables, internal block state, forces and breakpoints are reset.</source><translation>确定替换运行中的程序吗？将迁移匹配的变量。新增变量和块内部状态会初始化，强制值与断点会清除。</translation></message>
+    <message><source>Replace the active program and stop the PLC?</source><translation>确定替换当前程序并停止 PLC 吗？</translation></message>
+    <message><source>This version has no project source.</source><translation>此版本没有附带工程源码。</translation></message>
+    <message><source>Saved %1</source><translation>已保存 %1</translation></message>
+    <message><source>Invalid deployment response.</source><translation>部署应答无效。</translation></message>
+    <message><source>Image %1/%2 B · state %3/%4 B · source %5 B
+Active %6</source><translation>镜像 %1/%2 B · 状态区 %3/%4 B · 源码 %5 B
+当前版本 %6</translation></message>
+    <message><source> · previous %1</source><translation> · 上一版本 %1</translation></message>
+    <message><source>No UCODE image in this slot.</source><translation>该槽位没有 UCODE 镜像。</translation></message>
+    <message><source>Stop the PLC before rolling back.</source><translation>回滚前请停止 PLC。</translation></message>
+    <message><source>Activate previous version %1?</source><translation>确定启用上一版本 %1 吗？</translation></message>
+    <message><source>%1 · scan %2 · fault %3 · PC %4 · %5</source><translation>%1 · 扫描 %2 · 故障 %3 · PC %4 · %5</translation></message>
+    <message><source>Build a saved UCODE project to deploy changes.</source><translation>请构建已保存的 UCODE 工程后再部署。</translation></message>
 </context>
 </TS>

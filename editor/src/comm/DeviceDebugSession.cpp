@@ -34,6 +34,7 @@ DeviceDebugSession::~DeviceDebugSession()
 void DeviceDebugSession::disconnectDevice()
 {
     ++m_generation;
+    m_detached = false;
     m_poll.stop();
     if (m_transport) m_transport->disconnect(this);
     delete m_protocol;
@@ -119,6 +120,11 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
         "legacy") m_protocol->enableV2(QUrlQuery(url).queryItemValue("token").toUtf8());
     connect(m_protocol, &PlcProtocol::commandResponse, this, &DeviceDebugSession::response);
     connect(m_protocol, &PlcProtocol::commandFailed, this, [this](uint8_t cmd, const QString& error){
+        if (cmd >= TZ_DEPLOY_INFO && cmd <= TZ_DEPLOY_HISTORY) {
+            emit deploymentReply(cmd, {}, error);
+            return;
+        }
+        if (m_detached && cmd != 0x10 && cmd != 0x20) return;
         if (cmd == TZ_UCODE_FAULT && (error.startsWith("Runtime error 1:") || error.startsWith("Runtime error 2:")))
             return; // Reset or a failed worker can leave no instruction record.
         if (error.startsWith("Runtime error 9:")) {
@@ -183,8 +189,53 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
     m_protocol->sendPing();
     return true;
 }
+void DeviceDebugSession::deploymentRequest(quint8 cmd, const QByteArray& bytes)
+{
+    if (!m_connected || !m_protocol || !m_protocol->isV2() || cmd < TZ_DEPLOY_INFO || cmd > TZ_DEPLOY_HISTORY) {
+        emit deploymentReply(cmd, {}, tr("Connect to a Runtime v2 device first."));
+        return;
+    }
+    m_protocol->requestCommand(cmd, bytes);
+}
+
+void DeviceDebugSession::detachProgram()
+{
+    if (m_protocol && m_ucodeActive) {
+        if (showingFrame()) m_protocol->sendSetRun(false);
+        else {
+            m_protocol->requestCommand(0x29, indexBytes(0));
+            if (supportsExecution()) setBreakpoints({});
+        }
+    }
+    m_detached = m_mismatch = true;
+    m_ucodeActive = m_symbolic = false;
+    m_ucode = {};
+    m_capabilities = 0;
+    m_framePc = m_readIndex = -1;
+    m_snapshotData.clear();
+    m_values.clear();
+    emit valuesChanged({});
+    emit executionPosition(0, 0, {}, {}, 0, 0);
+    emit capabilitiesChanged(false, false, false);
+}
+
+void DeviceDebugSession::bindProgram(const UcodeDebug& debug)
+{
+    if (!m_connected || !m_protocol) return;
+    m_ucodeActive = false; // The previous program is no longer installed.
+    detachProgram();
+    m_ucode = debug;
+    m_lastState = -1;
+    m_protocol->requestCommand(0x20);
+}
+
 void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
 {
+    if (cmd >= TZ_DEPLOY_INFO && cmd <= TZ_DEPLOY_HISTORY) {
+        emit deploymentReply(cmd, data, {});
+        return;
+    }
+    if (m_detached && cmd != 0x10 && cmd != 0x20) return;
     if (cmd == 1) {
         if (data.isEmpty()) {
             fail("Invalid target handshake");
@@ -194,6 +245,7 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         return;
     }
     if (cmd == 0x20) {
+        m_detached = false;
         if (data.size() != 36 || quint8(data[0]) != 1) {
             fail("Unsupported debug metadata");
             return;
@@ -368,6 +420,10 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         if (supportsExecution() && data[0] == TZ_PAUSED && m_lastState != TZ_PAUSED)
             queryExecution();
         m_lastState = quint8(data[0]);
+        if (m_protocol->isV2()) {
+            const auto *p = reinterpret_cast<const uint8_t*>(data.constData());
+            emit scanStatus(p[0], tz_u64(p+5), tz_u32(p+25), tz_u32(p+1), tz_u32(p+21));
+        }
         emit runStateChanged(
             data[0] == TZ_ERROR ? "Fault" : data[0] == TZ_EMPTY ? "Empty" : data[0] == 1 ? "Running" : data[0] ==
             2 ? "Paused" : "Stopped");

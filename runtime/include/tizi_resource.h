@@ -166,6 +166,9 @@ TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, si
 void tz_resource_reset(TzResource *vm);
 /* Restart between scans. HOT preserves committed RAM, never a suspended scan. */
 typedef enum { TZ_COLD_START, TZ_WARM_START, TZ_HOT_START } TzStartMode;
+/* Sorted rows contain a 128-bit variable identity, bank and slot. */
+bool tz_migrate_slots(TzResource *dest, const uint8_t *rows, size_t count,
+                      const TzResource *src, const uint8_t *old, size_t previous, uint16_t *copied);
 bool tz_resource_restart(TzResource *vm, TzExecution *execution, TzStartMode mode,
                          const uint8_t *record, size_t size);
 /* Request is action, bank, index, then the exact little-endian value (none for release).

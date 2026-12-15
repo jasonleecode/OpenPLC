@@ -77,6 +77,10 @@ static bool scan(TzRuntime*r, uint64_t periods)
     if (!r->engine.scan(r->engine.context, logical)) {
         r->fault = TZ_FAULT;
         stop(r, TZ_ERROR);
+#ifdef TIZI_WITH_UCODE
+        if (mode(r) == TZ_MODE_UCODE && r->platform.ucode.record_fault)
+            r->platform.ucode.record_fault(r->platform.context, r->tick, logical);
+#endif
         return false;
     }
     uint8_t reason = 0;
@@ -379,6 +383,46 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         a->length = (uint16_t)size;
         return TZ_OK;
     }
+#ifdef TIZI_WITH_UCODE
+    case TZ_DEPLOY_INFO: case TZ_DEPLOY_READ: case TZ_DEPLOY_BEGIN: case TZ_DEPLOY_WRITE:
+    case TZ_DEPLOY_COMMIT: case TZ_DEPLOY_ROLLBACK: case TZ_DEPLOY_HISTORY: {
+        if (!r->platform.ucode.service) return TZ_UNSUPPORTED;
+        bool commit = q->command == TZ_DEPLOY_COMMIT;
+        bool online = commit && len && p[0] == 1;
+        if (online && (r->fault || r->pending_ms || mode(r) != TZ_MODE_UCODE)) return TZ_BUSY;
+        if (q->command == TZ_DEPLOY_ROLLBACK && (r->state == TZ_RUNNING || r->pending_ms)) return TZ_BUSY;
+        uint8_t status = r->platform.ucode.service(r->platform.context, q, a);
+        if (status != TZ_OK) {
+            if (r->engine.healthy && !r->engine.healthy(r->engine.context)) {
+                r->fault = TZ_FAULT;
+                stop(r, TZ_ERROR);
+            }
+            return status;
+        }
+        if (commit || q->command == TZ_DEPLOY_ROLLBACK) {
+            r->period_ms = r->engine.period_ms(r->engine.context);
+            r->pending_ms = r->snapshot_length = 0;
+            if (!online) {
+                r->tick = r->logical_ms = r->overruns = r->scan_us = r->fault = 0;
+                stop(r, TZ_STOPPED);
+            } else if (r->state == TZ_RUNNING) {
+                r->next_us = now(r);
+            }
+        }
+        if (q->command == TZ_DEPLOY_INFO) {
+            b += a->length;
+            b[0] = r->state;
+            tz_p32(b+1, r->period_ms);
+            tz_p32(b+5, r->scan_us);
+            tz_p32(b+9, r->overruns);
+            tz_p64(b+13, r->tick);
+            tz_p32(b+21, r->platform.ucode.image_bytes);
+            tz_p32(b+25, r->platform.ucode.state_bytes);
+            a->length += 29;
+        }
+        return TZ_OK;
+    }
+#endif
     case TZ_DOWNLOAD_BEGIN:
         if (len != 9 || !(p[0] & r->platform.modes) ||
             (p[0] != 1 && p[0] != 2 && p[0] != TZ_MODE_UCODE)) return TZ_UNSUPPORTED;

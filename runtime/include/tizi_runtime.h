@@ -35,6 +35,8 @@ typedef struct {
         uint32_t image_bytes, state_bytes;
 #ifdef TIZI_WITH_UCODE
         const struct TzFirmwareRegistry *firmware;
+        uint8_t (*service)(void*, const TzMessage*, TzMessage*);
+        void (*record_fault)(void*, uint64_t tick, uint64_t logical_ms);
 #endif
     } ucode; /* Usable budgets after platform reservations. Zero for non-UCODE targets. */
 } TzPlatform;

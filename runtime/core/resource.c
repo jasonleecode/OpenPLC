@@ -946,6 +946,43 @@ static bool valid_slot(const TzResource *vm, unsigned bank, unsigned index,
         (bank == LREAL_SLOT && !finite_lreal(tz_u64(v))));
 }
 
+static bool valid_rows(const TzResource *vm, const uint8_t *rows, size_t count)
+{
+    uint8_t seen[16][32] = {{0}};
+    for (size_t i = 0; i < count; ++i, rows += 18) {
+        unsigned bank = rows[16], index = rows[17];
+        if (bank > TZ_EDIT_M || !valid_slot(vm, bank, index, NULL, 0, true) ||
+            (i && memcmp(rows - 18, rows, 16) >= 0)) return false;
+        uint8_t mask = (uint8_t)(1u << (index % 8));
+        if (seen[bank][index / 8] & mask) return false;
+        seen[bank][index / 8] |= mask;
+    }
+    return true;
+}
+
+bool tz_migrate_slots(TzResource *dest, const uint8_t *rows, size_t count,
+                      const TzResource *src, const uint8_t *old, size_t previous, uint16_t *copied)
+{
+    *copied = 0;
+    if (!valid_rows(dest, rows, count) || (src && !valid_rows(src, old, previous))) return false;
+    if (!src) return true;
+    while (count && previous) {
+        int cmp = memcmp(rows, old, 16);
+        if (!cmp) {
+            unsigned bank = rows[16], a = rows[17], b = old[17];
+            if (bank != old[16]) return false;
+            uint8_t *to = dest->state + edit_offset(dest, bank, a);
+            const uint8_t *from = src->state + edit_offset(src, bank, b);
+            if (bank == TZ_EDIT_M) set_bit(to, 1u << (a % 8), (*from >> (b % 8)) & 1);
+            else memcpy(to, from, slot_width[bank]);
+            ++*copied;
+        }
+        if (cmp <= 0) { rows += 18; --count; }
+        if (cmp >= 0) { old += 18; --previous; }
+    }
+    return true;
+}
+
 bool tz_resource_edit(TzResource *vm, const uint8_t *request, size_t size,
                       uint8_t reply[2 * TZ_FORCE_MAX], uint16_t *length)
 {
