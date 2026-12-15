@@ -9,8 +9,10 @@
 #include "../core/compiler/DebugSymbols.h"
 #include "../core/compiler/BuildOutput.h"
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include "ProjectManager.h"
 #include "ProjectScheduleDialog.h"
+#include "TypeEditor.h"
 #include "DriverModes.h"
 #include "UcodeDiagnostics.h"
 #include <QStandardItemModel>
@@ -211,6 +213,8 @@ MainWindow::MainWindow(QWidget *parent)
 
         delete m_project;
         m_project = newProj;
+        m_watched.clear();
+        updateWatch();
         m_project->setParent(this);
         updateProjectPath();
         m_libraryPanel->setProject(m_project);
@@ -393,25 +397,24 @@ void MainWindow::setupMenuBar()
         QIcon(":/images/Transfer.png"), QT_TR_NOOP("Download..."));
     connect(aDownload, &QAction::triggered, this, &MainWindow::downloadProject);
 
-    auto* aColdStart = plcMenu->addAction(QT_TR_NOOP("Cold Start"));
-    connect(aColdStart, &QAction::triggered, this, [this]{
-        if (m_connState != PlcConnState::Connected) {
-            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
-            return;
-        }
-        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim"){if(m_smartSimWindow->resetProgram())m_smartSimWindow->runProgram();}
-        else requestDeviceControl("coldStart");
-    });
-
-    auto* aHotStart = plcMenu->addAction(QT_TR_NOOP("Hot Start"));
-    connect(aHotStart, &QAction::triggered, this, [this]{
-        if (m_connState != PlcConnState::Connected) {
-            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
-            return;
-        }
-        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->runProgram();
-        else requestDeviceControl("start");
-    });
+    m_plcControls = new QActionGroup(this);
+    m_plcControls->setExclusive(false);
+    using Restart = SmartSimWidget::Restart;
+    auto restartAction = [this, plcMenu](const char* label, Restart kind) {
+        auto* action = plcMenu->addAction(label);
+        m_plcControls->addAction(action);
+        connect(action, &QAction::triggered, this, [this, kind] {
+            if (m_connState != PlcConnState::Connected)
+                return void(QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first.")));
+            if (m_smartSimWindow && m_plcUri == "SIM://SmartSim")
+                return m_smartSimWindow->restartProgram(kind);
+            requestDeviceControl(kind == Restart::Cold ? "coldStart" : kind == Restart::Warm ? "warmStart" :
+                                 (m_project && m_project->mode == "UCODE") ? "hotStart" : "start");
+        });
+    };
+    restartAction(QT_TR_NOOP("Cold Start"), Restart::Cold);
+    restartAction(QT_TR_NOOP("Warm Start"), Restart::Warm);
+    restartAction(QT_TR_NOOP("Hot Start"), Restart::Hot);
 
     auto* aPlcStop = plcMenu->addAction(
         QIcon(":/images/Stop.png"), QT_TR_NOOP("Stop"));
@@ -420,15 +423,13 @@ void MainWindow::setupMenuBar()
             QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
             return;
         }
-        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->stopProgram();
+        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->submit([&] { return m_smartSimWindow->stopProgram(); });
         else requestDeviceControl("stop");
     });
 
     plcMenu->addSeparator();
 
-    m_plcControls = new QActionGroup(this);
-    m_plcControls->setExclusive(false);
-    for (auto* action : {aColdStart, aHotStart, aPlcStop}) m_plcControls->addAction(action);
+    m_plcControls->addAction(aPlcStop);
 
     auto* aSmartSim = plcMenu->addAction(
         QIcon(":/images/Connect.png"), QT_TR_NOOP("SmartSim..."));
@@ -530,7 +531,7 @@ void MainWindow::setupMenuBar()
             this, tr("Select Driver Package"), QString(),
             tr("TiZi Driver Packages (*.cab);;All Files (*)"));
         if (!path.isEmpty())
-            installDriverCab(path);
+            installDriverCab(path, QCoreApplication::applicationDirPath() + "/drivers");
     });
 
     auto* aLicenseEditor = extrasMenu->addAction(QT_TR_NOOP("License Editor"));
@@ -907,7 +908,7 @@ void MainWindow::setupToolBar()
                 statusBar()->showMessage(tr("SmartSim is not open."), 3000);
                 return;
             }
-            if (!m_smartSimWindow->runProgram()) {
+            if (!m_smartSimWindow->submit([&] { return m_smartSimWindow->runProgram(); })) {
                 statusBar()->showMessage(tr("SmartSim run failed. Download a program first."), 5000);
                 return;
             }
@@ -925,7 +926,7 @@ void MainWindow::setupToolBar()
                 statusBar()->showMessage(tr("SmartSim is not open."), 3000);
                 return;
             }
-            m_smartSimWindow->stopProgram();
+            m_smartSimWindow->submit([&] { return m_smartSimWindow->stopProgram(); });
             statusBar()->showMessage(tr("SmartSim stop requested."), 2000);
             return;
         }
@@ -1147,7 +1148,7 @@ void MainWindow::setupLibraryPanel()
         for(const auto& v:m_lastDebugValues)if(v.name==name){
             bool ok;const auto text=QInputDialog::getText(this,tr("Write variable"),name+" ("+v.type+")",QLineEdit::Normal,DebugValue::text(v.value),&ok);if(!ok)return;
             const auto value=DebugValue::parse(v.type,text,&ok);if(!ok){statusBar()->showMessage(tr("Invalid or out-of-range value"),5000);return;}
-            if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->writeVariable(name,value);
+            if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->submit([&] { return m_smartSimWindow->writeVariable(name,value); });
             else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->writeVariable(name,value,false);
             return;
         }
@@ -1174,7 +1175,7 @@ void MainWindow::setupLibraryPanel()
         });
         button->setProperty("debugCapability",name.toLower());button->setEnabled(false);controls->addWidget(button);
         connect(button,&QPushButton::clicked,this,[this,name]{
-            if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow){if(name=="Pause")m_smartSimWindow->pauseProgram();else if(name=="Step")m_smartSimWindow->stepProgram();else m_smartSimWindow->resetProgram();}
+            if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow){if(name=="Pause")m_smartSimWindow->submit([&] { return m_smartSimWindow->pauseProgram(); });else if(name=="Step")m_smartSimWindow->submit([&] { return m_smartSimWindow->stepProgram(); });else m_smartSimWindow->submit([&] { return m_smartSimWindow->resetProgram(); });}
             else requestDeviceControl(name.toLower());
         });
     }
@@ -1201,7 +1202,7 @@ void MainWindow::setupLibraryPanel()
             statusBar()->showMessage(tr("Pause the current UCODE program first."), 3000);
             return;
         }
-        if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow) m_smartSimWindow->stepInstruction();
+        if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow) m_smartSimWindow->submit([&] { return m_smartSimWindow->stepInstruction(); });
         else m_deviceDebug->stepInstruction();
     });
     auto* condition = caption<QPushButton>(QT_TR_NOOP("Pause when…"));
@@ -1240,12 +1241,11 @@ void MainWindow::setupLibraryPanel()
     m_traceView=new DebugTraceView(debuggerWidget);debuggerLayout->addWidget(m_traceView);
     connect(m_debuggerTable,&QTableWidget::itemSelectionChanged,this,[this]{
         updateEditButtons();
-        const auto name=selectedDebuggerVariable();m_traceView->setVariable(name);m_deviceHistory={};
-        if(m_deviceDebug && m_plcUri!="SIM://SmartSim")m_deviceDebug->watchVariable(name);
-        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables(name.isEmpty()?QStringList():QStringList{name});
+        if (m_watched.isEmpty()) refreshTraces();
     });
 
     m_libraryTabs->addTab(debuggerWidget, {});
+    setupWatch();
     UiLanguage::bind(m_libraryTabs, [this] {
         m_libraryTabs->setTabText(0, tr("Library"));
         m_libraryTabs->setTabText(1, tr("Debugger"));
@@ -1677,6 +1677,7 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
 
     const QSignalBlocker blocker(m_debuggerTable);
     m_lastDebugValues = vars;
+    updateWatch();
     const QString selected = selectedDebuggerVariable();
     bool layoutChanged = m_debuggerTable->rowCount() != vars.size();
     if (layoutChanged) m_debuggerTable->setRowCount(vars.size());
@@ -1717,8 +1718,8 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
         if (m_debuggerTable->currentRow() != selectedRow) m_debuggerTable->selectRow(selectedRow);
     }
     else if (m_debuggerTable->rowCount() > 0 && m_debuggerTable->currentRow() < 0) {
-        m_debuggerTable->selectRow(0);const auto name=selectedDebuggerVariable();if(m_traceView)m_traceView->setVariable(name);
-        if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables({name});
+        m_debuggerTable->selectRow(0);
+        refreshTraces();
     }
     updateEditButtons();
     if(vars.isEmpty()){if(m_traceView)m_traceView->setSamples({});m_deviceHistory={};}
@@ -1806,7 +1807,7 @@ void MainWindow::forceDebuggerVariable()
         appendPlcLog(tr("Redirect force %1 -> %2.").arg(requestedName, targetName));
     }
 
-    if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->forceVariable(targetName,value);
+    if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->submit([&] { return m_smartSimWindow->forceVariable(targetName,value); });
     else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->writeVariable(targetName,value,true);
 }
 
@@ -1821,7 +1822,7 @@ void MainWindow::releaseDebuggerVariable()
     if (targetName != name)
         appendPlcLog(tr("Redirect release %1 -> %2.").arg(name, targetName));
 
-    if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->releaseVariable(targetName);
+    if(m_plcUri=="SIM://SmartSim" && m_smartSimWindow)m_smartSimWindow->submit([&] { return m_smartSimWindow->releaseVariable(targetName); });
     else if(m_deviceDebug && m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)m_deviceDebug->releaseVariable(targetName);
 }
 
@@ -2068,6 +2069,10 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     auto* schedule = caption<QPushButton>(QT_TR_NOOP("Resources, tasks and global variables..."));
     schedule->setObjectName("projectSchedule");
     topLay->addWidget(schedule);
+    auto* types = caption<QPushButton>(QT_TR_NOOP("User-defined types…"));
+    types->setObjectName("projectDataTypes");
+    topLay->addWidget(types);
+    connect(types, &QPushButton::clicked, this, [this] { TypeEditor(m_project, this).exec(); });
     connect(schedule, &QPushButton::clicked, this, [this] {
         ProjectScheduleDialog dialog(m_project, this);
         dialog.exec();
@@ -2591,6 +2596,9 @@ void MainWindow::invalidateBuild()
     m_lastBuildIdentity.clear();
     m_lastUcodeMap = {};
     m_graphTargets.clear();
+    m_disabledPoints.clear();
+    m_disabledCondition.clear();
+    m_conditionName.clear();
     m_executionPc = -1;
     m_ucodeSourceHash.clear();
     m_ucodeBuildLines.clear();
@@ -2714,7 +2722,7 @@ void MainWindow::buildProject()
     };
 
     const QString matiecDir = findMatiecDir();
-    if (matiecDir.isEmpty()) {
+    if (!ucode && matiecDir.isEmpty()) {
         m_consoleEdit->appendPlainText(
             tr("       Error: matiec tools not found.\n"
             "       Expected at: ") + QString(MATIEC_DIR));
@@ -2768,9 +2776,17 @@ void MainWindow::buildProject()
     }
 
     // ── Step 2/3: iec2iec — 语法校验 ───────────────────────────────
-    m_consoleEdit->appendPlainText(ucode ? tr("[ 2/3 ] Validating ST (iec2iec) ...")
-                                        : tr("[ 2/5 ] Validating ST (iec2iec) ..."));
-    {
+    // matiec defines RTC as a function block and lacks WSTRING overloads.
+    // The UCODE frontend checks the original, unmodified extensions.
+    static const QRegularExpression extensions(
+        R"(\b(?:WSTRING|STARTUP|WATCHDOG|SINGLE|DATE_AND_TIME|TOD|DT|DATE|TIME_OF_DAY)\b|\bRTC\s*\(|'[^'\n]*[^\x00-\x7f]|"[^"\n]*[^\x00-\x7f])",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression comments(R"re('(?:\$[\s\S]|[^'])*'(*SKIP)(*F)|"(?:\$[\s\S]|[^"])*"(*SKIP)(*F)|\(\*[\s\S]*?\*\)|//[^\n]*)re");
+    if (ucode && (matiecDir.isEmpty() || extensions.match(QString(stCode).replace(comments, " ")).hasMatch())) {
+        m_consoleEdit->appendPlainText(tr("[ 2/3 ] Using UCODE type checking."));
+    } else {
+        m_consoleEdit->appendPlainText(ucode ? tr("[ 2/3 ] Validating ST (iec2iec) ...")
+                                            : tr("[ 2/5 ] Validating ST (iec2iec) ..."));
         QProcess proc;
         // -p: 允许前向引用  -i: 允许无参数 POU（PROGRAM 通常无 I/O 参数）
         QString validationFile = stFile;
@@ -2779,7 +2795,7 @@ void MainWindow::buildProject()
             // Bundled matiec drops bounded STRING declarations. Let it check
             // the unbounded type, keeping positions and the original compiler input intact.
             static const QRegularExpression length(
-                R"re(\(\*.*?\*\)|//[^\n]*|'(?:\$[^\n]|[^'$])*'|\bSTRING[ \t]*(\[[ \t]*[0-9]+[ \t]*\]))re",
+                R"re(\(\*.*?\*\)|//[^\n]*|'(?:\$[^\n]|[^'$])*'|\bW?STRING[ \t]*(\[[ \t]*[0-9]+[ \t]*\]))re",
                 QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
             QString check = stCode;
             auto matches = length.globalMatch(stCode);
@@ -2791,10 +2807,13 @@ void MainWindow::buildProject()
             // Validate the extension's IEC signature with matiec; only the
             // original source is compiled and mapped by the UCODE frontend.
             for (const auto& d : BlockLibrary::firmware()) {
-                if (stCode.contains(d.name, Qt::CaseInsensitive))
-                    check += QString("\nFUNCTION_BLOCK %1\nVAR_INPUT IN : %2; PT : %3; END_VAR\n"
-                                     "VAR_OUTPUT Q : %4; END_VAR\nQ := IN;\nEND_FUNCTION_BLOCK\n")
-                             .arg(d.name, d.inputTypes["IN"], d.inputTypes["PT"], d.outputTypes["Q"]);
+                if (!stCode.contains(d.name, Qt::CaseInsensitive)) continue;
+                check += "\nFUNCTION_BLOCK " + d.name + "\nVAR_INPUT\n";
+                for (const auto& pin : d.inputs) check += pin + " : " + d.inputTypes[pin] + ";\n";
+                check += "END_VAR\nVAR_OUTPUT\n";
+                for (const auto& pin : d.outputs) check += pin + " : " + d.outputTypes[pin] + ";\n";
+                const auto pin = d.outputs.first();
+                check += "END_VAR\n" + pin + " := " + pin + ";\nEND_FUNCTION_BLOCK\n";
             }
             if (check != stCode) {
                 validationFile = validationDir.filePath("project.st");
@@ -2896,6 +2915,19 @@ void MainWindow::buildProject()
                               "--di", QString::number(di), "--do", QString::number(dout),
                               "--image-limit", QString::number(limits.imageBytes),
                               "--state-limit", QString::number(limits.stateBytes)};
+        if (compObj["optimize"].toBool()) arguments << "--optimize";
+        QTemporaryFile graphFile;
+        if (m_project->pous.size() == 1) {
+            const auto* pou = m_project->pous.first();
+            if ((pou->language == PouLanguage::LD || pou->language == PouLanguage::FBD) && graphFile.open()) {
+                const auto xml = pou->graphicalXml.section('\n', 1).toUtf8();
+                if (graphFile.write(xml) == xml.size() && graphFile.flush()) {
+                    graphFile.close();
+                    arguments << "--graph" << graphFile.fileName();
+                }
+            }
+        }
+        if (compObj["resource_format"].toInt(1) == 2) arguments << "--resource-format" << "2";
         if (limits.partitionBytes)
             arguments << "--partition-bytes" << QString::number(limits.partitionBytes)
                       << "--reserved-bytes" << QString::number(limits.reservedBytes);
@@ -3411,7 +3443,7 @@ void MainWindow::downloadProject()
 //     [4B]  数据长度 (uint32 LE)
 //     [N]   文件内容
 //
-void MainWindow::installDriverCab(const QString& cabPath)
+void MainWindow::installDriverCab(const QString& cabPath, const QString& installBase)
 {
     // ── 打开文件 ──────────────────────────────────────────────
     QFile f(cabPath);
@@ -3445,6 +3477,8 @@ void MainWindow::installDriverCab(const QString& cabPath)
     // ── 读取 Manifest JSON ────────────────────────────────────
     quint32 manifestLen = 0;
     ds >> manifestLen;
+    auto invalid = [this] { QMessageBox::critical(this, tr("Driver Install"), tr("Invalid or incomplete driver package.")); };
+    if (!manifestLen || manifestLen > 4 * 1024 * 1024 || f.size() > 512 * 1024 * 1024) return invalid();
     QByteArray manifestBytes(static_cast<int>(manifestLen), '\0');
     if (ds.readRawData(manifestBytes.data(), static_cast<int>(manifestLen))
             != static_cast<int>(manifestLen)) {
@@ -3473,7 +3507,7 @@ void MainWindow::installDriverCab(const QString& cabPath)
     else
         modeStr = manifest["mode"].toString();
 
-    if (dirName.isEmpty()) {
+    if (!QRegularExpression("^[A-Za-z0-9_-][A-Za-z0-9_.-]*$").match(dirName).hasMatch() || dirName.endsWith('.')) {
         QMessageBox::critical(this, tr("Driver Install"),
             tr("Corrupted package (missing dir_name in manifest)."));
         return;
@@ -3482,9 +3516,11 @@ void MainWindow::installDriverCab(const QString& cabPath)
     // ── 读取文件数量 ──────────────────────────────────────────
     quint32 fileCount = 0;
     ds >> fileCount;
+    const auto hashes = manifest["sha256"].toObject();
+    if (!fileCount || fileCount > 32768 || (manifest.contains("sha256") && hashes.size() != fileCount))
+        return invalid();
 
     // ── 确认安装路径 ──────────────────────────────────────────
-    const QString installBase = QCoreApplication::applicationDirPath() + "/drivers";
     const QString installDir  = installBase + "/" + dirName;
 
     QString confirmMsg =
@@ -3506,39 +3542,51 @@ void MainWindow::installDriverCab(const QString& cabPath)
         return;
 
     // ── 解压文件 ──────────────────────────────────────────────
-    QDir().mkpath(installDir);
+    if (!QDir().mkpath(installBase) || QFileInfo(installDir).isSymLink()) return invalid();
+    QTemporaryDir staging(installBase + "/.install-XXXXXX");
+    if (!staging.isValid()) return invalid();
+    const auto incoming = staging.filePath("incoming");
+    const auto backup = staging.filePath("backup");
+    QSet<QString> names;
     int extracted = 0;
-
-    for (quint32 i = 0; i < fileCount; i++) {
+    for (quint32 i = 0; i < fileCount; ++i) {
         quint16 pathLen = 0;
         ds >> pathLen;
-        QByteArray pathBytes(static_cast<int>(pathLen), '\0');
-        ds.readRawData(pathBytes.data(), static_cast<int>(pathLen));
-        const QString relPath = QString::fromUtf8(pathBytes);
-
-        quint32 dataLen = 0;
-        ds >> dataLen;
-        QByteArray data(static_cast<int>(dataLen), '\0');
-        ds.readRawData(data.data(), static_cast<int>(dataLen));
-
-        // 防止路径穿越（path traversal）
-        const QString fullPath = QDir::cleanPath(installDir + "/" + relPath);
-        if (!fullPath.startsWith(installDir)) {
-            QMessageBox::critical(this, tr("Driver Install"),
-                tr("Security: illegal path in package: %1").arg(relPath));
-            return;
-        }
-
-        QDir().mkpath(QFileInfo(fullPath).absolutePath());
-        QFile outFile(fullPath);
-        if (!outFile.open(QFile::WriteOnly | QFile::Truncate)) {
-            QMessageBox::critical(this, tr("Driver Install"),
-                tr("Failed to write file:\n") + fullPath);
-            return;
-        }
-        outFile.write(data);
-        extracted++;
+        if (!pathLen || pathLen > 4096) return invalid();
+        auto raw = f.read(pathLen);
+        const auto path = QString::fromUtf8(raw);
+        if (raw.size() != pathLen || path.toUtf8() != raw || path.contains(QChar::Null) ||
+            path.contains('\\') || path.contains(':') || path.startsWith('/') ||
+            names.contains(path.toCaseFolded())) return invalid();
+        for (const auto& part : path.split('/'))
+            if (part.isEmpty() || part.startsWith('.') || part.endsWith('.') || part.endsWith(' ')) return invalid();
+        names.insert(path.toCaseFolded());
+        quint32 size = 0;
+        ds >> size;
+        if (ds.status() != QDataStream::Ok || size > f.bytesAvailable() || size > 128 * 1024 * 1024) return invalid();
+        auto data = f.read(size);
+        if (data.size() != size || (!hashes.isEmpty() &&
+            QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex() != hashes[path].toString().toLatin1()))
+            return invalid();
+        if (path == "driver.json" && QJsonDocument::fromJson(data).object().isEmpty()) return invalid();
+        QFile out(incoming + "/" + path);
+        if (!QDir().mkpath(QFileInfo(out).absolutePath()) || !out.open(QFile::NewOnly | QFile::WriteOnly) ||
+            out.write(data) != size || !out.flush()) return invalid();
+        ++extracted;
     }
+    if (!f.atEnd() || !QFileInfo(incoming + "/driver.json").isFile()) return invalid();
+    QDir dir;
+    const bool existed = dir.exists(installDir);
+    if (existed && !dir.rename(installDir, backup)) return invalid();
+    if (!dir.rename(incoming, installDir)) {
+        if (existed && !dir.rename(backup, installDir)) {
+            staging.setAutoRemove(false);
+            QMessageBox::critical(this, tr("Driver Install"), tr("Restore the previous driver from %1.").arg(backup));
+            return;
+        }
+        return invalid();
+    }
+    m_libraryPanel->setProject(m_project);
 
     // ── 安装成功 ──────────────────────────────────────────────
     m_consoleEdit->appendPlainText(
@@ -4176,6 +4224,10 @@ int MainWindow::ucodeBodyLine(const PouModel* pou) const
 QList<int> MainWindow::currentLinePoints()
 {
     auto* window = m_mdiArea->currentSubWindow();
+    if (!window) {
+        const auto recent = m_mdiArea->subWindowList(QMdiArea::ActivationHistoryOrder);
+        if (!recent.isEmpty()) window = recent.last();
+    }
     auto* editor = window ? window->findChild<QPlainTextEdit*>("stEditor") : nullptr;
     const int first = ucodeBodyLine(m_subWinPouMap.value(window));
     QList<int> matches;
@@ -4193,6 +4245,11 @@ QList<int> MainWindow::currentLinePoints()
             const int pc = loc["start"].toInt(-1);
             if (pc >= 0 && !matches.contains(pc)) {
                 matches << pc;
+                int shared = 0;
+                for (const auto& candidate : m_lastUcodeMap["graph"].toArray())
+                    if (candidate.toObject()["start"].toInt(-1) == pc) ++shared;
+                if (shared > 1)
+                    statusBar()->showMessage(tr("%1 elements share this breakpoint at PC %2.").arg(shared).arg(pc), 6000);
                 m_graphTargets[pc] = key;
             }
         }
@@ -4220,7 +4277,7 @@ void MainWindow::toggleUcodeBreakpoint()
     }
     if (matches == m_conditionalPoints) {
         if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow)
-            m_smartSimWindow->setConditionalBreakpoints({}, {}, {}, {});
+            m_smartSimWindow->submit([&] { return m_smartSimWindow->setConditionalBreakpoints({}, {}, {}, {}); });
         else m_deviceDebug->setConditionalBreakpoints({}, {}, {}, {});
         return;
     }
@@ -4231,11 +4288,18 @@ void MainWindow::toggleUcodeBreakpoint()
         points.append(matches);
         std::sort(points.begin(), points.end());
     }
+    applyBreakpoints(points);
+}
+
+void MainWindow::applyBreakpoints(QList<int> points)
+{
+    std::sort(points.begin(), points.end());
+    points.erase(std::unique(points.begin(), points.end()), points.end());
     if (points.size() > TZ_POINT_MAX) {
         statusBar()->showMessage(tr("A maximum of %1 instruction breakpoints is supported.").arg(TZ_POINT_MAX), 4000);
         return;
     }
-    if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow) m_smartSimWindow->setBreakpoints(points);
+    if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow) m_smartSimWindow->submit([&] { return m_smartSimWindow->setBreakpoints(points); });
     else m_deviceDebug->setBreakpoints(points);
 }
 
@@ -4262,6 +4326,9 @@ void MainWindow::showExecution(int reason, int pc, const QList<int>& points,
 {
     m_breakpoints = points;
     m_conditionalPoints = conditional;
+    for (int point : points) m_disabledPoints.removeAll(point);
+    if (!conditional.isEmpty()) m_disabledCondition.clear();
+    refreshPoints();
     m_graphTargets.removeIf([&](auto it) { return !points.contains(it.key()) && !conditional.contains(it.key()); });
     m_callStack->clear();
     m_callStack->hide();
@@ -4288,7 +4355,7 @@ void MainWindow::showExecution(int reason, int pc, const QList<int>& points,
             m_executionPc = span["start"].toInt();
             const auto frame = m_lastUcodeMap["frames"].toArray().at(span["frame"].toInt(-1)).toObject();
             const int instance = m_debugInstance->findData(frame["path"].toString());
-            if (instance >= 0 && span["node"].toInt()) m_debugInstance->setCurrentIndex(instance);
+            if (instance >= 0 && span["node"].toInt(-1) >= 0) m_debugInstance->setCurrentIndex(instance);
             showCallStack(span["frame"].toInt(-1), m_executionLine, span["column"].toInt());
             if (jumpToUcodeDiagnostic(QString("project.st:%1:%2").arg(m_executionLine).arg(span["column"].toInt()))
                 && m_graphTargets.contains(m_executionPc)) {
@@ -4313,10 +4380,18 @@ void MainWindow::refreshExecutionMarks()
             const bool condition = m_conditionalPoints.contains(pc);
             if (normal) lines.insert(span["line"].toInt());
             if (condition) conditional.insert(span["line"].toInt());
-            if ((!normal && !condition && pc != m_executionPc) || !span["node"].toInt()) continue;
+            if ((!normal && !condition && pc != m_executionPc) || span["node"].toInt(-1) < 0) continue;
             const auto path = frames.at(span["frame"].toInt(-1)).toObject()["path"].toString();
             const auto key = m_graphTargets.value(pc, QString::number(span["node"].toInt()));
             graph[path][key] = QColor(pc == m_executionPc ? "#e59300" : condition ? "#9333ea" : "#dc2626");
+        }
+        for (const auto& entry : m_lastUcodeMap["graph"].toArray()) {
+            const auto loc = entry.toObject();
+            const int pc = loc["start"].toInt(-1);
+            if (pc < 0 || (pc != m_executionPc && !m_breakpoints.contains(pc) && !m_conditionalPoints.contains(pc))) continue;
+            const auto path = frames.at(loc["frame"].toInt(-1)).toObject()["path"].toString();
+            graph[path][PlcOpenViewer::targetKey(loc)] = QColor(pc == m_executionPc ? "#e59300"
+                : m_conditionalPoints.contains(pc) ? "#9333ea" : "#dc2626");
         }
     }
     for (auto it = m_sceneMap.cbegin(); it != m_sceneMap.cend(); ++it)
@@ -4377,11 +4452,17 @@ void MainWindow::configurePauseCondition(bool atLine)
             return;
         }
     }
+    if (atLine) {
+        m_conditionName = remove ? QString() : name;
+        m_conditionOp = op;
+        m_conditionValue = value;
+        m_disabledCondition.clear();
+    }
     auto apply = [&](auto* target) {
         const auto variable = remove ? QString() : name;
         if (atLine) target->setConditionalBreakpoints(remove ? QList<int>{} : points, variable, op, value);
         else target->setPauseCondition(variable, op, value);
     };
-    if (m_smartSimWindow && m_plcUri == "SIM://SmartSim") apply(m_smartSimWindow);
+    if (m_smartSimWindow && m_plcUri == "SIM://SmartSim") m_smartSimWindow->submit([&] { apply(m_smartSimWindow); });
     else if (m_deviceDebug) apply(m_deviceDebug);
 }

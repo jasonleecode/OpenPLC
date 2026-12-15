@@ -154,6 +154,10 @@ void LibraryPanel::setProject(ProjectModel* project) {
     if (m_project) disconnect(m_project, nullptr, this, nullptr);
     m_project = project;
     m_driverKey.clear();
+    disconnect(&m_watcher, nullptr, this, nullptr);
+    auto reload = [this] { m_driverKey.clear(); updateUserBlocks(); };
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, reload);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, reload);
     if (project) connect(project, &ProjectModel::changed, this, &LibraryPanel::updateUserBlocks);
     updateUserBlocks();
 }
@@ -165,6 +169,12 @@ void LibraryPanel::updateUserBlocks() {
                                       : QStringList{QString()};
     if (key != m_driverKey) {
         m_driverKey = key;
+        const auto watched = m_watcher.files() + m_watcher.directories();
+        if (!watched.isEmpty()) m_watcher.removePaths(watched);
+        if (m_project) {
+            auto dir = DriverModes::directory(m_project->driver, m_project->targetType);
+            if (!dir.isEmpty()) m_watcher.addPaths({dir, dir + "/driver.json", QFileInfo(dir).absolutePath()});
+        }
         delete m_firmware;
         m_firmware = nullptr;
         for (const auto& d : FirmwareBlocks::available(m_project)) {

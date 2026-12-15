@@ -32,6 +32,8 @@ OpenPLC-X 是基于 IEC 61131-3 的开源 PLC 开发平台。TiZi 编辑器支�
 
 UCODE（Universal Code）是 TiZi 的跨平台 PLC 字节码。Resource 是存放字节码、扫描周期和状态区需求的资源文件（`.tzr`）。
 
+[UCODE v18 与 Resource 格式 2](docs/ucode-batches-1-5.md) 增加 WSTRING、字符串函数、日期时间运算、RTC、复合返回值和多输入多输出固件块。任务配置支持多个资源、启动任务、事件任务和看门狗。在线调试时可在右侧监视页管理变量、断点和引用，查看多变量趋势并导出 CSV。
+
 新建工程选择随附的 Linux 驱动时默认使用 UCODE，支持[多 POU 联合编译、用户函数与功能块、混合语言和多周期任务](docs/ucode-projects.md)。旧工程保留原模式。
 
 [UCODE 在线调试](docs/ucode-online.md)支持 ST 和 IL 行断点（F9）、条件断点（Shift+F9）、单指令（F10）、扫描中间值、调用栈、扫描结束时的条件暂停、标量写入、强制、释放、趋势采样及 FBD 连线数值显示。SmartSim 和启用编辑能力的 Linux Runtime 共用同一套变量映射。LPC824 当前支持 NCC，移植评估见[固件容量测量](docs/ucode-lpc824-budget.md)。
@@ -44,7 +46,7 @@ UCODE（Universal Code）是 TiZi 的跨平台 PLC 字节码。Resource 是存�
 
 可按[编辑器操作说明](docs/ucode-editor.md)在 SmartSim 中单步运行自保持样例，再将同一份镜像下载到 Linux Runtime，核对程序身份并监视变量和梯形图通断。底层虚拟机支持布尔逻辑、[BYTE、WORD、DWORD 位串和 AT 地址检查](docs/ucode-bits.md)、[移位与循环移位](docs/ucode-shifts.md)、[整数余数 MOD](docs/ucode-mod.md)、[SINT、USINT、INT、UINT、DINT、UDINT 和显式转换](docs/ucode-integers.md)、[REAL 单精度运算与数值转换](docs/ucode-real.md)、TIME、条件分支、边沿、双稳态、计数器和定时器。支持[选择与数学函数](docs/ucode-functions.md) SEL、MIN、MAX、LIMIT 和 ABS。另支持[MUX 多路选择和功能块重复调用](docs/ucode-mux.md)，以及[浮点数学函数 SQRT、SIN、COS 和 EXP](docs/ucode-math.md)。[RETAIN 保持变量](docs/ucode-retain.md)支持 SmartSim 会话内重下载和 Linux Runtime 进程重启恢复。[UCODE v14](docs/ucode-capacity.md) 在完整 Linux Runtime 上支持最大 64 KiB 镜像和 8 KiB 状态区，较小的设备可独立配置两项预算。[构建报告](docs/ucode-memory.md)显示指令、初值、变量、实例和临时槽占用。编辑器在下载前[核对设备支持的指令版本、I/O 和可用容量](docs/ucode-editor.md#构建和下载前的容量检查)。可使用[标准功能块样例](docs/ucode-blocks.md)查看 ET、CV 和预置值，从 PLC 日志定位除零、溢出对应的源码。
 
-[跨架构测试](runtime/tests/cortex_m0/compare.py)对照了[六个汇编样例](runtime/examples/)和 [18 份 ST 程序](runtime/tests/)，包括 64 位运算、结构体、日期、字符串和[嵌套循环](runtime/tests/loops.st)。x86-64 与 QEMU Cortex-M0 各执行 24 × 128 次扫描，3072 次输出与状态区 CRC 对照全部一致。LPC824 当前仅支持 NCC，UCODE 的真机时序和内存预算仍待验证。详见 [Resource 格式](docs/runtime-resource-v1.md)和[指令集与跨架构测试](docs/runtime-resource-r4.md)。
+[跨架构测试](runtime/tests/cortex_m0/compare.py)对照了[六个汇编样例](runtime/examples/)和 [19 份 ST 程序](runtime/tests/)，包括 64 位运算、结构体、日期、字符串、[嵌套循环](runtime/tests/loops.st)和[多资源调度与 Unicode](runtime/tests/modern.st)。x86-64 与 QEMU Cortex-M0 各执行 25 × 128 次扫描，3200 次输出与状态区 CRC 对照全部一致。LPC824 当前仅支持 NCC，UCODE 的真机时序和内存预算仍待验证。详见 [Resource 格式](docs/runtime-resource-v1.md)和[指令集与跨架构测试](docs/runtime-resource-r4.md)。
 
 [UCODE 路线图](docs/ucode-roadmap.md)列出了编译器、在线调试及 LPC824、RISC-V 验证的后续工作。
 
@@ -116,9 +118,11 @@ REQUIRE_XCODE_TOOLS=1 bash editor/tests/verify_xcode_pipeline.sh
 ## UCODE 工作流程
 
 ```text
-ST / LD → 生成 ST → 语法检查 → UCODE 编译器 → .tzr → SmartSim 或 Linux Runtime
+ST / IL / LD / FBD / SFC → 公共 IR 与类型检查 → UCODE 编译器 → .tzr → SmartSim 或 Linux Runtime
 .tzil 汇编文本 → UCODE 汇编器 → .tzr
 ```
+
+单 POU 的部分 LD、FBD 网络可从图形直接构造 IR，其他图形程序保留 ST 中转。Linux 驱动默认生成分段镜像，同时输出构建映射和独立调试符号。详见[编译器和文件格式](docs/ucode-batches-1-5.md#5-编译器和文件格式)。
 
 ## LPC824 的 NCC 工作流程
 

@@ -39,6 +39,25 @@ def calendar_value(token):
 
 def string_bytes(token):
     text = token.text
+    if text.startswith('"') and text.endswith('"'):
+        out = bytearray()
+        i = 1
+        while i < len(text)-1:
+            c = text[i]
+            i += 1
+            if c == "$":
+                if re.fullmatch("[0-9a-fA-F]{4}", text[i:i+4]):
+                    out.extend(bytes.fromhex(text[i:i+4]))
+                    i += 4
+                    continue
+                c = {"N":"\n", "L":"\n", "T":"\t", "R":"\r", "P":"\f", '"':'"', "$":"$"}.get(text[i].upper())
+                if c is None:
+                    raise token.error("invalid WSTRING escape")
+                i += 1
+            out.extend(c.encode("utf-16-be"))
+        if len(out) > 510:
+            raise token.error("WSTRING capacity exceeded")
+        return bytes(out)
     if not text.startswith("'") or not text.endswith("'"):
         raise token.error("expected STRING literal")
     escapes = {"N": 10, "L": 10, "R": 13, "T": 9, "P": 12, "'": 39, "$": 36}
@@ -76,10 +95,10 @@ class ValueTypes:
     def special(self, kind):
         return kind in self.enums or kind in CALENDAR or kind in self.strings
 
-    def string_type(self, capacity, at):
+    def string_type(self, capacity, at, base="STRING"):
         if not 1 <= capacity <= 255:
             raise at.error("STRING length must be in 1..255")
-        kind = f"STRING[{capacity}]"
+        kind = f"{base}[{capacity}]"
         self.strings[kind] = capacity
         return kind
 
@@ -87,7 +106,7 @@ class ValueTypes:
         if kind in self.enums:
             return kind + "#" + self.enums[kind][0]
         if kind in self.strings:
-            return "''"
+            return '""' if kind.startswith("W") else "''"
         return DEFAULTS.get(kind, "0")
 
     def declare(self, linker, key, var, path):
@@ -99,12 +118,16 @@ class ValueTypes:
         if kind in self.strings:
             capacity = self.strings[kind]
             data = string_bytes(token)
+            width = 2 if kind.startswith("W") else 1
+            if token.text.startswith('"') != (width == 2):
+                raise token.error("incompatible string literal")
+            capacity *= width
             if len(data) > capacity:
                 raise token.error("STRING capacity exceeded")
             self.payloads[key] = [
                 linker.declare(replace(var, kind="UDINT", init=str(n)), f"{path}.$DATA{i}")
                 for i, n in enumerate(chunks(data, capacity))]
-            return "USINT", str(len(data))
+            return "USINT", str(len(data)//width)
         if kind in self.enums:
             member = token.text.removeprefix(kind + "#")
             if member not in self.enums[kind]:
@@ -117,6 +140,8 @@ class ValueTypes:
 
     def literal(self, token):
         word = token.text
+        if word.startswith('"'):
+            return Expr(token, "WSTRING", string_bytes(token))
         if word.startswith("'"):
             return Expr(token, "STRING", string_bytes(token))
         prefix, sep, member = word.partition("#")
@@ -142,10 +167,73 @@ class ValueTypes:
         def constant(at, kind, n):
             return Expr(at, kind, f"{kind}:{n}")
 
+        operations = ("LEFT", "RIGHT", "MID", "DELETE", "INSERT", "REPLACE", "FIND", "CONCAT")
+
+        def transform(expr, destination=None):
+            # Encode validated slot lists. Scratch words need not be adjacent.
+            at, op, args = expr.token, expr.op, expr.args
+            width = 2 if args[0].kind == "WSTRING" else 1
+            n = 2 if op in ("INSERT", "REPLACE", "FIND", "CONCAT") else 1
+            if op == "CONCAT" and len(args) > 2:
+                return transform(replace(expr, args=(replace(expr, args=args[:-1]), args[-1])), destination)
+            payload = bytearray([100, operations.index(op), width])
+
+            def slot(kind, bank, value=None):
+                if value is None or value.args or not value.op.startswith(bank) or not value.op[len(bank):].isdigit():
+                    name = front.allocate(bank, at, "scratch")
+                    if value is not None:
+                        token = replace(at, text="$" + name)
+                        front.symbols[token.text] = kind, name
+                        result.append(Statement(token, "ST", value, name))
+                else:
+                    name = value.op
+                payload.append(int(name[len(bank):]))
+                return Expr(at, kind, name)
+
+            sizes = []
+            for arg in args[:n]:
+                if arg.kind != args[0].kind:
+                    raise at.error("incompatible string operands")
+                length, words, cap = parts(arg)
+                payload.append(cap)
+                slot("USINT", "USI", length)
+                for word in words:
+                    slot("UDINT", "UDI", word)
+                sizes.append(cap)
+            for arg in args[n:]:
+                value = convert(arg)
+                if value.kind == "DINT":
+                    value = Expr(at, "INT", "DINT_TO_INT", (value,))
+                if value.kind not in ("INT", "INTEGER"):
+                    raise at.error("expected INT length or position")
+                slot("INT", "W", value)
+            if op == "FIND":
+                output = slot("INT", "W")
+            else:
+                cap = min(255, sum(sizes))
+                if op in ("LEFT", "RIGHT", "MID") and args[1].op.isdigit():
+                    cap = min(cap, int(args[1].op))
+                if destination is not None:
+                    payload.append(self.strings[self.kinds[destination]])
+                    payload.append(int(front.symbols[destination][1][3:]))
+                    for word in self.payloads[destination]:
+                        payload.append(int(front.symbols[word][1][3:]))
+                    output = None
+                else:
+                    payload.append(cap)
+                    length = slot("USINT", "USI")
+                    words = [slot("UDINT", "UDI") for _ in range((cap*width+3)//4)]
+                    output = length, words, cap
+            result.append(Statement(at, "TEXT", None, bytes(payload)))
+            return output
+
         def parts(expr):
             at = expr.token
-            if expr.kind != "STRING":
+            if expr.kind not in ("STRING", "WSTRING"):
                 raise at.error("expected STRING operand")
+            width = 2 if expr.kind == "WSTRING" else 1
+            if expr.op in operations and (expr.op != "CONCAT" or width == 2 or any(v.args for v in expr.args)):
+                return transform(expr)
             if expr.op == "CONCAT":
                 if not all(isinstance(arg.op, bytes) for arg in expr.args):
                     return concatenate(expr)
@@ -155,8 +243,8 @@ class ValueTypes:
                 expr = Expr(at, "STRING", data)
             if isinstance(expr.op, bytes):
                 data = expr.op
-                return (constant(at, "USINT", len(data)),
-                        [constant(at, "UDINT", n) for n in chunks(data, len(data))], len(data))
+                return (constant(at, "USINT", len(data)//width),
+                        [constant(at, "UDINT", n) for n in chunks(data, len(data))], len(data)//width)
             if expr.args or at.text not in self.payloads:
                 raise at.error("unsupported STRING expression")
             keys = self.payloads[at.text]
@@ -227,6 +315,32 @@ class ValueTypes:
             kind = expr.kind
             if expected != kind and (self.special(expected) or self.special(kind)):
                 raise at.error(f"expected {expected or 'scalar'}, got {kind}")
+            if op == "FIND":
+                return transform(expr)
+            if op == "RTC":
+                return Expr(at, "LINT", "RTC")
+            if op in ("ADD", "SUB") and args[0].kind in ("DATE", "TOD", "DT"):
+                a, b = args
+                def millis(arg):
+                    v = convert(arg, arg.kind)
+                    if arg.kind == "DT":
+                        return v
+                    if arg.kind == "TIME":
+                        v = Expr(at, "DINT", "AS_DINT", (v,))
+                    x = Expr(at, "LINT", "DINT_TO_LINT", (v,))
+                    return Expr(at, "LINT", "MUL", (x, constant(at, "LINT", DAY))) if arg.kind == "DATE" else x
+                if b.kind != "TIME" and not (op == "SUB" and a.kind == b.kind):
+                    raise at.error("expected TIME offset or matching calendar difference")
+                value = Expr(at, "LINT", op, (millis(a), millis(b)))
+                if kind == "DT":
+                    return value
+                day = constant(at, "LINT", DAY)
+                if kind in ("DATE", "TOD"):
+                    rem = Expr(at, "LINT", "MOD", (value, day))
+                    rem = Expr(at, "LINT", "MOD", (Expr(at, "LINT", "ADD", (rem, day)), day))
+                    value = rem if kind == "TOD" else Expr(at, "LINT", "DIV", (Expr(at, "LINT", "SUB", (value, rem)), day))
+                narrowed = Expr(at, "DINT", "LINT_TO_DINT", (value,))
+                return Expr(at, "TIME", "AS_TIME", (narrowed,)) if kind == "TIME" else narrowed
             if op == "LEN":
                 length, _, _ = parts(args[0])
                 return Expr(at, "INT", "USINT_TO_INT", (length,))
@@ -245,11 +359,13 @@ class ValueTypes:
                 return Expr(at, "DINT", "LINT_TO_DINT", (value,))
             if op in COMPARISONS:
                 left, right = args
-                if "STRING" in (left.kind, right.kind):
+                if left.kind in ("STRING", "WSTRING") or right.kind in ("STRING", "WSTRING"):
+                    if left.kind != right.kind:
+                        raise at.error("incompatible string operands")
                     return compare_strings(expr)
                 if self.special(left.kind) or self.special(right.kind):
                     return replace(expr, args=(convert(left, left.kind), convert(right, left.kind)))
-            if kind == "STRING":
+            if kind in ("STRING", "WSTRING"):
                 raise at.error("unsupported STRING expression")
             if self.special(kind):
                 if args and op not in ("MUX", "SEL"):
@@ -266,6 +382,12 @@ class ValueTypes:
             key = stmt.token.text
             kind = self.kinds.get(key) if stmt.op == "ST" else None
             if kind in self.strings:
+                if stmt.value.kind != kind.split("[")[0]:
+                    raise stmt.token.error("expected STRING operand of the same type")
+                if stmt.value.op in operations and (stmt.value.op != "CONCAT" or kind.startswith("W") or
+                        any(a.args or a.token.text == key for a in stmt.value.args)):
+                    transform(stmt.value, key)
+                    continue
                 length, values, capacity = parts(stmt.value)
                 if capacity > self.strings[kind]:
                     raise stmt.token.error("STRING capacity exceeded")
@@ -280,9 +402,12 @@ class ValueTypes:
 
     def metadata(self, info, paths):
         symbols = info["symbols"]
+        for key in list(symbols):
+            if key.startswith("$"):
+                del symbols[key]
         for key, kind in self.kinds.items():
             _, addr = symbols[key]
-            symbols[key] = ("STRING" if kind in self.strings else kind, addr)
+            symbols[key] = (kind.split("[")[0] if kind in self.strings else kind, addr)
             if kind in self.strings:
                 info.setdefault("strings", {})[paths[key]] = dict(capacity=self.strings[kind],
                     words=[symbols.pop(part)[1] for part in self.payloads[key]])

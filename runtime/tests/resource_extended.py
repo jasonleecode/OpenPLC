@@ -8,7 +8,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from tizi_resource import assemble
+from tizi_resource import assemble, FIRMWARE
+from tizi_image import upgrade, downgrade
 from tizi_ucode import compile_st
 
 
@@ -46,6 +47,57 @@ CONFIGURATION config RESOURCE resource1 ON PLC
 TASK tick(INTERVAL := T#10ms, PRIORITY := 0);
 PROGRAM inst WITH tick : main;
 END_RESOURCE END_CONFIGURATION""")[0]
+
+    # v18 text operations run on live slots. Validate in-place replacement,
+    # UTF-16 code unit counts, position conventions and nested calls.
+    trace(logic("""a := INSERT(a, 'bc', 1); a := DELETE(a, 1, 2);
+                   a := REPLACE(a, 'xy', 1, 2);
+                   motor := LEFT(a, 2) = 'ax' AND RIGHT(a, 2) = 'yd' AND
+                            MID(a, 2, 2) = 'xy' AND FIND(a, 'yd') = 3;""",
+                "a : STRING[12] := 'ad';"), [0], [1])
+    trace(logic('''a := LEFT("中文ABC", 3); pos := FIND(a, "文");
+                   motor := pos = 2 AND LEN(a) = 3 AND a = "中文A";''',
+                "a: WSTRING[5]; pos: INT;"), [0,0], [1,1])
+    # Exercise the full 510-byte text result and an aliased destination.
+    trace(logic('a := RIGHT(a, 255); motor := FIND(a, "好") = 255 AND LEN(a) = 255;',
+                'a : WSTRING[255] := "' + '甲' * 254 + '好";'), [0,0], [1,1])
+    trace(logic("""t := TOD#23:59:59 + T#2s;
+                   d := DT#2024-01-01-00:00:00 - DT#2023-12-31-23:59:59;
+                   motor := d = T#1s AND t = TOD#00:00:01;""","t : TOD; d : TIME;"), [0], [1])
+    trace(logic("a[i+1, j-1] := 4; motor := a[(i+1), j-1] = 4;",
+                "a : ARRAY [0..2,-1..1] OF INT; i,j:INT;"), [0], [1])
+    trace(logic("q := foo(); motor := q.x = 2;", "q : Pair;",
+                "TYPE Pair: STRUCT x:INT; END_STRUCT; END_TYPE FUNCTION foo : Pair foo.x := 2; END_FUNCTION "),
+          [0], [1])
+    trace(logic("again:\nLD x\nADD 1\nST x\nLT 3\nJMPC again\nLD x\nEQ 3\nST motor", "x:INT;"), [0,0], [1,0])
+    trace(logic("""INITIAL_STEP parent: macro(N); END_STEP
+                   ACTION macro: INITIAL_STEP child: pulse(N); END_STEP
+                   ACTION pulse: motor := NOT motor; END_ACTION END_ACTION"""), [0,0], [1,0])
+    trace(assemble("LD I0\nR_TRIG E127\nST Q0\nLD I0\nCTU C127 I1 2\nST Q1\nEND"),
+          [1,1,0,1], [1,0,0,3])
+    base = """PROGRAM P VAR motor AT %QX0.0:BOOL; f:TZ_RANGE; END_VAR
+        f(VALUE := 12, LOW := 1, HIGH := 9); motor := NOT f.valid AND f.out = 9;
+        END_PROGRAM CONFIGURATION C RESOURCE R ON PLC
+        TASK fast(INTERVAL := T#10ms, PRIORITY := 1);
+        PROGRAM inst WITH fast : P; END_RESOURCE END_CONFIGURATION"""
+    v2, _ = compile_st(base, firmware=FIRMWARE, resource_format=2)
+    trace(v2, [0,0], [1,1])
+    trace(upgrade(downgrade(v2)), [0,0], [1,1])
+    for offset in (20,22,58,60,66,76,78):
+        broken = bytearray(v2[:-4])
+        broken[offset] ^= 128
+        trace(broken + struct.pack("<I", zlib.crc32(broken)), [], [], 2)
+    scheduled = """PROGRAM init VAR_EXTERNAL n: INT; END_VAR n := n+1; END_PROGRAM
+        PROGRAM pulse VAR_EXTERNAL n: INT; END_VAR n := n+2; END_PROGRAM
+        PROGRAM readback VAR_EXTERNAL n: INT; END_VAR VAR motor AT %QX0.0:BOOL; END_VAR
+        motor := n = 3; END_PROGRAM CONFIGURATION C VAR_GLOBAL n: INT; fire AT %IX0.0:BOOL; END_VAR
+        RESOURCE first ON PLC
+        TASK boot(STARTUP := TRUE, PRIORITY := 5);
+        TASK event(SINGLE := fire, PRIORITY := 0);
+        PROGRAM instance WITH boot : init; PROGRAM second WITH event : pulse; END_RESOURCE
+        RESOURCE other ON PLC TASK regular(INTERVAL := T#10ms, PRIORITY := 1);
+        PROGRAM instance WITH regular : readback; END_RESOURCE END_CONFIGURATION"""
+    trace(compile_st(scheduled, resource_format=2)[0], [0,1,1,0,1], [0,1,1,1,0])
 
     for initial, load, action in (("TRUE", "LD", "R"), ("FALSE", "LDN", "S")):
         trace(logic(f"{load} flag\n{action} flag\nST motor", f"flag : BOOL := {initial};"),
@@ -300,7 +352,7 @@ END""")
                     "LD I0\nCTU C0 I1 2\nCTD C0 I1 3", "LD I0\nCTU C0 I1 32768",
                     "LD I0\nTON_ET T0 1 MS0\nLD TIME:0\nST MS0",
                     "LD TIME:0\nST MS0\nLD I0\nTP_ET T0 1 MS0",
-                    "LD CV0\nST CV0", "LD CV32", "LD DINT:2\nADD CV0",
+                    "LD CV0\nST CV0", "LD CV128", "LD DINT:2\nADD CV0",
                     "LD I0\nCTUD C0 E0 I1 I2 I3 1\nR_TRIG E0",
                     "LD I0\nTON_ET T0 1 MS0\nTP_ET T1 1 MS0",
                     "LD I0\nIF\n" * 9 + "END_IF\n" * 9):

@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QRegularExpression>
 #include "../models/ProjectModel.h"
 
 // Keep the output address stable across reopen/rename of the display name.
@@ -56,7 +57,13 @@ inline bool clean(const QString& dir)
     index.close();
     if (!doc.isArray() || !doc.array().contains("project.st")) return false;
     if (dir.endsWith("/UCODE") && (!doc.array().contains("plc_program.tzr") ||
-        !doc.array().contains("plc_program.map.json") || doc.array().size() != 3)) return false;
+        !doc.array().contains("plc_program.map.json") || doc.array().size() < 3 || doc.array().size() > 4)) return false;
+    if (dir.endsWith("/UCODE") && doc.array().size() == 4) {
+        static const QRegularExpression symbols("^[a-f0-9]{64}[.]tzsym$");
+        bool found = false;
+        for (const auto& item : doc.array()) found |= symbols.match(item.toString()).hasMatch();
+        if (!found) return false;
+    }
     QStringList paths;
     for (const auto& entry : doc.array()) {
         const auto relative = entry.toString();

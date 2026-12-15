@@ -62,9 +62,11 @@ set(PROJECT_SOURCES
     src/app/UiLanguage.h
     src/app/ProjectScheduleDialog.cpp
     src/app/ProjectScheduleDialog.h
+    src/app/TypeEditor.h
     src/app/LibraryPanel.cpp
     src/app/LibraryPanel.h
     src/app/MainWindow.cpp
+    src/app/DebugTools.cpp
     src/app/MainWindow.h
     src/app/ProjectManager.cpp
     src/app/ProjectManager.h
@@ -220,7 +222,7 @@ endif()
 # ==========================================
 # 7. 安装部署 (可选)
 # ==========================================
-install(FILES ../runtime/include/tizi_firmware.def ../tools/tizi_resource.py ../tools/tizi_ucode.py ../tools/tizi_link.py ../tools/tizi_values.py ../tools/tizi_control.py DESTINATION bin/ucode)
+install(FILES ../runtime/include/tizi_firmware.def ../tools/tizi_resource.py ../tools/tizi_ucode.py ../tools/tizi_link.py ../tools/tizi_ir.py ../tools/tizi_image.py ../tools/tizi_values.py ../tools/tizi_control.py DESTINATION bin/ucode)
 install(TARGETS TiZi
     BUNDLE DESTINATION .
     LIBRARY DESTINATION lib

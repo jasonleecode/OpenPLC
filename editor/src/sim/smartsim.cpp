@@ -94,6 +94,8 @@ QString moduleStyle()
 struct SmartSimWidget::UcodeSimulation {
     QByteArray image;
     TzResource vm{};
+    TzProfile profile{};
+    QStringList taskNames;
     TzExecution execution{};
     TzForces forces{};
     QStringList traceNames;
@@ -119,6 +121,7 @@ struct SmartSimWidget::UcodeSimulation {
         RunState status;
         quint64 tick;
         int scanUs;
+        QString timings;
         quint8 inputs, outputs;
         QString error;
         bool position = false, trace = false;
@@ -153,6 +156,18 @@ struct SmartSimWidget::UcodeSimulation {
     template<class F> void command(F fn) {
         QMetaObject::invokeMethod(timer, fn, Qt::BlockingQueuedConnection);
     }
+    template<class F> bool dispatch(bool queued, F operation) {
+        if (queued) return QMetaObject::invokeMethod(timer, operation, Qt::QueuedConnection);
+        bool accepted = false;
+        command([&] { accepted = operation(); });
+        receiver->consumeUcode();
+        return accepted;
+    }
+    void reject(QString reason) {
+        QMetaObject::invokeMethod(receiver, [widget = receiver, reason] {
+            widget->appendLog(reason);
+        }, Qt::QueuedConnection);
+    }
     void stop() {
         timer->stop();
         status = RunState::Stopped;
@@ -185,6 +200,15 @@ bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mappi
             appendLog(tr("UCODE cold start. Using declared initial values."));
     }
     m_retainProject = path;
+    sim->vm.profile = &sim->profile;
+    for (const auto& entry : mapping["tasks"].toArray()) {
+        const auto task = entry.toObject();
+        if (task.contains("start")) sim->taskNames << task["resource"].toString() + "." + task["name"].toString();
+    }
+    sim->vm.rtc_ms = [](void*, uint64_t* value) {
+        *value = QDateTime::currentMSecsSinceEpoch();
+        return true;
+    };
     sim->vm.forces = &sim->forces;
     m_symbols = sim->debug.manifest();
     m_cycleMs = sim->vm.period_ms;
@@ -273,6 +297,14 @@ void SmartSimWidget::UcodeSimulation::snapshot(bool completedScan, bool position
     frame.history = history;
     frame.tick = tick;
     frame.scanUs = scanUs;
+    const auto describe = [](const QString& name, const TzTiming& t) {
+        return tr("%1 · %2 scans · min/avg/max %3/%4/%5 µs · jitter %6 µs · overruns %7")
+            .arg(name).arg(t.count).arg(t.min_us).arg(t.count ? t.total_us / t.count : 0)
+            .arg(t.max_us).arg(t.jitter_us).arg(t.overruns);
+    };
+    frame.timings = describe(tr("Scan"), profile.scan);
+    for (int i = 0; i < vm.task_count && i < taskNames.size(); ++i)
+        frame.timings += "\n" + describe(taskNames.at(i), profile.tasks[i]);
     frame.inputs = sim.inputs;
     frame.outputs = outputs;
     frame.status = status;
@@ -304,6 +336,7 @@ void SmartSimWidget::consumeUcode()
     guard.unlock();
     m_tick = frame.tick;
     m_scanTimeUs = frame.scanUs;
+    m_scanText->setToolTip(frame.timings);
     m_inputBits = frame.inputs;
     m_outputBits = frame.outputs;
     if (m_state != frame.status) setRunState(frame.status);
@@ -339,6 +372,11 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
         if (m_ucode && m_debugValid && m_project->isDirty()) checkProgram();
     });
 
+    connect(&m_sourceWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString& path) {
+        if (!m_ucode || !m_debugValid || !m_project || path != m_project->filePath) return;
+        if (!m_sourceWatcher.files().contains(path)) m_sourceWatcher.addPath(path);
+        checkProgram();
+    });
     m_pollTimer = new QTimer(this);
     m_pollTimer->setInterval(250);
     connect(m_pollTimer, &QTimer::timeout, this, &SmartSimWidget::requestVariables);
@@ -465,7 +503,9 @@ bool SmartSimWidget::downloadProgram(const QByteArray& image, const QJsonObject&
         m_runtimeReady = m_debugValid = true;
         emit simulationConnectionChanged(true);
         emit debugValidityChanged(true, {});
-        m_pollTimer->start();
+        if (!m_sourceWatcher.files().isEmpty()) m_sourceWatcher.removePaths(m_sourceWatcher.files());
+        if (!m_sourceWatcher.addPath(m_project->filePath)) m_pollTimer->start();
+        else m_pollTimer->stop();
         m_ucode->command([&] { m_ucode->snapshot(false, true); });
         consumeUcode();
     } else if (!startRuntimeProcess()) {m_programLoaded=false;return false;}
@@ -481,16 +521,14 @@ bool SmartSimWidget::runProgram()
         return false;
 
     if (m_ucode) {
-        bool ok = false;
         auto& sim = *m_ucode;
-        sim.command([&] {
-            if (sim.fault) return;
+        return sim.dispatch(m_queued, [&sim] {
+            if (sim.fault) return false;
             sim.status = RunState::Running;
             sim.timer->start();
-            ok = true;
+            sim.snapshot();
+            return true;
         });
-        if (ok) setRunState(RunState::Running);
-        return ok;
     }
     m_debugSession->requestCommand(QJsonObject{{"cmd", "start"}, {"intervalMs", m_cycleMs}});
     m_pollTimer->start();
@@ -502,8 +540,7 @@ void SmartSimWidget::stopProgram() {
     if(!m_runtimeReady)return;
     if (m_ucode) {
         auto& sim = *m_ucode;
-        sim.command([&] { sim.stop(); sim.snapshot(false, true); });
-        consumeUcode();
+        sim.dispatch(m_queued, [&sim] { sim.stop(); sim.snapshot(false, true); return true; });
         return;
     }
     m_debugSession->requestCommand({{"cmd","stop"}});requestVariables();
@@ -512,22 +549,52 @@ void SmartSimWidget::pauseProgram() {
     if(!m_runtimeReady)return;
     if (m_ucode) {
         auto& sim = *m_ucode;
-        sim.command([&] {
+        sim.dispatch(m_queued, [&sim] {
             sim.timer->stop();
             sim.outputs = 0;
             if (!sim.fault) sim.status = RunState::Paused;
             sim.snapshot();
+            return true;
         });
-        consumeUcode();
         return;
     }
     m_debugSession->requestCommand({{"cmd","pause"}});requestVariables();
 }
+void SmartSimWidget::restartProgram(Restart kind)
+{
+    if (!ensureSimulator()) return;
+    if (!m_ucode) {
+        if (kind == Restart::Warm) return appendLog(tr("Warm restart requires UCODE."));
+        if (kind == Restart::Hot || resetProgram()) runProgram();
+        return;
+    }
+    auto& sim = *m_ucode;
+    const auto mode = kind == Restart::Cold ? TZ_COLD_START : kind == Restart::Warm ? TZ_WARM_START : TZ_HOT_START;
+    sim.dispatch(true, [&sim, mode] {
+        if (!tz_resource_restart(&sim.vm, &sim.execution, mode,
+                reinterpret_cast<const uint8_t*>(sim.retained.constData()), sim.retained.size())) {
+            sim.reject(tr("Restart rejected. Check retained state or use a cold restart."));
+            return false;
+        }
+        sim.stop();
+        if (mode == TZ_COLD_START) sim.retained.clear();
+        if (mode != TZ_HOT_START) sim.tick = 0;
+        sim.scanUs = 0;
+        sim.history = {};
+        sim.historyPending = true;
+        sim.fault = false;
+        sim.status = RunState::Running;
+        sim.timer->start();
+        sim.snapshot(false, true);
+        return true;
+    });
+}
+
 bool SmartSimWidget::resetProgram() {
     if(!ensureSimulator())return false;
     if (m_ucode) {
         auto& sim = *m_ucode;
-        sim.command([&] {
+        return sim.dispatch(m_queued, [&sim] {
             sim.stop();
             sim.retained.clear();
             tz_resource_reset(&sim.vm);
@@ -536,9 +603,8 @@ bool SmartSimWidget::resetProgram() {
             sim.history = {};
             sim.historyPending = true;
             sim.snapshot(false, true);
+            return true;
         });
-        consumeUcode();
-        return true;
     }
     m_debugSession->requestCommand({{"cmd","reset"}});requestVariables();return true;
 }
@@ -551,42 +617,37 @@ bool SmartSimWidget::stepProgram() {
 bool SmartSimWidget::stepUcode(bool instruction)
 {
     if (m_state == RunState::Running) return false;
-    bool ok = false;
     auto& sim = *m_ucode;
-    sim.command([&] {
-        if (sim.fault) return;
+    return sim.dispatch(m_queued, [&sim, instruction] {
+        if (sim.fault || sim.status == RunState::Running) return false;
         sim.execution.single = instruction;
         sim.status = RunState::Paused;
-        ok = sim.scan();
+        return sim.scan();
     });
-    consumeUcode();
-    return ok;
 }
 
 void SmartSimWidget::editUcode(int action, const QString& name, const QVariant& value)
 {
     if (!ensureSimulator()) return;
     auto& sim = *m_ucode;
-    QString error;
-    sim.command([&] {
-        if (sim.fault) return;
+    sim.dispatch(m_queued, [&sim, name, value, action] {
+        if (sim.fault) return false;
         if (tz_execution_pending(&sim.execution)) {
-            error = tr("Finish or stop the suspended scan before editing variables.");
-            return;
+            sim.reject(tr("Finish or stop the suspended scan before editing variables."));
+            return false;
         }
         const auto request = sim.debug.edit(name, action, value);
         uint8_t reply[2 * TZ_FORCE_MAX];
         uint16_t length = 0;
         if (!tz_resource_edit(&sim.vm, reinterpret_cast<const uint8_t*>(request.constData()), request.size(),
                               reply, &length)) {
-            error = tr("Cannot edit %1. Check the type, address and active forces.").arg(name);
-            return;
+            sim.reject(tr("Cannot edit %1. Check the type, address and active forces.").arg(name));
+            return false;
         }
         sim.debug.setForces(QByteArrayView(reply, length));
         sim.snapshot();
+        return true;
     });
-    if (!error.isEmpty()) appendLog(error);
-    consumeUcode();
 }
 
 void SmartSimWidget::writeVariable(const QString& name,const QVariant& value) {
@@ -597,17 +658,14 @@ void SmartSimWidget::writeVariable(const QString& name,const QVariant& value) {
 void SmartSimWidget::setTraceVariables(const QStringList& names) {
     if (m_ucode) {
         auto& sim = *m_ucode;
-        bool changed = false;
-        sim.command([&] {
-            if (sim.traceNames == names) return;
+        sim.dispatch(m_queued, [&sim, names] {
+            if (sim.traceNames == names) return true;
             sim.traceNames = names;
-            sim.historyPending = false;
+            sim.historyPending = true;
             sim.history = {};
-            QMutexLocker guard(&sim.lock);
-            if (sim.latest) sim.latest->history = {};
-            changed = true;
+            sim.snapshot();
+            return true;
         });
-        if (changed) emit traceUpdated({});
     } else if (ensureSimulator()) m_debugSession->setTraceVariables(names);
 }
 void SmartSimWidget::setPauseCondition(const QString& name,const QString& op,const QVariant& value) {
@@ -619,14 +677,13 @@ void SmartSimWidget::configureExecution(const QByteArray& request)
 {
     if (!m_ucode || !ensureSimulator()) return;
     auto& sim = *m_ucode;
-    bool ok = false;
-    sim.command([&] {
-        ok = tz_execution_configure(&sim.vm, &sim.execution,
+    sim.dispatch(m_queued, [&sim, request] {
+        const bool ok = tz_execution_configure(&sim.vm, &sim.execution,
                                     reinterpret_cast<const uint8_t*>(request.constData()), request.size());
         if (ok) sim.snapshot(false, true);
+        else sim.reject(tr("Invalid UCODE breakpoint or pause condition."));
+        return ok;
     });
-    if (!ok) appendLog(tr("Invalid UCODE breakpoint or pause condition."));
-    consumeUcode();
 }
 
 void SmartSimWidget::setConditionalBreakpoints(const QList<int>& points, const QString& name,
@@ -732,10 +789,10 @@ QWidget* SmartSimWidget::createStatusPanel()
     layout->addWidget(m_stopButton);
     layout->addWidget(m_stepButton);
 
-    connect(m_startButton, &QPushButton::clicked, this, &SmartSimWidget::runProgram);
-    connect(m_pauseButton,&QPushButton::clicked,this,&SmartSimWidget::pauseProgram);
-    connect(m_stopButton,&QPushButton::clicked,this,&SmartSimWidget::stopProgram);
-    connect(m_stepButton,&QPushButton::clicked,this,&SmartSimWidget::stepProgram);
+    connect(m_startButton, &QPushButton::clicked, this, [this] { submit([this] { runProgram(); }); });
+    connect(m_pauseButton,&QPushButton::clicked,this,[this] { submit([this] { pauseProgram(); }); });
+    connect(m_stopButton,&QPushButton::clicked,this,[this] { submit([this] { stopProgram(); }); });
+    connect(m_stepButton,&QPushButton::clicked,this,[this] { submit([this] { stepProgram(); }); });
 
     return frame;
 }
@@ -870,7 +927,8 @@ bool SmartSimWidget::checkProgram() {
     if(!valid && m_debugValid) {
         m_debugValid=false;handleRuntimeVariables({});emit traceUpdated({});
         if (m_ucode) {
-            m_ucode->command([&] { m_ucode->stop(); });
+            auto& sim = *m_ucode;
+            QMetaObject::invokeMethod(sim.timer, [&sim] { sim.stop(); }, Qt::QueuedConnection);
             emit executionPosition(0, 0, {}, {}, 0, 0);
             setRunState(RunState::Stopped);
         }
@@ -883,7 +941,7 @@ bool SmartSimWidget::checkProgram() {
 
 bool SmartSimWidget::ensureSimulator()
 {
-    if (m_ucode) return checkProgram() && m_debugValid;
+    if (m_ucode) return m_debugValid && (m_queued && m_project && !m_project->isDirty() ? true : checkProgram());
     if(m_project && !m_loadedMode.isEmpty() && m_loadedMode!=m_project->mode) {
         appendLog(tr("Project mode changed. Download again to switch simulation backend.")); return false;
     }
@@ -1296,12 +1354,12 @@ void SmartSimWidget::toggleDigitalInput(int index)
     if (m_ucode) {
         if (index >= 0 && ensureSimulator()) {
             auto& sim = *m_ucode;
-            sim.command([&] {
-                if (index >= sim.vm.inputs) return;
+            sim.dispatch(true, [&sim, index] {
+                if (index >= sim.vm.inputs) return false;
                 sim.inputs ^= uint8_t(1 << index);
                 sim.snapshot();
+                return true;
             });
-            consumeUcode();
         }
         return;
     }

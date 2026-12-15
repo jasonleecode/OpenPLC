@@ -1149,6 +1149,29 @@ Runtime is stopped; use Run to start.</source>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>Warm Start</source><translation>暖启动</translation></message>
+
+    <message><source>[ 2/3 ] Using UCODE type checking.</source><translation>[ 2/3 ] 使用 UCODE 类型检查。</translation></message>
+
+    <message><source>User-defined types…</source><translation>自定义数据类型…</translation></message>
+
+    <message><source>Watch</source><translation>监视</translation></message>
+    <message><source>Add variable</source><translation>添加变量</translation></message>
+    <message><source>Remove variable</source><translation>移除变量</translation></message>
+    <message><source>References and definition…</source><translation>交叉引用和定义…</translation></message>
+    <message><source>Export trend CSV…</source><translation>导出趋势 CSV…</translation></message>
+    <message><source>Enable / disable</source><translation>启用 / 禁用</translation></message>
+    <message><source>Delete breakpoint</source><translation>删除断点</translation></message>
+    <message><source>Breakpoint</source><translation>断点</translation></message>
+    <message><source>Enabled</source><translation>已启用</translation></message>
+    <message><source>Disabled</source><translation>已禁用</translation></message>
+    <message><source>Definition</source><translation>定义</translation></message>
+    <message><source>No references found.</source><translation>未找到引用。</translation></message>
+
+    <message><source>%1 elements share this breakpoint at PC %2.</source><translation>%1 个图元共用 PC %2 处的断点。</translation></message>
+    <message><source>Invalid or incomplete driver package.</source><translation>驱动包无效或不完整。</translation></message>
+    <message><source>Restore the previous driver from %1.</source><translation>请从 %1 恢复原驱动。</translation></message>
+
     <message><source>UCODE debugging: select an element or wire. F9 toggles a breakpoint. Shift+F9 sets a conditional breakpoint.</source><translation>UCODE 调试时，选中图元或连线，按 F9 切换断点，按 Shift+F9 设置条件断点。</translation></message>
 
     <message><source>Resources, tasks and global variables...</source><translation>资源、任务和全局变量…</translation></message>
@@ -2981,6 +3004,16 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>SmartSimWidget</name>
+    <message><source>Warm restart requires UCODE.</source><translation>暖启动需要 UCODE 模式。</translation></message>
+
+    <message><source>Cold restart</source><translation>冷启动</translation></message>
+    <message><source>Warm restart</source><translation>暖启动</translation></message>
+    <message><source>Hot restart</source><translation>热启动</translation></message>
+    <message><source>Restart rejected. Check retained state or use a cold restart.</source><translation>无法重启，请检查保持数据或使用冷启动。</translation></message>
+
+    <message><source>Scan</source><translation>扫描</translation></message>
+    <message><source>%1 · %2 scans · min/avg/max %3/%4/%5 µs · jitter %6 µs · overruns %7</source><translation>%1 · %2 次扫描 · 最小/平均/最大 %3/%4/%5 µs · 抖动 %6 µs · 超期 %7 次</translation></message>
+
     <message>
         <source>Cannot edit %1. Check the type, address and active forces.</source>
         <translation>无法修改 %1，请检查数据类型、地址和当前强制状态。</translation>
@@ -3268,6 +3301,9 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>UcodeDebug</name>
+    <message><source>Required clock is unavailable</source><translation>所需时钟不可用</translation></message>
+    <message><source>Task watchdog expired</source><translation>任务看门狗超时</translation></message>
+
     <message>
         <source>Scan instruction budget exhausted</source>
         <translation>单次扫描的指令预算已耗尽</translation>
@@ -4205,6 +4241,19 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>ProjectScheduleDialog</name>
+    <message><source>Up</source><translation>上移</translation></message>
+    <message><source>Down</source><translation>下移</translation></message>
+    <message><source>Move to…</source><translation>移至…</translation></message>
+    <message><source>Address / event</source><translation>地址 / 事件</translation></message>
+    <message><source>Qualifier / startup</source><translation>限定符 / 启动</translation></message>
+    <message><source>Watchdog</source><translation>看门狗</translation></message>
+    <message><source>Startup</source><translation>启动时执行</translation></message>
+    <message><source>Normal</source><translation>常规</translation></message>
+    <message><source>UCODE requires one configuration with at least one resource.</source><translation>UCODE 需要一个配置且至少有一个资源。</translation></message>
+    <message><source>Invalid watchdog duration.</source><translation>看门狗超时时间无效。</translation></message>
+    <message><source>Use a BOOL global for the event or select startup.</source><translation>请使用 BOOL 全局变量触发事件，或选择启动时执行。</translation></message>
+    <message><source>Base scan period must be 1–65535 ms.</source><translation>基础扫描周期须为 1–65535 毫秒。</translation></message>
+
     <message><source>Duplicate global variable %1.</source><translation>全局变量 %1 重复。</translation></message>
 
     <message><source>Resources, tasks and global variables</source><translation>资源、任务和全局变量</translation></message>
@@ -4230,5 +4279,15 @@ Reopen Project Settings to use the new driver.</source>
     <message><source>Bind at least one program.</source><translation>请至少绑定一个程序。</translation></message>
     <message><source>Duplicate program instance.</source><translation>程序实例名称重复。</translation></message>
     <message><source>Select an existing PROGRAM.</source><translation>请选择已有的 PROGRAM。</translation></message>
+</context>
+<context>
+    <name>TypeEditor</name>
+    <message><source>User-defined types</source><translation>自定义数据类型</translation></message>
+    <message><source>Examples: INT, ARRAY [1..8] OF INT, (Idle, Run), STRUCT x:INT; y:BOOL; END_STRUCT</source><translation>示例  INT、ARRAY [1..8] OF INT、(Idle, Run)、STRUCT x:INT; y:BOOL; END_STRUCT</translation></message>
+    <message><source>Name</source><translation>名称</translation></message>
+    <message><source>Declaration</source><translation>类型声明</translation></message>
+    <message><source>Invalid or duplicate name %1</source><translation>名称无效或重复 %1</translation></message>
+    <message><source>Unknown or recursive type %1</source><translation>类型未知或递归引用 %1</translation></message>
+    <message><source>Empty declaration</source><translation>声明不能为空</translation></message>
 </context>
 </TS>

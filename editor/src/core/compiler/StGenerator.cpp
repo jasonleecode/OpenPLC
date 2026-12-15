@@ -1220,7 +1220,13 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
         QString tag = elemName(e);
         int id = e.attribute("localId").toInt();
 
-        if (tag == "transition") {
+        if (tag == "step" && !fc(fc(e, "body"), "SFC").isNull()) {
+            const auto nested = fc(fc(e, "body"), "SFC");
+            const auto name = context.allocate(QString("TIZI_MACRO%1").arg(id), "BOOL", false);
+            stepActCalls[id] << actionCall(name, "N", {});
+            actionNodes[name] = id;
+            inlineActionDefs << qMakePair(name, sfcToText(nested, context, {}, boolTemps));
+        } else if (tag == "transition") {
             QDomElement cond = fc(e, "condition");
             const auto graphical = fc(cond, "connectionPointIn");
             if (ch(graphical, "connection").size() > 1 || ch(cond, "connectionPointIn").size() > 1 ||
@@ -1275,6 +1281,16 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
                 QDomElement inl  = fc(act, "inline");
                 QDomElement stEl = fc(inl, "ST");
                 QString code = cdata(stEl).trimmed();
+                auto diagram = fc(inl, "FBD");
+                if (diagram.isNull()) diagram = fc(inl, "LD");
+                if (!diagram.isNull()) {
+                    auto nodes = parseFbd(diagram);
+                    auto graph = fbdToSt(nodes, context);
+                    if (boolTemps) *boolTemps << graph.boolTemps << graph.edgeTemps;
+                    code = graph.lines.join('\n');
+                } else if (!fc(inl, "SFC").isNull()) {
+                    code = sfcToText(fc(inl, "SFC"), context, {}, boolTemps).join('\n');
+                }
                 if (!code.isEmpty()) {
                     const QString stepName = steps.value(stepId).name;
                     const int actionIndex = inlineActionIndex[stepId]++;
@@ -1417,7 +1433,7 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
 
     // ── 生成内联动作定义 ──────────────────────────────────────
     for (const auto& actionDef : inlineActionDefs) {
-        if (g_graphLocations) out << marker(actionNodes.value(actionDef.first));
+        if (g_graphLocations) out << marker(actionNodes.value(actionDef.first, -1));
         out << QString("ACTION %1:").arg(actionDef.first);
         for (const QString& line : actionDef.second)
             out << "  " + line;
@@ -1469,7 +1485,7 @@ static ActionStResult convertPouActions(const QDomElement& pouEl, GraphCompiler:
                 for (const QString& ln : cdata(ilEl).split('\n'))
                     result.lines << "    " + ln;
             } else if (!sfcEl.isNull()) {
-                for (const QString& ln : sfcToText(sfcEl, context))
+                for (const QString& ln : sfcToText(sfcEl, context, {}, &result.boolTemps))
                     result.lines << "  " + ln;
             }
         }
@@ -1976,13 +1992,17 @@ static QStringList explicitConfigurations(const QDomElement& configs)
             QStringList taskBindings;
             // TASK 声明 + 关联的 PROGRAM 实例
             for (const QDomElement& task : ch(res, "task")) {
-                if (g_graphLocations && task.hasAttribute("single"))
-                    throw QString("Only periodic tasks are supported.");
+
                 const QString taskName = task.attribute("name");
                 const QString interval = task.attribute("interval", "T#10ms");
                 const QString priority = task.attribute("priority", "0");
-                out << QString("    TASK %1(INTERVAL := %2, PRIORITY := %3);")
-                       .arg(taskName, interval, priority);
+                QString trigger = "INTERVAL := " + interval;
+                if (task.hasAttribute("single")) trigger = "SINGLE := " + task.attribute("single");
+                if (task.attribute("startup") == "true") trigger = "STARTUP := TRUE";
+                const auto watchdog = task.hasAttribute("watchdog") ? ", WATCHDOG := " + task.attribute("watchdog") : QString();
+                if (!g_graphLocations && (task.hasAttribute("startup") || !watchdog.isEmpty()))
+                    throw QString("STARTUP and WATCHDOG require UCODE");
+                out << QString("    TASK %1(%2, PRIORITY := %3%4);").arg(taskName, trigger, priority, watchdog);
                 for (const QDomElement& pi : ch(task, "pouInstance")) {
                     taskBindings << QString("    PROGRAM %1 WITH %2 : %3;")
                            .arg(pi.attribute("name"), taskName,

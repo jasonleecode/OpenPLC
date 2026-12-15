@@ -12,9 +12,10 @@ public:
     ~DeviceDebugSession() override;
     bool connectTo(const QString& uri, const QByteArray& expectedBuild = {}, const UcodeDebug& ucode = {});
     void disconnectDevice();
+    void watchVariables(const QStringList& names) { m_watch = names; }
     void watchVariable(const QString& name)
     {
-        m_watch = name;
+        m_watch = QStringList{name};
     }
     quint64 snapshotTimeNs() const
     {
@@ -92,7 +93,7 @@ private:
     bool m_connected = false, m_symbolic = false;
     bool m_startAfterReset = false;
     quint8 m_capabilities = 0;
-    QString m_watch;
+    QStringList m_watch;
     int m_lastState = -1;
     quint64 m_generation = 0;
     QVector<int> m_sampleIndices;

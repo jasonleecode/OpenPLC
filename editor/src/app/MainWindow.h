@@ -118,7 +118,7 @@ private:
     QWidget* createProjectPropertiesWidget();    // 项目属性面板
 
     // ---- Driver 安装 ----
-    void installDriverCab(const QString& cabPath);
+    void installDriverCab(const QString& cabPath, const QString& installBase);
 
     // ---- 窗口标题 ----
     void updateWindowTitle();
@@ -160,6 +160,19 @@ private:
     QTabWidget*     m_libraryTabs = nullptr;
     QComboBox* m_debugInstance=nullptr;
     DebugTraceView* m_traceView=nullptr;
+    QTableWidget* m_watchTable = nullptr;
+    QTableWidget* m_pointTable = nullptr;
+    QComboBox* m_watchPicker = nullptr;
+    QStringList m_watched;
+    QList<int> m_disabledPoints, m_disabledCondition;
+    QString m_conditionName, m_conditionOp;
+    QVariant m_conditionValue;
+    void setupWatch();
+    void updateWatch();
+    void refreshTraces();
+    void refreshPoints();
+    void references(const QString& name);
+    void applyBreakpoints(QList<int> points);
     QJsonObject m_debugManifest;
     bool connectDevice(const QString& uri);
     QByteArray m_deviceFingerprint;

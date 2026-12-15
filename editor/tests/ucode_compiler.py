@@ -26,6 +26,54 @@ END_CONFIGURATION"""
 
 
 class CompilerTests(unittest.TestCase):
+    def test_ir_and_sections(self):
+        from tizi_image import downgrade, upgrade, unpack, BUILD
+        st = source("IF FALSE THEN motor := TRUE; ELSE motor := run; END_IF;")
+        plain, _ = compile_st(st)
+        opt, info = compile_st(st, optimize=True)
+        self.assertLess(len(opt), len(plain))
+        self.assertEqual(info["ir"]["optimization"]["removed"], 4)
+        self.assertEqual(downgrade(upgrade(opt)), opt)
+        image, info = compile_st(st, resource_format=2)
+        self.assertEqual(unpack(image)[BUILD].hex(), info["build_id"])
+        self.assertEqual(downgrade(image), plain)
+        with self.assertRaisesRegex(ValueError, "expected BOOL"):
+            compile_st(source("IF FALSE THEN motor := 5; END_IF;"), optimize=True)
+        text = source("TIZI_VALUE1 := 2+3; a := TIZI_VALUE1; TIZI_VALUE2 := 1; b := TIZI_VALUE2;",
+            "(* TIZI_TEMP *) TIZI_VALUE1:INT; (* TIZI_TEMP *) TIZI_VALUE2:INT; a:INT; b:INT;")
+        _, info = compile_st(text, optimize=True)
+        self.assertEqual(info["ir"]["optimization"]["reused"], 1)
+        self.assertEqual(info["ir"]["optimization"]["folded"], 1)
+
+    def test_graph_shared_inputs(self):
+        graph = """<LD><leftPowerRail localId="1"/>
+        <contact localId="2"><connectionPointIn><connection refLocalId="1"/></connectionPointIn><variable>run</variable></contact>
+        <coil localId="0"><connectionPointIn><connection refLocalId="2"/></connectionPointIn><variable>motor</variable></coil>
+        <coil localId="3" negated="true"><connectionPointIn><connection refLocalId="2"/></connectionPointIn><variable>off</variable></coil></LD>"""
+        st = source("(* TIZI_LD 0 *)\nmotor := run;\n(* TIZI_LD 3 *)\noff := NOT run;", "off:BOOL;")
+        image, info = compile_st(st, graph=graph)
+        self.assertTrue(info["ir"]["direct_graph"])
+        self.assertEqual(image, compile_st(st)[0])
+        self.assertFalse(compile_st(st, graph=graph.replace('negated="true"', ''))[1]["ir"]["direct_graph"])
+
+    def test_graph_zero_and_wide(self):
+        graph = """<FBD><inVariable localId="1"><expression>a</expression></inVariable>
+        <inVariable localId="2"><expression>b</expression></inVariable>
+        <block localId="3" typeName="ADD"><inputVariables>
+        <variable formalParameter="IN1"><connectionPointIn><connection refLocalId="1"/></connectionPointIn></variable>
+        <variable formalParameter="IN2"><connectionPointIn><connection refLocalId="2"/></connectionPointIn></variable>
+        </inputVariables></block><outVariable localId="0"><connectionPointIn><connection refLocalId="3"/></connectionPointIn>
+        <expression>x</expression></outVariable></FBD>"""
+        for kind in ("LINT","ULINT","LREAL"):
+            text = source("(* TIZI_LD 0 *)\nx := a + b;", f"x:{kind};a:{kind};b:{kind};")
+            for language in ("LD", "FBD"):
+                image, meta = compile_st(text, graph=graph.replace("FBD",language))
+                self.assertTrue(meta["ir"]["direct_graph"])
+                self.assertEqual(meta["graph"][0]["node"], 0)
+                self.assertEqual(image, compile_st(text)[0])
+        _, meta = compile_st(source("motor := run;\n(* TIZI_LD 0 *)\nmotor := NOT run;"))
+        self.assertGreater(meta["graph"][0]["start"], 0)
+
     def test_extended_addressing(self):
         for kind, prefix, count in (("BOOL", "M", 128), ("INT", "W", 64), ("REAL", "F", 32)):
             decl = " ".join(f"v{i} : {kind};" for i in range(count))
@@ -165,7 +213,7 @@ END_FUNCTION_BLOCK
                 (schedule.replace("TASK slow", "TASK fast"), "duplicate task"),
                 (schedule.replace("VAR_GLOBAL sharedCount : INT", "VAR_GLOBAL sharedCount : BOOL"), "incompatible external"),
                 (schedule.replace("VAR_GLOBAL sharedCount", "VAR_GLOBAL CONSTANT sharedCount"), "constant is read-only"),
-                (source("again:\nLD run\nJMPC again\nST motor"), "backward IL jump")):
+                (source("again:\nLD run\nJMPC missing\nST motor"), "backward IL jump")):
             with self.subTest(detail=detail), self.assertRaisesRegex(ValueError, detail):
                 compile_st(wrong)
 
@@ -806,7 +854,7 @@ END_FUNCTION_BLOCK
             ("run := TRUE;", "", "inputs are read-only"),
             ("motor := run;", "alias AT %QX0.0 : BOOL;", "duplicate address"),
             ("motor := run;", "x AT %MW0 : INT;", "unsupported AT"),
-            ("motor := run;", "x : WSTRING;", "unsupported type"),
+            ("motor := run;", "x : WSTRING[256];", "length"),
             ("motor := run;", "x : REAL := 1.0E40;", "out of range"),
             ("x := REAL#-1.0E-50;", "x : REAL;", "out of range"),
             ("x := 0.5 + INT#2;", "x : REAL;", "expected REAL"),

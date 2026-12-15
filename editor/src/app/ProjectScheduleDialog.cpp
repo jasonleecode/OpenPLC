@@ -2,6 +2,8 @@
 #include "../core/models/ProjectModel.h"
 #include "../core/models/IecType.h"
 #include <QComboBox>
+#include <QInputDialog>
+#include <numeric>
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -56,6 +58,13 @@ ProjectScheduleDialog::ProjectScheduleDialog(ProjectModel* model, QWidget* paren
         connect(button, &QPushButton::clicked, this, [this, tag] { add(tag); });
         actions->addWidget(button);
     }
+    for (int direction : {-1, 1, 0}) {
+        auto* button = new QPushButton(direction < 0 ? tr("Up") : direction ? tr("Down") : tr("Move to…"));
+        button->setAutoDefault(false);
+        button->setObjectName(direction < 0 ? "scheduleUp" : direction ? "scheduleDown" : "scheduleMove");
+        connect(button, &QPushButton::clicked, this, [this, direction] { moveSelected(direction); });
+        actions->addWidget(button);
+    }
     actions->addStretch();
     auto* remove = new QPushButton(tr("Remove"));
     remove->setAutoDefault(false);
@@ -66,7 +75,7 @@ ProjectScheduleDialog::ProjectScheduleDialog(ProjectModel* model, QWidget* paren
     tree = new QTreeWidget;
     tree->setObjectName("scheduleTree");
     tree->setHeaderLabels({tr("Item"), tr("Name"), tr("Period / type"), tr("Priority / initial value"),
-                           tr("Address"), tr("Qualifier")});
+                           tr("Address / event"), tr("Qualifier / startup"), tr("Watchdog")});
     tree->setColumnWidth(0, 235);
     tree->setColumnWidth(1, 175);
     tree->setColumnWidth(2, 155);
@@ -125,6 +134,11 @@ QTreeWidgetItem* ProjectScheduleDialog::addRow(QTreeWidgetItem* parent, QDomElem
             ++index;
         }
     }
+    if (tag == "task" || tag == "pouInstance") {
+        const auto next = e.nextSiblingElement(tag);
+        if (!next.isNull()) for (int j = 0; j < parent->childCount(); ++j)
+            if (elements.value(parent->child(j)) == next) { index = j; break; }
+    }
     parent->insertChild(index, row);
     elements[row] = e;
     auto field = [&](int column, const QString& value) {
@@ -144,6 +158,18 @@ QTreeWidgetItem* ProjectScheduleDialog::addRow(QTreeWidgetItem* parent, QDomElem
     if (tag == "task") {
         attribute(2, "interval", "T#10ms");
         attribute(3, "priority", "0");
+        if (project->mode == "UCODE") {
+            attribute(4, "single");
+            auto* type = new QComboBox;
+            type->addItems({tr("Normal"), tr("Startup")});
+            type->setCurrentIndex(e.attribute("startup") == "true");
+            tree->setItemWidget(row, 5, type);
+            connect(type, &QComboBox::currentIndexChanged, this, [e](int value) mutable {
+                if (value) e.setAttribute("startup", "true");
+                else e.removeAttribute("startup");
+            });
+            attribute(6, "watchdog");
+        }
     } else if (tag == "pouInstance") {
         auto* combo = new QComboBox;
         combo->addItems(programs);
@@ -208,6 +234,49 @@ void ProjectScheduleDialog::add(const QString& tag)
     parent->setExpanded(true);
 }
 
+void ProjectScheduleDialog::moveSelected(int direction)
+{
+    auto* row = tree->currentItem();
+    if (!row) return;
+    auto e = elements.value(row);
+    const auto tag = e.tagName();
+    if (tag != "task" && tag != "pouInstance") return;
+    auto* parent = row->parent();
+    auto owner = elements.value(parent);
+    if (direction) {
+        auto other = direction < 0 ? e.previousSiblingElement(tag) : e.nextSiblingElement(tag);
+        if (other.isNull()) return;
+        if (direction < 0) owner.insertBefore(e, other);
+        else owner.insertAfter(e, other);
+    } else {
+        QStringList options;
+        QList<QTreeWidgetItem*> targets;
+        for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+            const auto target = elements.value(*it);
+            if (*it == parent || (target.tagName() != "resource" &&
+                                  !(tag == "pouInstance" && target.tagName() == "task"))) continue;
+            QStringList path;
+            for (auto* node = *it; node; node = node->parent()) path.prepend(elements.value(node).attribute("name"));
+            options << path.join(" / ");
+            targets << *it;
+        }
+        if (options.isEmpty()) return error->setText(tr("Select a suitable parent first."));
+        const auto selected = QInputDialog::getItem(this, tr("Move to…"), label(tag), options, 0, false);
+        if (selected.isEmpty()) return;
+        parent = targets.at(options.indexOf(selected));
+        auto placeholder = append(elements.value(parent), tag);
+        placeholder.parentNode().replaceChild(e, placeholder);
+    }
+    for (int i = 0; i < row->childCount(); ++i) elements.remove(row->child(i));
+    elements.remove(row);
+    delete row;
+    auto* moved = addRow(parent, e);
+    parent->setExpanded(true);
+    moved->setExpanded(true);
+    tree->setCurrentItem(moved);
+    error->clear();
+}
+
 void ProjectScheduleDialog::removeSelected()
 {
     auto* row = tree->currentItem();
@@ -229,7 +298,7 @@ void ProjectScheduleDialog::removeSelected()
 QString ProjectScheduleDialog::validate(QTreeWidgetItem* parent)
 {
     static const QRegularExpression id("^[A-Za-z_][A-Za-z_0-9]*$");
-    static const QRegularExpression period("^(T|TIME)#([0-9]+)(MS|S|M|H)$", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression period("^(T|TIME)#([0-9]{1,10})(MS|S|M|H)$", QRegularExpression::CaseInsensitiveOption);
     QSet<QString> names;
     for (int i = 0; i < parent->childCount(); ++i) {
         auto* row = parent->child(i);
@@ -245,8 +314,8 @@ QString ProjectScheduleDialog::validate(QTreeWidgetItem* parent)
         names.insert(name.toUpper());
         if (tag == "configuration") {
             const auto count = e.elementsByTagName("resource").size();
-            if (!count || (project->mode == "UCODE" && (count != 1 || parent->childCount() != 1)))
-                return fail(tr("UCODE requires one configuration and one resource."));
+            if (!count || (project->mode == "UCODE" && (parent->childCount() != 1)))
+                return fail(tr("UCODE requires one configuration with at least one resource."));
         } else if (tag == "task") {
             bool ok = false;
             const int priority = e.attribute("priority", "0").toInt(&ok);
@@ -254,8 +323,18 @@ QString ProjectScheduleDialog::validate(QTreeWidgetItem* parent)
             const auto unit = match.captured(3).toUpper();
             const qint64 scale = unit == "H" ? 3600000 : unit == "M" ? 60000 : unit == "S" ? 1000 : 1;
             const auto amount = match.captured(2).toInt();
-            if (!ok || priority < 0 || priority > 65535 || e.hasAttribute("single") ||
-                !match.hasMatch() || amount <= 0 || amount * scale > 2147483647)
+            const bool startup = e.attribute("startup") == "true";
+            const auto event = e.attribute("single");
+            if (!event.isEmpty() && (startup || !id.match(event).hasMatch()))
+                return fail(tr("Use a BOOL global for the event or select startup."));
+            const auto watchdog = period.match(e.attribute("watchdog"));
+            const auto wUnit = watchdog.captured(3).toUpper();
+            const qint64 wScale = wUnit == "H" ? 3600000 : wUnit == "M" ? 60000 : wUnit == "S" ? 1000 : 1;
+            if (e.hasAttribute("watchdog") && (!watchdog.captured(2).toInt() || watchdog.captured(2).toInt()*wScale > 2147483647))
+                return fail(tr("Invalid watchdog duration."));
+            const auto ms = startup || !event.isEmpty() ? 10 : amount * scale;
+            baseMs = std::gcd(baseMs, ms);
+            if (!ok || priority < 0 || priority > 65535 || ms <= 0 || ms > 2147483647)
                 return fail(tr("Provide a positive periodic interval and priority 0–65535."));
             if (!row->childCount()) return fail(tr("Bind a program instance to this task."));
         } else if (tag == "resource") {
@@ -271,6 +350,7 @@ QString ProjectScheduleDialog::validate(QTreeWidgetItem* parent)
                     }
                 }
             }
+            if (!e.firstChildElement("pouInstance").isNull()) baseMs = std::gcd(baseMs, 10);
             QSet<QString> instances;
             const auto bindings = e.elementsByTagName("pouInstance");
             if (bindings.isEmpty()) return fail(tr("Bind at least one program."));
@@ -316,8 +396,11 @@ QString ProjectScheduleDialog::validate(QTreeWidgetItem* parent)
 
 void ProjectScheduleDialog::accept()
 {
+    baseMs = 0;
     const auto message = validate(tree->invisibleRootItem());
     if (!message.isEmpty()) return error->setText(message);
+    if (project->mode == "UCODE" && baseMs > 65535)
+        return error->setText(tr("Base scan period must be 1–65535 ms."));
     project->configurations = draft;
     project->markDirty();
     QDialog::accept();

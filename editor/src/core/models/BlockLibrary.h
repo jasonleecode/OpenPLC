@@ -15,7 +15,7 @@ struct Definition {
     QStringList category, inputs, outputs;
     QMap<QString,QString> inputTypes, outputTypes;
     QSet<QString> inOut;
-    int firmwareId = 0, abi = 0, stateBytes = 0;
+    int firmwareId = 0, abi = 0, stateBytes = 0, signatureRevision = 0;
     bool function = false, extensible = false, user = false;
 
     void pin(bool input, const QString& key, const QString& type) {
@@ -99,7 +99,14 @@ inline const QList<Definition>& firmware() {
         { Definition d; d.name = #symbol; d.firmwareId = number; d.abi = version; d.stateBytes = bytes; \
           d.pin(true, "IN", #signal); d.pin(true, "PT", #preset); d.pin(false, "Q", #output); \
           d.category << "Firmware Blocks"; result << d; }
+#define TZ_FIRMWARE_TYPED(number, symbol, version, ni, no, revision, packed, ins, outs, bytes, impl) \
+        { Definition d; d.name = #symbol; d.firmwareId = number; d.abi = version; d.stateBytes = bytes; \
+          d.signatureRevision = revision; \
+          for (bool input : {true, false}) for (const auto& pin : QString(input ? ins : outs).split(' ')) \
+              d.pin(input, pin.section(':',0,0), pin.section(':',1)); \
+          d.category << "Firmware Blocks"; result << d; }
 #include "../../../../runtime/include/tizi_firmware.def"
+#undef TZ_FIRMWARE_TYPED
 #undef TZ_FIRMWARE_BLOCK
         for (auto& d : result)
             if (d.name == "TZ_DI_FILTER")

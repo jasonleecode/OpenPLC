@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile the IEC program subset emitted by TiZi to a UCODE resource."""
 import argparse
-from dataclasses import dataclass
+from tizi_ir import Expr, Statement, Token, check, graph_ir, optimize as optimize_ir
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +12,8 @@ from tempfile import TemporaryDirectory
 from tizi_resource import (Assembler, FIRMWARE, bank_name, capacity, BANKS, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, EXT_INTS, INTEGERS, UNSIGNED, MAX_IMAGE, MAX_STATE, LEGACY_IMAGE, LEGACY_STATE,
                            LEGACY_GROUPS, HIGH_MASK_BYTES, WIDE_MASK_BYTES, WIDE_TYPES, REAL_MATH, SHIFT_OPS, SHIFT_TYPES, SLOT_BYTES, real_bytes)
 
-TOKEN = re.compile(r"'(?:\$[^\n]|[^'$\n])*'|"
+TOKEN = re.compile(r'"(?:\$[^\n]|[^"$\n])*"|'
+                   r"'(?:\$[^\n]|[^'$\n])*'|"
                    r"(?:DT|DATE_AND_TIME)#\d{4}-\d{1,2}-\d{1,2}-\d{1,2}:\d{1,2}:\d{1,2}(?:\.\d+)?|"
                    r"(?:TOD|TIME_OF_DAY)#\d{1,2}:\d{1,2}:\d{1,2}(?:\.\d+)?|(?:DATE|D)#\d{4}-\d{1,2}-\d{1,2}|"
                    r"\s+|\(\*.*?\*\)|//[^\n]*|(?:T|TIME)#[0-9]+(?:MS|S|M|H)\b|"
@@ -41,31 +42,15 @@ BINARY = {"OR": (1, "OR"), "XOR": (2, "XOR"), "AND": (3, "AND"),
           "*": (7, "MUL"), "/": (7, "DIV"), "MOD": (7, "MOD")}
 
 
-@dataclass(frozen=True)
-class Token:
-    text: str
-    line: int
-    column: int
-    node: int
-    generated: bool = False
-    array_low: int = None
-    il: bool = False
-    frame: int = -1
-
-    def error(self, message):
-        origin = f" LD #{self.node}" if self.node else ""
-        return ValueError(f"project.st:{self.line}:{self.column}{origin}: {message}")
-
-
 def tokenize(source, probes):
-    line, column, node = 1, 1, 0
+    line, column, node = 1, 1, -1
     generated = False
     for match in TOKEN.finditer(source):
         value = match[0]
         if value.startswith("(*"):
             if value == "(* TIZI_TEMP *)":
                 generated = True
-            mark = re.fullmatch(r"\(\* TIZI_LD ([0-9]+) \*\)", value)
+            mark = re.fullmatch(r"\(\* TIZI_LD (-?[0-9]+) \*\)", value)
             if mark:
                 node = int(mark[1])
             probe = re.fullmatch(r"\(\* TIZI_PROBE (TIZI_DEBUG_\w+) (.+) \*\)", value)
@@ -73,33 +58,17 @@ def tokenize(source, probes):
                 probes.append((line, probe[1], probe[2].upper()))
         elif not value.isspace() and not value.startswith("//"):
             if value.upper() in ("END_PROGRAM", "END_FUNCTION_BLOCK", "END_FUNCTION"):
-                node = 0
-            yield Token(value if value.startswith("'") else value.upper(), line, column, node, generated)
+                node = -1
+            yield Token(value if value.startswith(("'", '"')) else value.upper(), line, column, node, generated)
             generated = False
         line += value.count("\n")
         column = len(value) - value.rfind("\n") if "\n" in value else column + len(value)
-    yield Token("<EOF>", line, column, 0)
-
-
-@dataclass(frozen=True)
-class Expr:
-    token: Token
-    kind: str
-    op: str
-    args: tuple = ()
-
-
-@dataclass(frozen=True)
-class Statement:
-    token: Token
-    op: str
-    value: Expr
-    dest: str = ""
-    preset: str = ""
-    controls: tuple = ()
+    yield Token("<EOF>", line, column, -1)
 
 
 def boolean_ports(kind):
+    if "outputs" in FIRMWARE.get(kind, {}):
+        return tuple("." + key for key in FIRMWARE[kind]["outputs"])
     if kind in BISTABLE_INPUTS:
         return (".Q1",)
     if kind == "CTUD":
@@ -285,8 +254,9 @@ class Frontend:
                 addr = name.text if kind in FIRMWARE else self.allocate(BLOCK[kind], name)
                 for port in boolean_ports(kind):
                     # The bistable's only state is its output bit.
-                    output = addr if kind in BISTABLE_INPUTS else self.allocate("M", name)
-                    self.symbols[name.text + port] = ("BOOL", output)
+                    scalar = FIRMWARE.get(kind, {}).get("outputs", {}).get(port[1:], "BOOL")
+                    output = addr if kind in BISTABLE_INPUTS else self.allocate(BANK[scalar], name)
+                    self.symbols[name.text + port] = (scalar, output)
                 if BLOCK[kind] == "T":
                     self.symbols[name.text + ".ET"] = ("TIME", self.allocate("MS", name))
                 if kind in COUNTER_INPUTS:
@@ -331,6 +301,10 @@ class Frontend:
         op = token.text
         calendar_ops = {"LEN": ("INT", ("IN",)), "CONCAT_DATE_TOD": ("DT", ("IN1", "IN2")),
                         "DT_TO_DATE": ("DATE", ("IN",)), "DT_TO_TOD": ("TOD", ("IN",))}
+        for name, pins in {"LEFT": "IN L", "RIGHT": "IN L", "MID": "IN L P", "DELETE": "IN L P",
+                           "REPLACE": "IN1 IN2 L P", "INSERT": "IN1 IN2 P", "FIND": "IN1 IN2"}.items():
+            calendar_ops[name] = ("INT" if name == "FIND" else "STRING", tuple(pins.split()))
+        calendar_ops["RTC"] = ("DT", ())
         if op not in FUNCTION_INPUTS and op not in BIT_OPS and op not in calendar_ops and op != "CONCAT":
             raise token.error(f"unsupported function {op}")
         named, positional = {}, []
@@ -365,9 +339,12 @@ class Frontend:
             raise token.error(f"{op} requires {', '.join(pins)}")
         args = tuple(named[key] for key in pins) if named else tuple(positional)
         if op in calendar_ops:
-            return Expr(token, calendar_ops[op][0], op, args)
+            result = calendar_ops[op][0]
+            if result == "STRING" and args[0].kind == "WSTRING":
+                result = "WSTRING"
+            return Expr(token, result, op, args)
         if op == "CONCAT":
-            return Expr(token, "STRING", op, args)
+            return Expr(token, args[0].kind if args[0].kind == "WSTRING" else "STRING", op, args)
         if op in SHIFT_OPS:
             value, count = args
             if value.kind not in (*SHIFT_TYPES, "INTEGER"):
@@ -478,7 +455,7 @@ class Frontend:
                 raise t.error("read a function block output such as .Q")
             if self.values and t.text in self.values.kinds:
                 logical = self.values.kinds[t.text]
-                kind = "STRING" if logical in self.values.strings else logical
+                kind = logical.split("[")[0] if logical in self.values.strings else logical
             left = Expr(t, kind, addr)
         while self.current.text in BINARY:
             precedence, op = BINARY[self.current.text]
@@ -487,6 +464,8 @@ class Frontend:
             operator = self.take()
             right = self.expression(precedence + 1)
             kind = right.kind if left.kind == "INTEGER" or (right.kind == "LREAL" and untyped_real(left)) else left.kind
+            if op == "SUB" and left.kind == right.kind and kind in ("DATE", "DT", "TOD"):
+                kind = "TIME"
             if 4 <= precedence <= 5:
                 kind = "BOOL"
             elif op in BIT_OPS and kind not in ("BOOL", "INTEGER", *BIT_BANKS):
@@ -530,7 +509,13 @@ class Frontend:
             self.take(")")
             preset = ""
             controls = ()
-            if BLOCK[kind] in ("T", "FW"):
+            if "outputs" in FIRMWARE.get(kind, {}):
+                pins = FIRMWARE[kind]["inputs"]
+                if set(pins) != set(args):
+                    raise t.error(f"{kind} requires {', '.join(pins)}")
+                signal, *controls = (args[key] for key in pins)
+                controls = tuple(controls)
+            elif BLOCK[kind] in ("T", "FW"):
                 if set(args) != {"IN", "PT"} or not args["PT"].op.startswith("TIME:"):
                     raise t.error(f"{kind} requires IN and literal PT")
                 preset = args["PT"].op.split(":")[1]
@@ -575,11 +560,12 @@ class Frontend:
         self.take("CONFIGURATION")
         self.name()
         self.take("RESOURCE")
-        self.name()
+        self.resource = self.name().text
         self.take("ON")
         self.take("PLC")
         self.take("TASK")
         task = self.name()
+        self.task = task.text
         for word in ("(", "INTERVAL", ":="):
             self.take(word)
         self.period = duration(self.take())
@@ -587,7 +573,8 @@ class Frontend:
             raise task.error("scan period must be 1..65535 ms")
         for word in (",", "PRIORITY", ":="):
             self.take(word)
-        if not self.take().text.isdigit():
+        priority = self.take().text
+        if not priority.isdigit() or int(priority) > 65535:
             raise task.error("invalid priority")
         for word in (")", ";", "PROGRAM"):
             self.take(word)
@@ -778,6 +765,12 @@ class Backend:
         if op in ("TRUE", "FALSE"):
             self.emit("LD", "INT:0")
             self.emit("EQ" if op == "TRUE" else "NE", "INT:0")
+        elif op in ("RTC", "AS_DINT", "AS_TIME"):
+            if expr.args:
+                self.evaluate(expr.args[0], "TIME" if op == "AS_DINT" else "DINT")
+            self.asm.require_version(18)
+            self.asm.code.append({"RTC": 101, "AS_DINT": 102, "AS_TIME": 103}[op])
+            self.asm.acc = expected
         elif not expr.args:
             self.emit("LD", op)
         elif op in FUNCTION_INPUTS and op not in ARITHMETIC and op not in COMPARISONS:
@@ -853,6 +846,26 @@ class Backend:
             if self.firmware.get(stmt.op) != expected:
                 raise stmt.token.error(f"{stmt.op} (0x{expected['id']:04X}) requires firmware ABI v{expected['version']} "
                                        f"(BOOL, TIME) -> BOOL, {expected['state_bytes']} state bytes")
+            if "outputs" in expected:
+                self.asm.require_version(18)
+                definition = self.asm.bind(stmt.op, stmt.token.text)
+                pins = [104, definition["index"]]
+                temporary = []
+                def pin(scalar, addr):
+                    area = BANK[scalar]
+                    pins.extend((15 if area == "M" else BANKS.index(area), self.asm.slot(addr, area)))
+                for kind, expr in zip(expected["inputs"].values(), (stmt.value, *stmt.controls)):
+                    self.evaluate(expr, kind)
+                    slot = self.src.allocate(BANK[kind], stmt.token, "scratch")
+                    self.emit("ST", slot)
+                    temporary.append(slot)
+                    pin(kind, slot)
+                for key in expected["outputs"]:
+                    pin(*self.src.symbols[stmt.token.text + "." + key])
+                self.asm.code.extend(pins)
+                self.asm.acc = None
+                self.src.used.difference_update(temporary)
+                return
         if stmt.preset:
             pin = stmt.token.text + (".PT" if BLOCK[stmt.op] in ("T", "FW") else ".PV")
             if pin in self.live_presets:
@@ -897,6 +910,8 @@ class Backend:
         span = dict(start=start, end=len(self.asm.code), line=token.line, column=token.column, node=token.node)
         if token.frame >= 0:
             span["frame"] = token.frame
+        if token.task >= 0:
+            span["task"] = token.task
         self.mapping.append(span)
 
     def build(self):
@@ -906,7 +921,11 @@ class Backend:
             t = stmt.token
             self.il_origin = t if t.il else None
             try:
-                if stmt.op in BLOCK:
+                if stmt.op == "TEXT":
+                    self.asm.require_version(18)
+                    self.asm.code.extend(stmt.dest)
+                    self.asm.acc = None
+                elif stmt.op in BLOCK:
                     self.emit_block(stmt)
                 elif stmt.op == "ST":
                     self.evaluate(stmt.value, self.src.symbols[t.text][0])
@@ -1039,9 +1058,9 @@ def needs_linking(source):
     words = [t.text for t in tokenize(source, [])]
     if words.count("PROGRAM") != 2 or words.count("TASK") != 1 or "WITH" not in words:
         return True
-    if any(word.startswith(("'", "D#", "DATE#", "TOD#", "DT#", "TIME_OF_DAY#", "DATE_AND_TIME#")) for word in words):
+    if any(word.startswith(("'", '"', "D#", "DATE#", "TOD#", "DT#", "TIME_OF_DAY#", "DATE_AND_TIME#")) for word in words):
         return True
-    if any(k in words for k in ("FOR", "WHILE", "REPEAT", "EXIT", "CASE", "ELSIF", "STRING", "LEN", "CONCAT", "DT_TO_DATE",
+    if any(k in words for k in ("STARTUP", "SINGLE", "WATCHDOG", "FOR", "WHILE", "REPEAT", "EXIT", "CASE", "ELSIF", "WSTRING", "RTC", "STRING", "LEN", "CONCAT", "DT_TO_DATE",
                                 "DT_TO_TOD", "CONCAT_DATE_TOD", "DATE", "TOD", "DT", "TIME_OF_DAY",
                                 "DATE_AND_TIME", "TYPE", "ARRAY", "STRUCT", "FUNCTION", "FUNCTION_BLOCK", "VAR_GLOBAL", "VAR_EXTERNAL",
                                 "VAR_INPUT", "VAR_OUTPUT", "VAR_TEMP", "VAR_IN_OUT", "CONSTANT")):
@@ -1054,7 +1073,7 @@ def needs_linking(source):
 
 
 def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STATE, instruction_limit=255,
-               partition_bytes=None, reserved_bytes=0, project="", firmware=None):
+               partition_bytes=None, reserved_bytes=0, project="", firmware=None, resource_format=1, optimize=False, graph=None):
     if not 1 <= instruction_limit <= 255:
         raise ValueError("instruction limit must be in 1..255")
     if reserved_bytes < 0 or (partition_bytes is None and reserved_bytes) or (
@@ -1071,6 +1090,15 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
         front.values.lower(front)
     if firmware is not None and not isinstance(firmware, dict):
         raise ValueError("expected a firmware block registry")
+    direct = graph_ir(front, graph) if not linked else False
+    check(front)
+    optimization = {}
+    if optimize:
+        # Verify the unoptimized body too, including constant-false branches.
+        from copy import deepcopy
+        Backend(deepcopy(front, {id(front.tokens): None}), project, firmware or {}).build()
+        optimization = optimize_ir(front)
+        check(front)
     backend = Backend(front, project, firmware or {})
     backend.build()
     if instruction_limit < 14:
@@ -1099,7 +1127,8 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
                 raise token.error(message)
             raise ValueError(message)
     image = backend.asm.image(front.period, front.initial)
-    metadata = dict(instruction_version=image[5], program=front.program, instance=front.instance, period_ms=front.period,
+    metadata = dict(ir=dict(version=1, statements=len(front.ir), direct_graph=direct, optimization=optimization),
+                    instruction_version=image[5], program=front.program, instance=front.instance, period_ms=front.period,
                     sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image), memory=memory,
                     state_bytes=int.from_bytes(image[16:18], "little"), symbols=front.symbols, locations=front.addresses,
                     instructions=backend.mapping, probes=backend.graph_probes(), presets=front.presets)
@@ -1115,12 +1144,40 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
         for span in backend.mapping:
             span["frame"] = 0
     graph_locations(source, metadata)
+    tasks = metadata.get("tasks", [])
+    if any(t.get("watchdog_ms") for t in tasks):
+        if instruction_limit < 18:
+            raise ValueError("task watchdog requires a Resource v2 target")
+        resource_format = 2
+    if resource_format == 2:
+        if not linked:
+            tasks = [dict(name=front.task, resource=front.resource, start=0, end=len(backend.asm.code)-1,
+                          period_ms=front.period)]
+            metadata["tasks"] = tasks
+        from tizi_image import upgrade, unpack, BUILD
+        image = upgrade(image, tasks, source.encode("utf-8"))
+        overhead = len(image) - rom["used_bytes"]
+        if len(image) > rom["limit_bytes"]:
+            raise ValueError(f"image bytes: {len(image)} required including resource v2 sections")
+        rom["header_bytes"] += overhead
+        rom["used_bytes"] += overhead
+        rom["free_bytes"] -= overhead
+        metadata.update(build_id=unpack(image)[BUILD].hex(), sha256=hashlib.sha256(image).hexdigest(),
+                        image_bytes=len(image))
+    elif resource_format != 1:
+        raise ValueError("unknown resource format")
+    metadata.setdefault("build_id", metadata["sha256"])
+    metadata["format"] = resource_format
+    metadata["source_sha256"] = hashlib.sha256(source.encode("utf-8")).hexdigest()
     return image, metadata
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
+    cli.add_argument("--optimize", action="store_true")
+    cli.add_argument("--graph", type=Path, help="source LD/FBD network")
+    cli.add_argument("--resource-format", type=int, choices=(1, 2), default=1)
     cli.add_argument("--firmware", type=json.loads, default={}, help="target firmware_blocks JSON object")
     cli.add_argument("--project", default="", help="stable project name for RETAIN isolation")
     cli.add_argument("-o", "--output", type=Path, required=True)
@@ -1134,13 +1191,18 @@ def main():
             raise ValueError("expected a separate .tzr output file")
         image, metadata = compile_st(args.source.read_text(encoding="utf-8"), di=args.di, do=args.do,
                                      image_limit=args.image_limit, state_limit=args.state_limit,
-                                     instruction_limit=args.instruction_limit, project=args.project, firmware=args.firmware,
+                                     optimize=args.optimize, graph=args.graph.read_text() if args.graph else None,
+                                     instruction_limit=args.instruction_limit, resource_format=args.resource_format, project=args.project, firmware=args.firmware,
                                      partition_bytes=args.partition_bytes, reserved_bytes=args.reserved_bytes)
         with TemporaryDirectory(dir=target.parent) as tmp:
             binary = Path(tmp) / target.name
             binary.write_bytes(image)
             mapping = binary.with_suffix(".map.json")
             mapping.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+            # Keep a content-addressed symbol file alongside the latest-build alias.
+            symbols = binary.with_suffix(".tzsym")
+            symbols.write_bytes(mapping.read_bytes())
+            symbols.replace(target.with_name(metadata["build_id"] + ".tzsym"))
             mapping.replace(target.with_suffix(".map.json"))
             binary.replace(target)
     except (OSError, ValueError, RecursionError) as error:

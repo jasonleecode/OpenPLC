@@ -23,6 +23,8 @@ private:
     QMap<QTreeWidgetItem*, QDomElement> elements;
     QTreeWidgetItem* addRow(QTreeWidgetItem* parent, QDomElement element);
     void add(const QString& tag);
+    qint64 baseMs = 0;
+    void moveSelected(int direction);
     void removeSelected();
     QString validate(QTreeWidgetItem* parent);
 };

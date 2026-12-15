@@ -4,6 +4,15 @@
 #include "tizi_resource.h"
 #ifdef TIZI_WITH_UCODE
 #include <openssl/sha.h>
+#include <time.h>
+static bool utc_ms(void *context, uint64_t *value)
+{
+    (void)context;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts)) return false;
+    *value = (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    return true;
+}
 #include "retain.h"
 #endif
 #ifdef TIZI_WITH_XCODE
@@ -82,6 +91,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
     const TzScanLimits limits = {.now_us = tz_host_now,
         .timeout_us = watchdog_ms * 500u < TZ_SCAN_TIMEOUT_US ? watchdog_ms * 500u : TZ_SCAN_TIMEOUT_US};
     TzResource vm = {0};
+    TzProfile profile = {0};
     TzForces forces = {0};
     TzExecution execution = {0};
     TzRetainFile retain = {.store = store};
@@ -122,6 +132,8 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
         TzFirmwareError missing;
         TzResourceResult result = tz_resource_load_bound(&vm, resource, length, 4, 4, state, sizeof state,
                                                          tz_firmware_default(), &missing);
+        vm.rtc_ms = utc_ms;
+        vm.profile = &profile;
         if (result == TZ_RES_FIRMWARE)
             fprintf(stderr, "UCODE requires %s (0x%04x) ABI v%u with matching signature and state size\n",
                     missing.name ? missing.name : "unknown firmware block", missing.id, missing.version);
@@ -219,8 +231,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
             else if (mode == TZ_MODE_UCODE) {
                 if (vm.retain && !tz_retain_clear(store)) goto done;
                 retain.size = 0;
-                memset(&execution, 0, sizeof execution);
-                tz_resource_reset(&vm);
+                if (!tz_resource_restart(&vm, &execution, TZ_COLD_START, NULL, 0)) goto done;
                 inputs = prior_q = 0;
                 prior_m = vm.initial_memory;
                 reply.ok = 1;
@@ -239,6 +250,21 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                 memcpy(reply.data + 4, digest, sizeof digest);
                 reply.length = 36;
                 reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_TIMING && q.index <= vm.task_count) {
+                const TzTiming *stats = q.index ? &profile.tasks[q.index-1] : &profile.scan;
+                const uint64_t values[] = {stats->count, stats->last_us, stats->min_us, stats->max_us,
+                    stats->count ? stats->total_us/stats->count : 0, stats->jitter_us, stats->overruns};
+                for (unsigned i = 0; i < 7; ++i) tz_p64(reply.data + 8*i, values[i]);
+                reply.length = 56;
+                reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == 0x25 && (q.index == 2 || q.index == 3)) {
+                reply.ok = tz_resource_restart(&vm, &execution, q.index == 2 ? TZ_WARM_START : TZ_HOT_START,
+                                               retain.saved, retain.size);
+                if (reply.ok) {
+                    if (q.index == 2) clock_ms = 0;
+                    inputs = prior_q = outputs = 0;
+                    prior_m = state[1];
+                }
             } else if (mode == TZ_MODE_UCODE && q.inputs == 0x29) {
                 tz_resource_clear_forces(&vm);
                 reply.ok = 1;

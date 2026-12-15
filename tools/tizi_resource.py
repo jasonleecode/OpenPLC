@@ -15,6 +15,19 @@ def firmware_catalog():
     catalog = {}
     ids = set()
     for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("TZ_FIRMWARE_TYPED("):
+            number, name, version, ni, no, revision, packed, inputs, outputs, size, _ = (
+                part.strip() for part in line.partition("(")[2].removesuffix(")").split(","))
+            def pins(value):
+                return dict(pin.split(":") for pin in value.strip('"').split())
+            ins, outs = pins(inputs), pins(outputs)
+            if (name in catalog or int(number) in ids or len(ins) != int(ni) or len(outs) != int(no) or
+                    not 1 <= len(ins) <= 15 or not 1 <= len(outs) <= 16-len(ins) or ins.keys() & outs.keys()):
+                raise ValueError(f"invalid typed descriptor: {name}")
+            ids.add(int(number))
+            catalog[name] = dict(id=int(number), version=int(version), inputs=ins, outputs=outs,
+                                 revision=int(revision), state_bytes=int(size))
+            continue
         if not line.startswith("TZ_FIRMWARE_BLOCK("):
             continue
         number, name, version, signal, preset, output, size, _ = (
@@ -100,13 +113,15 @@ def real_bytes(text, kind="REAL"):
     raise ValueError(f"{kind} literal out of range: {text}")
 
 
-def capacity(bank, version=15):
+def capacity(bank, version=18):
     if bank in WIDE_TYPES.values() and version < 15:
         return 0
     if version < 13:
         return 8
     if version == 13:
         return 128 if bank == "M" else 64 if bank in BANKS else 8
+    if version >= 18 and bank in ("C", "E"):
+        return 128
     return 232 if bank == "M" else 255 if bank in BANKS else 32 if bank in ("T", "C", "E") else 8
 
 
@@ -149,7 +164,9 @@ class Assembler:
         if area in BIT_BANKS.values():
             self.require_version(8)
         index = int(name[len(area):])
-        if index >= capacity(area, 13):
+        if index >= capacity(area, 17):
+            self.require_version(18)
+        elif index >= capacity(area, 13):
             self.require_version(14)
         elif index >= 8:
             self.require_version(13)
@@ -344,23 +361,26 @@ class Assembler:
             self.code.extend(bytes(2))
         self.acc = None
 
+    def bind(self, op, instance):
+        if instance not in self.firmware:
+            spec = FIRMWARE[op]
+            if len(self.firmware) >= 32 or self.firmware_bytes + spec["state_bytes"] > 255:
+                raise ValueError("firmware instance or private state limit exceeded")
+            self.firmware[instance] = dict(spec, name=op, index=len(self.firmware), offset=self.firmware_bytes)
+            self.firmware_bytes += spec["state_bytes"]
+        slot = self.firmware[instance]
+        if slot["name"] != op:
+            raise ValueError(f"incompatible firmware instance {instance}")
+        return slot
+
     def instruction(self, op, *args):
-        if not self.ended and op in FIRMWARE:
+        if not self.ended and op in FIRMWARE and "outputs" not in FIRMWARE[op]:
             self.require("BOOL")
             if (len(args) != 2 or not re.fullmatch("[A-Z_][A-Z0-9_]*", args[0]) or
                     not re.fullmatch("[0-9]{1,10}", args[1]) or int(args[1]) > 0x7fffffff):
                 raise ValueError(f"{op} expects an instance and PT in 0..2147483647 ms")
             self.require_version(17)
-            instance = args[0]
-            if instance not in self.firmware:
-                spec = FIRMWARE[op]
-                if len(self.firmware) >= 32 or self.firmware_bytes + spec["state_bytes"] > 255:
-                    raise ValueError("firmware instance or private state limit exceeded")
-                self.firmware[instance] = dict(spec, name=op, index=len(self.firmware), offset=self.firmware_bytes)
-                self.firmware_bytes += spec["state_bytes"]
-            slot = self.firmware[instance]
-            if slot["name"] != op:
-                raise ValueError(f"incompatible firmware instance {instance}")
+            slot = self.bind(op, args[0])
             self.code.extend(struct.pack("<BBI", 30, slot["index"], int(args[1])))
             self.literal_bytes += 4
             return
@@ -501,7 +521,7 @@ class Assembler:
 
     def header_size(self):
         if self.version >= 14:
-            dependencies = 1 + 8 * len(self.firmware) if self.firmware else 0
+            dependencies = 1 + 8 * len(self.firmware) if self.version >= 17 else 0
             return (72 if self.version >= 15 else 68) + len(self.extra_masks) + dependencies
         if self.version >= 13:
             return 64
@@ -554,10 +574,11 @@ class Assembler:
             header += self.extra_masks
         if self.version >= 15:
             header += bytes(wide[b] for b in WIDE_TYPES.values())
-        if self.firmware:
+        if self.version >= 17:
             header += bytes([len(self.firmware)])
             for block in self.firmware.values():
-                header += struct.pack("<H6B", block["id"], block["version"], 1, 2, 1,
+                signature = (128 | len(block["inputs"]), len(block["outputs"]), block["revision"]) if "outputs" in block else (1, 2, 1)
+                header += struct.pack("<H6B", block["id"], block["version"], *signature,
                                       block["state_bytes"], block["offset"])
         body = header + initial + self.code
         return body + struct.pack("<I", zlib.crc32(body))

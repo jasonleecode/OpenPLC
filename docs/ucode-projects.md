@@ -1,5 +1,7 @@
 # UCODE 多 POU 工程与周期任务
 
+> 本文保留原有阶段说明。v18 的功能范围、使用方法和兼容限制见[第 1 至 5 批验收清单](ucode-batches-1-5.md)。
+
 一个工程可包含多个 PROGRAM、FUNCTION 和 FUNCTION_BLOCK，混用 ST、LD、FBD、IL、SFC。Build 将配置内的程序实例链接成一份 `.tzr`。SmartSim 和完整 Linux Runtime 使用同一镜像。需要第 9 个同类标量槽时，编译器至少需要指令 v13，超出 v13 容量时自动选择 [v14](ucode-capacity.md)。简单工程继续生成所需的最低指令版本。
 
 ## 打开工程验证

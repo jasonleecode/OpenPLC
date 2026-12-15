@@ -1,2 +1,5 @@
 /* Stable ID, IEC name, ABI, IN, PT, Q, private bytes, implementation. */
 TZ_FIRMWARE_BLOCK(32769, TZ_DI_FILTER, 1, BOOL, TIME, BOOL, 6, di_filter)
+/* ID, name, ABI, input/output counts, signature revision, packed 4-bit banks,
+ * named IEC pins, private bytes, typed callback. BOOL = 15. */
+TZ_FIRMWARE_TYPED(32770, TZ_RANGE, 1, 3, 2, 1, 0xf1111, "VALUE:DINT LOW:DINT HIGH:DINT", "OUT:DINT VALID:BOOL", 0, fw_range)

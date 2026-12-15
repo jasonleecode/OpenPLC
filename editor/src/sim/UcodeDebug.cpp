@@ -23,6 +23,7 @@ bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
     if (digest.toHex() != mapping["sha256"].toString().toLatin1() ||
         tz_resource_load(&vm, reinterpret_cast<const uint8_t*>(image.constData()), image.size(),
                          8, 8, state, sizeof state) != TZ_RES_OK ||
+        (vm.build_id && QByteArray(reinterpret_cast<const char*>(vm.build_id), 32).toHex() != mapping["build_id"].toString().toLatin1()) ||
         mapping["state_bytes"].toInt() != vm.state_size || mapping["instance"].toString().isEmpty())
         return false;
     m_digest = digest;
@@ -230,11 +231,12 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
                                           : qFromLittleEndian<qint32>(base + 4*index);
             value = slot == 2 ? qint64(number) * 1000000 : qint64(number);
         } else continue; // Function blocks expose individual output ports.
-        if (type == "STRING" && bank == "USI") {
+        if ((type == "STRING" || type == "WSTRING") && bank == "USI") {
             const auto meta = strings[it.key()].toObject();
             const auto words = meta["words"].toArray();
             const int capacity = meta["capacity"].toInt(), length = value.toInt();
-            if (capacity < 1 || capacity > 255 || length > capacity || words.size() != (capacity+3)/4) continue;
+            const int width = type == "WSTRING" ? 2 : 1;
+            if (capacity < 1 || capacity > 255 || length > capacity || words.size() != (capacity*width+3)/4) continue;
             QByteArray bytes;
             for (const auto word : words) {
                 const QString key = word.toString();
@@ -247,7 +249,11 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
                 bytes.append(chunk, 4);
             }
             if (bytes.size() != words.size()*4) continue;
-            value = QString::fromUtf8(bytes.constData(), length);
+            if (width == 2) {
+                QString text;
+                for (int i = 0; i < length; ++i) text.append(QChar(qFromBigEndian<quint16>(bytes.constData()+2*i)));
+                value = text;
+            } else value = QString::fromUtf8(bytes.constData(), length);
         } else if (enums.contains(type)) {
             const auto names = enums[type].toArray();
             const int ordinal = value.toInt();
@@ -326,6 +332,8 @@ QString UcodeDebug::faultMessage(quint8 code, quint16 pc, qint32 index, quint8 c
     if (code == TZ_VM_OVERFLOW) reason = QCoreApplication::translate("UcodeDebug", "Arithmetic overflow");
     if (code == TZ_VM_SQRT_DOMAIN) reason = QCoreApplication::translate("UcodeDebug", "SQRT input is negative");
     if (code == TZ_VM_BUDGET) reason = QCoreApplication::translate("UcodeDebug", "Scan instruction budget exhausted");
+    if (code == TZ_VM_CLOCK) reason = QCoreApplication::translate("UcodeDebug", "Required clock is unavailable");
+    if (code == TZ_VM_WATCHDOG) reason = QCoreApplication::translate("UcodeDebug", "Task watchdog expired");
     if (code == TZ_VM_TIMEOUT) reason = QCoreApplication::translate("UcodeDebug", "Scan timed out");
     if (code == TZ_VM_ZERO_STEP) reason = QCoreApplication::translate("UcodeDebug", "FOR step is zero");
     if (code == TZ_VM_SHIFT_RANGE)
@@ -351,7 +359,7 @@ QString UcodeDebug::faultMessage(quint8 code, quint16 pc, qint32 index, quint8 c
         const auto span = entry.toObject();
         if (sourcePc < span["start"].toInt() || sourcePc >= span["end"].toInt()) continue;
         message += QString("  project.st:%1:%2").arg(span["line"].toInt()).arg(span["column"].toInt());
-        if (span["node"].toInt()) message += QString(" LD #%1").arg(span["node"].toInt());
+        if (span["node"].toInt(-1) >= 0) message += QString(" LD #%1").arg(span["node"].toInt());
         break;
     }
     return message;

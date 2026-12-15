@@ -165,8 +165,24 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         }
         return TZ_OK;
     case 0x25:
-        if (len != 1 || p[0] > 1) return TZ_INVALID;
+        if (len != 1 || p[0] > 3) return TZ_INVALID;
         if (!mode(r)) return TZ_NO_PROGRAM;
+#ifdef TIZI_WITH_UCODE
+        if (p[0] >= 2) {
+            if (mode(r) != TZ_MODE_UCODE || r->platform.ucode.max_version < 18) return TZ_UNSUPPORTED;
+            if (p[0] == 3 && r->fault) return TZ_FAULT;
+            if (!debug(r, 0x25, p[0], b, &n)) return r->fault ? TZ_FAULT : TZ_INVALID;
+            stop(r, TZ_STOPPED);
+            r->pending_ms = r->fault = 0;
+            if (p[0] == 2) {
+                r->tick = r->logical_ms = 0;
+                r->overruns = r->scan_us = 0;
+            }
+            return TZ_OK;
+        }
+#else
+        if (p[0] > 1) return TZ_INVALID;
+#endif
         if (p[0]) {
             if (r->fault) return TZ_FAULT;
             stop(r, TZ_PAUSED);
@@ -205,6 +221,12 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         a->length = n;
         return TZ_OK;
     }
+    case TZ_UCODE_TIMING:
+        if (mode(r) != TZ_MODE_UCODE || r->platform.ucode.max_version < 18) return TZ_UNSUPPORTED;
+        if (len != 1 || p[0] > TZ_TASK_MAX) return TZ_INVALID;
+        if (!debug(r, TZ_UCODE_TIMING, p[0], b, &n) || n != 56) return TZ_INVALID;
+        a->length = n;
+        return TZ_OK;
     case TZ_UCODE_LIMITS:
         if (len) return TZ_INVALID;
         if (!(r->platform.modes & TZ_MODE_UCODE)) return TZ_UNSUPPORTED;

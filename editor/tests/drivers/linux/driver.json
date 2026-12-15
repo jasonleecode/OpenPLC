@@ -10,8 +10,10 @@
   "arch": "x86_64",
   "compiler": {
     "ucode": {
-      "max_instruction_version": 17,
+      "max_instruction_version": 18,
+      "resource_format": 2,
       "firmware_blocks": {
+        "TZ_RANGE": {"id": 32770, "version": 1, "inputs": {"VALUE":"DINT","LOW":"DINT","HIGH":"DINT"}, "outputs":{"OUT":"DINT","VALID":"BOOL"}, "revision": 1, "state_bytes": 0},
         "TZ_DI_FILTER": {"id": 32769, "version": 1, "inputs": ["BOOL", "TIME"], "output": "BOOL", "state_bytes": 6}
       },
       "max_image_bytes": 65536,

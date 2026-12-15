@@ -12,6 +12,7 @@ import re
 from tizi_ucode import BANK, BLOCK, Frontend, duration, tokenize
 from tizi_values import ValueTypes, ALIASES
 from tizi_control import lower_control
+from tizi_resource import FIRMWARE
 
 
 def code(at, text):
@@ -146,12 +147,12 @@ class Linker(Frontend):
         else:
             kind = self.name().text
             kind = ALIASES.get(kind, kind) if kind != "D" else kind
-            if kind == "STRING":
+            if kind in ("STRING", "WSTRING"):
                 size = 80
                 if self.accept("["):
                     size = self.bound()
                     self.take("]")
-                kind = self.values.string_type(size, at)
+                kind = self.values.string_type(size, at, kind)
             leaves = self.layouts.get(kind, [("", kind, "")])
         if self.accept(":="):
             if leaves[0][0]:
@@ -201,7 +202,7 @@ class Linker(Frontend):
             while not self.accept("END_TYPE"):
                 name = self.name()
                 if (name.text in self.layouts or self.scalar(name.text) or name.text in BLOCK or
-                        name.text in ("STRING", "TIME_OF_DAY", "DATE_AND_TIME")):
+                        name.text in ("STRING", "WSTRING", "TIME_OF_DAY", "DATE_AND_TIME")):
                     raise name.error(f"duplicate type {name.text}")
                 self.take(":")
                 if self.accept("("):
@@ -234,12 +235,17 @@ class Linker(Frontend):
             if kind == "FUNCTION":
                 self.take(":")
                 output = self.layout()
-                if output[0][0]:
-                    raise name.error("unsupported compound return type")
-                result = output[0][1]
-                if not self.scalar(result):
+                result = "$COMPOUND" if output[0][0] else output[0][1]
+                if result != "$COMPOUND" and not self.scalar(result):
                     raise name.error(f"unsupported type {result}")
             variables = self.groups(("VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_TEMP", "VAR_IN_OUT", "VAR_EXTERNAL"))
+            if result == "$COMPOUND":
+                self.compound_roots.add(name.text)
+                for suffix, scalar, initial in output:
+                    key = name.text + suffix
+                    if key in variables:
+                        raise name.error("function result conflicts with local variable")
+                    variables[key] = Variable(replace(name, text=key), scalar, group="VAR_TEMP", init=initial)
             body = []
             while self.current.text != "END_" + kind:
                 body.append(self.take())
@@ -257,13 +263,27 @@ class Linker(Frontend):
                 unit.body = lower_control(unit, self.values.enums)
         self.take("CONFIGURATION")
         self.name()
-        self.globals = self.groups(("VAR_GLOBAL",))
+        self.config_globals = self.groups(("VAR_GLOBAL",))
+        self.resources = {}
+        while self.current.text == "RESOURCE":
+            self.resource()
+        if not self.resources:
+            raise self.current.error("expected RESOURCE")
+        self.take("END_CONFIGURATION")
+        if self.current.text != "<EOF>":
+            raise self.current.error("only one configuration is supported")
+
+    def resource(self):
         self.take("RESOURCE")
-        self.name()
+        resource = self.name().text
+        if resource in self.resources:
+            raise self.current.error(f"duplicate resource {resource}")
+        self.tasks = {}
+        self.globals = {}
         self.take("ON")
         self.take("PLC")
         for key, var in self.groups(("VAR_GLOBAL",)).items():
-            if key in self.globals:
+            if key in self.config_globals or key in self.globals:
                 raise var.name.error(f"duplicate variable {key}")
             self.globals[key] = var
         programs = []
@@ -272,17 +292,36 @@ class Linker(Frontend):
                 task = self.name()
                 if task.text in self.tasks:
                     raise task.error(f"duplicate task {task.text}")
-                for word in ("(", "INTERVAL", ":="):
-                    self.take(word)
-                ms = duration(self.take())
+                self.take("(")
+                trigger = self.take()
+                if trigger.text not in ("INTERVAL", "SINGLE", "STARTUP"):
+                    raise trigger.error("expected INTERVAL, SINGLE or STARTUP")
+                self.take(":=")
+                event = ""
+                if trigger.text == "INTERVAL":
+                    ms = duration(self.take())
+                elif trigger.text == "SINGLE":
+                    event = self.name().text
+                    ms = 10
+                else:
+                    self.take("TRUE")
+                    ms = 10
                 for word in (",", "PRIORITY", ":="):
                     self.take(word)
                 priority = self.take()
                 if not ms or not priority.text.isdigit() or int(priority.text) > 65535:
                     raise task.error("invalid task period or priority")
+                watchdog = 0
+                if self.accept(","):
+                    self.take("WATCHDOG")
+                    self.take(":=")
+                    watchdog = duration(self.take())
+                    if not watchdog:
+                        raise task.error("watchdog must be positive")
                 self.take(")")
                 self.take(";")
-                self.tasks[task.text] = dict(name=task.text, period_ms=ms, priority=int(priority.text), programs=[])
+                self.tasks[task.text] = dict(name=task.text, period_ms=ms, priority=int(priority.text),
+                    trigger=trigger.text, event=event, watchdog_ms=watchdog, programs=[])
             else:
                 self.take("PROGRAM")
                 instance = self.name()
@@ -292,9 +331,6 @@ class Linker(Frontend):
                 self.take(";")
                 programs.append((instance, task, program))
         self.take("END_RESOURCE")
-        self.take("END_CONFIGURATION")
-        if self.current.text != "<EOF>":
-            raise self.current.error("only one configuration is supported")
         seen = set()
         for inst, task, program in programs:
             if inst.text in seen:
@@ -312,6 +348,8 @@ class Linker(Frontend):
         for task in self.tasks.values():
             if not task["programs"]:
                 raise self.current.error(f"expected PROGRAM for task {task['name']}")
+            task["resource"] = resource
+        self.resources[resource] = self.globals, list(self.tasks.values())
 
     def declare(self, var, path):
         if not self.scalar(var.kind) and var.kind not in BLOCK:
@@ -340,7 +378,7 @@ class Linker(Frontend):
             raise unit.name.error("too many POU instances")
         frame = Frame(unit, path)
         self.instances.append(dict(path=path, pou=unit.name.text))
-        if unit.result:
+        if unit.result and unit.result != "$COMPOUND":
             if unit.name.text in unit.variables:
                 raise unit.name.error("function result conflicts with local variable")
             frame.names[unit.name.text] = self.declare(Variable(unit.name, unit.result), path + ".RESULT")
@@ -405,7 +443,7 @@ class Linker(Frontend):
     def reference(self, frame, seq, start):
         """Parse a qualified path. A variable index selects a statically bounded MUX."""
         at = seq[start]
-        path, i, dynamic = at.text, start+1, None
+        path, i, dynamic = at.text, start+1, []
         while i < len(seq):
             if seq[i].text == "." and i+1 < len(seq):
                 path += "." + seq[i+1].text
@@ -414,23 +452,31 @@ class Linker(Frontend):
                 i += 1
                 path += "["
                 while True:
-                    negative = i < len(seq) and seq[i].text == "-"
-                    i += int(negative)
-                    if i >= len(seq):
-                        raise at.error("invalid array index")
-                    token = seq[i]
-                    if token.text.isdigit() and len(token.text) <= 10:
-                        path += str((-1 if negative else 1)*int(token.text))
-                    elif not negative and dynamic is None and token.text in frame.names:
-                        dynamic = frame.names[token.text]
-                        if self.types[dynamic] not in ("INT", "DINT"):
-                            raise token.error("array index requires INT or DINT")
+                    begin, depth = i, 0
+                    while i < len(seq):
+                        word = seq[i].text
+                        if not depth and word in ("]", ","):
+                            break
+                        depth += (word in ("[", "(")) - (word in ("]", ")"))
+                        if depth < 0 or depth > 32:
+                            raise at.error("invalid array index")
+                        i += 1
+                    terms = seq[begin:i]
+                    expr = "".join(t.text for t in terms)
+                    if re.fullmatch(r"-?[0-9]{1,10}", expr):
+                        path += str(int(expr))
+                    elif terms and len(dynamic) < 8:
+                        value = self.expression_tokens(frame, terms, (frame.unit.name.text,))
+                        kinds = {self.types[t.text] for t in value if t.text in self.types}
+                        if kinds - {"INT", "DINT"}:
+                            raise terms[0].error("array index requires INT or DINT")
+                        kind = "DINT" if "DINT" in kinds or any(t.text.startswith("DINT#") for t in terms) else "INT"
+                        dynamic.append((text(value), kind))
                         path += "?"
                     else:
-                        raise token.error("invalid array index")
-                    i += 1
+                        raise at.error("invalid array index")
                     if i >= len(seq) or seq[i].text not in ("]", ","):
-                        raise token.error("invalid array index")
+                        raise at.error("invalid array index")
                     path += seq[i].text
                     i += 1
                     if path.endswith("]"):
@@ -439,15 +485,26 @@ class Linker(Frontend):
                 break
         if not dynamic:
             return self.resolve(frame, path.split("."), at), i, None
-        before, after = path.split("?")
-        match = re.compile(re.escape(before) + r"(-?[0-9]+)" + re.escape(after))
-        choices = [(int(m[1]), key) for name, key in frame.names.items() if (m := match.fullmatch(name))]
+        match = re.compile(r"(-?[0-9]+)".join(map(re.escape, path.split("?"))))
+        choices = [(tuple(map(int, m.groups())), key) for name, key in frame.names.items() if (m := match.fullmatch(name))]
         if not choices or len(choices) > 255:
             raise at.error(f"invalid field or array index {path}")
-        index = f"INT_TO_DINT({dynamic})" if self.types[dynamic] == "INT" else dynamic
-        low = choices[0][0]
-        if low:
-            index = f"({index} - DINT#{low})"
+        choices.sort()
+        index = ""
+        for axis, (expr, kind) in enumerate(dynamic):
+            current = f"INT_TO_DINT({expr})" if kind == "INT" else expr
+            bounds = sorted({coord[axis] for coord, _ in choices})
+            low = bounds[0]
+            if low:
+                current = f"({current} - DINT#{low})"
+            if len(dynamic) > 1:
+                # Check each coordinate before flattening; a high second
+                # coordinate must not silently alias the following row.
+                valid = ", ".join(f"DINT#{k}" for k in range(len(bounds)))
+                current = f"MUX({current}, {valid})"
+            index = f"({index} * DINT#{len(bounds)} + {current})" if index else current
+        if len(dynamic) > 1:
+            low = 0
         slots = [slot for _, slot in choices]
         return f"MUX({index}, {', '.join(slots)})", i, (index, slots, low)
 
@@ -480,6 +537,14 @@ class Linker(Frontend):
                 parts, i = arguments(seq, i)
                 child = self.frame(fn, frame.path + f".{word}_{self.serial+1}", stack)
                 self.invoke(frame, child, token, parts, stack)
+                if fn.result == "$COMPOUND":
+                    tail = word
+                    while i+1 < len(seq) and seq[i].text == ".":
+                        tail += "." + seq[i+1].text
+                        i += 2
+                    if tail not in child.names:
+                        raise token.error("select a field or assign the complete result")
+                    word = tail
                 result.append(replace(token, text=child.names[word]))
             elif i < len(seq) and seq[i].text == ":=" and result and result[-1].text in ("(", ","):
                 result.append(token)  # named input of a built-in function or block
@@ -591,7 +656,7 @@ class Linker(Frontend):
         stack = stack + (unit.name.text,)
         reset = [v for v in unit.variables.values() if v.group == "VAR_TEMP" or
                  (unit.result and v.group in ("VAR", "VAR_OUTPUT") and v.modifier != "CONSTANT")]
-        if unit.result:
+        if unit.result and unit.result != "$COMPOUND":
             reset.append(Variable(unit.name, unit.result))
         for v in reset:
             zero = {"BOOL": "FALSE", "TIME": "T#0ms", "REAL": "0.0"}.get(v.kind, self.values.default(v.kind))
@@ -634,9 +699,19 @@ class Linker(Frontend):
                         self.indexed_store(frame, at, selection, seq[pos+1:], stack)
                         i = end + 1
                         continue
-                if len(seq) == 3 and seq[1].text == ":=" and self.members(frame.names, at.text):
-                    for dest, src in self.pair_members(frame, at, frame, seq[2]):
-                        self.assign(at, frame.names[dest], code(at, frame.names[src]))
+                if len(seq) >= 3 and seq[1].text == ":=" and self.members(frame.names, at.text):
+                    source = frame
+                    if len(seq) > 3:
+                        fn = self.units.get(seq[2].text)
+                        if not fn or fn.result != "$COMPOUND" or seq[3].text != "(":
+                            raise seq[2].error("expected compound variable or function")
+                        args, close = arguments(seq, 3)
+                        if close != len(seq):
+                            raise seq[2].error("unexpected tokens after function result")
+                        source = self.frame(fn, frame.path + f".{fn.name.text}_{self.serial+1}", stack)
+                        self.invoke(frame, source, seq[2], args, stack)
+                    for dest, src in self.pair_members(frame, at, source, seq[2]):
+                        self.assign(at, frame.names[dest], code(at, source.names[src]))
                     i = end + 1
                     continue
                 flat = self.expression_tokens(frame, seq, stack)
@@ -653,22 +728,49 @@ class Linker(Frontend):
 
     def link(self, front):
         self.read()
-        self.global_names = {key: self.declare(var, "GLOBAL." + key) for key, var in self.globals.items()}
-        tasks = sorted(self.tasks.values(), key=lambda task: task["priority"])
+        shared = {key: self.declare(var, "GLOBAL." + key) for key, var in self.config_globals.items()}
+        tasks, scopes = [], {}
+        for resource, (variables, local) in self.resources.items():
+            prefix = resource + "." if len(self.resources) > 1 else ""
+            local_names = {key: self.declare(var, prefix + "GLOBAL." + key) for key, var in variables.items()}
+            scopes[resource] = self.config_globals | variables, shared | local_names
+            for task in local:
+                for spec in task["programs"]:
+                    spec["path"] = prefix + spec["path"]
+            tasks.extend(local)
+        tasks.sort(key=lambda t: (t.get("trigger") != "STARTUP", t["priority"]))
         interval = reduce(gcd, (t["period_ms"] for t in tasks))
         if interval > 65535:
             raise self.current.error("scan period must be 1..65535 ms")
-        for task in tasks:
+        for index, task in enumerate(tasks):
+            self.globals, self.global_names = scopes[task["resource"]]
             ticks = task["period_ms"] // interval
             first = self.units[task["programs"][0]["pou"]].name
-            if ticks > 1:
-                count = self.declare(Variable(first, "DINT"), "$TASK." + task["name"])
+            label = "$TASK." + (task["resource"] + "." if len(scopes) > 1 else "") + task["name"]
+            trigger = task.get("trigger")
+            if trigger in ("STARTUP", "SINGLE"):
+                latch = self.declare(Variable(first, "BOOL"), label)
+                signal = "TRUE"
+                if trigger == "SINGLE":
+                    signal = self.global_names.get(task["event"])
+                    if self.types.get(signal) != "BOOL":
+                        raise first.error("SINGLE requires a BOOL global")
+                # Sample before the program can modify its trigger.
+                self.output.extend(code(first, f"IF NOT {signal} THEN {latch} := FALSE; END_IF; "
+                                          f"IF {signal} AND NOT {latch} THEN {latch} := TRUE;"))
+            elif ticks > 1:
+                count = self.declare(Variable(first, "DINT"), label)
                 self.output.extend(code(first, f"IF {count} = 0 THEN {count} := {ticks};"))
+            start = len(self.output)
             for spec in task["programs"]:
                 self.run_frame(self.frame(self.units[spec["pou"]], spec["path"]), ())
-            if ticks > 1:
+            self.output[start:] = [replace(t, task=index) for t in self.output[start:]]
+            if trigger in ("STARTUP", "SINGLE"):
+                self.output.extend(code(first, "END_IF;"))
+            elif ticks > 1:
                 self.output.extend(code(first, f"END_IF; {count} := {count} - 1;"))
-        root = tasks[0]["programs"][0]
+        root = tasks[0]["programs"][0].copy()
+        root["path"] = root["path"].split(".")[-1]
         at = self.units[root["pou"]].name
         if not self.output:
             raise at.error("empty program")
@@ -700,6 +802,10 @@ class Linker(Frontend):
             info["read_only"] = sorted(external(key) for key in self.constants)
         info["frames"] = self.frames
         info["instances"] = self.instances
+        for i, task in enumerate(self.schedule):
+            spans = [s for s in info["instructions"] if s.get("task") == i and s["end"] > s["start"]]
+            if spans:
+                task.update(start=spans[0]["start"], end=spans[-1]["end"])
         info["tasks"] = self.schedule
 
 
@@ -771,9 +877,25 @@ def lower_il(unit, units):
     def invert(at, tokens):
         return code(at, "NOT (") + tokens + code(at, ")")
 
+    # A back edge to an LD starts a structured, budgeted loop. Crossing
+    # edges and loops depending on an implicit incoming register are invalid.
+    loops = {}
+    for end, row in enumerate(lines):
+        if row and row[0].text in ("JMP", "JMPC", "JMPCN"):
+            target = labels.get(text(row[1:]), end+1)
+            if target <= end:
+                first = next((r for r in lines[target:end+1] if r), [])
+                if not first or first[0].text not in ("LD", "LDN") or target in loops or any(
+                        target <= k < end and lines[k] and lines[k][0].text in ("RET", "JMP", "JMPC", "JMPCN")
+                        for k in range(target, end)):
+                    raise row[0].error("unstructured backward IL jump")
+                loops[target] = end
+
     def emit(i, acc, depth, kind=None):
         nonlocal budget
         while i < len(lines):
+            if i in loops:
+                output.extend(code(lines[loops[i]][0], "REPEAT"))
             row = lines[i]
             i += 1
             if not row:
@@ -790,7 +912,17 @@ def lower_il(unit, units):
                 # backend spills a right-hand expression before the left.
                 acc = code(at, arg if op == "LD" else f"NOT ({arg})")
                 kind = operand_type(row[1:])
-            elif op == "CAL":
+            elif op in ("RETC", "RETCN"):
+                if not acc:
+                    raise at.error("missing IL accumulator")
+                condition = invert(at, acc) if op == "RETC" else acc
+                output.extend(code(at, "IF") + condition + code(at, "THEN"))
+                emit(i, code(at, "FALSE" if op == "RETC" else "TRUE"), depth+1, "BOOL")
+                output.extend(code(at, "END_IF;"))
+                return
+            elif op in ("CAL", "CALC", "CALCN"):
+                if op != "CAL" and not acc:
+                    raise at.error("missing IL accumulator")
                 if acc and not re.fullmatch(r"[+-]?\s*\d+", text(acc)):
                     acc = save(at, acc, kind)
                 # IL library templates use positional arguments because IEC pin
@@ -798,15 +930,29 @@ def lower_il(unit, units):
                 instance = unit.variables.get(row[1].text) if len(row) > 1 else None
                 if instance and BLOCK.get(instance.kind) == "FW" and len(row) > 2 and row[2].text == "(":
                     parts, end = arguments(row, 2)
-                    if end == len(row) and len(parts) == 2 and not any(t.text == ":=" for t in row):
-                        arg = f"{row[1].text}(IN := {text(parts[0])}, PT := {text(parts[1])})"
+                    spec = FIRMWARE[instance.kind]
+                    pins = list(spec["inputs"]) if "outputs" in spec else ["IN", "PT"]
+                    if end == len(row) and len(parts) == len(pins) and not any(t.text == ":=" for t in row):
+                        inputs = ", ".join(f"{key} := {text(part)}" for key, part in zip(pins, parts))
+                        arg = f"{row[1].text}({inputs})"
+                if op != "CAL":
+                    output.extend(code(at, "IF") + (acc if op == "CALC" else invert(at, acc)) + code(at, "THEN"))
                 output.extend(code(at, arg + ";"))
+                if op != "CAL":
+                    output.extend(code(at, "END_IF;"))
             elif op == "RET":
                 return
             elif op in ("JMP", "JMPC", "JMPCN"):
                 target = labels.get(arg, -1)
                 if target < i:
-                    raise at.error(f"unknown or backward IL jump {arg}")
+                    if loops.get(target) != i-1:
+                        raise at.error(f"unknown or backward IL jump {arg}")
+                    if op != "JMP" and not acc:
+                        raise at.error("missing IL accumulator")
+                    done = code(at, "FALSE") if op == "JMP" else invert(at, acc) if op == "JMPC" else acc
+                    output.extend(code(at, "UNTIL") + done + code(at, "END_REPEAT;"))
+                    acc, kind = code(at, "FALSE" if op == "JMPC" else "TRUE"), "BOOL"
+                    continue
                 if op == "JMP":
                     i = target
                 else:
@@ -846,8 +992,10 @@ def lower_il(unit, units):
     return output
 
 
-def lower_sfc(unit):
+def lower_sfc(unit, depth=0):
     """Resolve transitions on a snapshot. A step can be consumed only once."""
+    if depth > 6:
+        raise unit.name.error("SFC macro step nesting limit exceeded")
     steps, actions, transitions = {}, {}, []
     step_tokens = {}
     body, i = unit.body, 0
@@ -916,9 +1064,13 @@ def lower_sfc(unit):
             take(":")
             if action.text in actions:
                 raise action.error("duplicate SFC action")
-            seq = []
-            while not accept("END_ACTION"):
-                seq.append(take())
+            seq, nesting = [], 0
+            while True:
+                item = take()
+                if item.text == "END_ACTION" and not nesting:
+                    break
+                nesting += (item.text == "ACTION") - (item.text == "END_ACTION")
+                seq.append(item)
             actions[action.text] = seq
         else:
             raise at.error(f"unsupported SFC construct {at.text}")
@@ -988,5 +1140,15 @@ def lower_sfc(unit):
     for name, body in actions.items():
         if name in enabled:
             at, expr = enabled[name]
+            if body and body[0].text in ("STEP", "INITIAL_STEP"):
+                # Each nested chart owns independent state. Re-enter through
+                # its initial steps after its parent has become inactive.
+                before = set(unit.variables)
+                body = lower_sfc(replace(unit, body=body), depth+1)
+                reset = code(at, "ELSE")
+                for key, var in unit.variables.items():
+                    if key not in before and var.kind == "BOOL":
+                        reset.extend(code(at, f"{key} := {var.init or 'FALSE'};"))
+                body += reset
             result.extend(code(at, f"IF {expr} THEN") + body + code(at, "END_IF;"))
     return result

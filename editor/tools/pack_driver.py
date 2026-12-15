@@ -24,6 +24,7 @@ pack_driver.py — TiZi Driver Packager
 
 import sys
 import os
+import hashlib
 import json
 import struct
 import argparse
@@ -56,7 +57,7 @@ def pack_driver(driver_dir: Path, output_path: Path) -> None:
         "mode":        driver_info.get("mode", "NCC"),
         "pack_time":   datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=None).encode("utf-8")
+
 
     # 收集所有文件（递归），跳过隐藏文件/目录
     files: list[tuple[str, bytes]] = []
@@ -70,6 +71,8 @@ def pack_driver(driver_dir: Path, output_path: Path) -> None:
             rel_str = "/".join(rel.parts)   # 统一使用 '/' 分隔符
             files.append((rel_str, file_path.read_bytes()))
 
+    manifest["sha256"] = {path: hashlib.sha256(data).hexdigest() for path, data in files}
+    manifest_bytes = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
     # 写入 .cab
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "wb") as out:

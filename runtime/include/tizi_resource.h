@@ -15,8 +15,8 @@
 #define TZ_RESOURCE_MAX_IMAGE 65536u
 #define TZ_RESOURCE_MAX_STATE 8192u
 #define TZ_RESOURCE_MAX_TIMERS 32u
-#define TZ_RESOURCE_MAX_COUNTERS 32u
-#define TZ_RESOURCE_MAX_EDGES 32u
+#define TZ_RESOURCE_MAX_COUNTERS 128u
+#define TZ_RESOURCE_MAX_EDGES 128u
 
 #define TZ_RETAIN_DESCRIPTOR 24u
 #define TZ_RESOURCE_LEGACY_BANKS 11u
@@ -27,7 +27,7 @@
 #define TZ_RETAIN_MAX (8u + TZ_RETAIN_EXTENDED + TZ_RETAIN_WIDE_MASKS + TZ_RESOURCE_MAX_STATE)
 
 enum { TZ_VM_OK, TZ_VM_DIV_ZERO, TZ_VM_OVERFLOW, TZ_VM_MUX_RANGE, TZ_VM_SQRT_DOMAIN, TZ_VM_SHIFT_RANGE,
-       TZ_VM_BUDGET, TZ_VM_TIMEOUT, TZ_VM_ZERO_STEP };
+       TZ_VM_BUDGET, TZ_VM_TIMEOUT, TZ_VM_ZERO_STEP, TZ_VM_CLOCK, TZ_VM_WATCHDOG };
 
 #define TZ_SCAN_BUDGET 100000u
 #define TZ_SCAN_TIMEOUT_US 50000u
@@ -63,6 +63,8 @@ typedef struct {
     const char *name;
     uint8_t version, input_type, preset_type, output_type, state_bytes;
     bool (*call)(uint8_t *state, bool input, uint32_t preset_ms, uint32_t now_ms);
+    uint64_t pin_types;
+    void (*typed)(uint8_t *state, const uint64_t *inputs, uint64_t *outputs, uint32_t now_ms);
 } TzFirmwareBlock;
 typedef struct TzFirmwareRegistry {
     const TzFirmwareBlock *blocks;
@@ -75,7 +77,24 @@ typedef struct {
 } TzFirmwareError;
 const TzFirmwareRegistry *tz_firmware_default(void);
 
+#define TZ_TASK_MAX 64u
 typedef struct {
+    uint64_t count, total_us, min_us, max_us, last_us, jitter_us, overruns;
+} TzTiming;
+
+typedef struct TzProfile {
+    TzTiming scan, tasks[TZ_TASK_MAX];
+    uint64_t entered_us;
+    int active;
+    unsigned next;
+} TzProfile;
+
+typedef struct {
+    const uint8_t *build_id, *task_table;
+    uint8_t task_count;
+    struct TzProfile *profile;
+    bool (*rtc_ms)(void *context, uint64_t *utc_ms);
+    void *rtc_context;
     const TzFirmwareRegistry *registry;
     const uint8_t *firmware; /* instance count followed by validated descriptors */
     TzForces *forces; /* optional caller-owned table, zero-initialized after load */
@@ -145,6 +164,10 @@ TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, si
                                         uint8_t *state, size_t capacity,
                                         const TzFirmwareRegistry *registry, TzFirmwareError *missing);
 void tz_resource_reset(TzResource *vm);
+/* Restart between scans. HOT preserves committed RAM, never a suspended scan. */
+typedef enum { TZ_COLD_START, TZ_WARM_START, TZ_HOT_START } TzStartMode;
+bool tz_resource_restart(TzResource *vm, TzExecution *execution, TzStartMode mode,
+                         const uint8_t *record, size_t size);
 /* Request is action, bank, index, then the exact little-endian value (none for release).
  * Reply is the active list of (bank,index) pairs. Call only between scans. */
 bool tz_resource_edit(TzResource *vm, const uint8_t *request, size_t size,

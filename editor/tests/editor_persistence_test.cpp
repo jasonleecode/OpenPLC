@@ -4,6 +4,7 @@ extern "C" {
 }
 #endif
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QtTest>
 #include "ucode_mux_scans.h"
 #include <QTreeWidget>
@@ -28,6 +29,7 @@ extern "C" {
 #include <QToolBar>
 #include <QToolButton>
 #include <QTableWidget>
+#include <QListWidget>
 #include <QComboBox>
 #include <QCheckBox>
 #ifndef Q_MOC_RUN
@@ -45,6 +47,8 @@ extern "C" {
 #include "../src/app/LibraryPanel.h"
 #include "../src/app/ProjectManager.h"
 #include "../src/app/ProjectScheduleDialog.h"
+#include "../src/app/TypeEditor.h"
+#include "../src/sim/DebugTraceView.h"
 #include "../src/app/DriverModes.h"
 #include "../src/app/UcodeDiagnostics.h"
 #include "../src/editor/scene/PlcOpenViewer.h"
@@ -164,6 +168,10 @@ private slots:
     void projectBuildModes();
     void cleanAndRebuild();
     void ucodeBuild();
+    void ucodeModern();
+    void ucodeWideGraph();
+    void driverPackage();
+    void scheduleEditing();
     void graphBreakpoints();
     void sfcBreakpoints();
     void firmwareFbd();
@@ -2646,7 +2654,9 @@ static void toggleUcodeInput(SmartSimWidget* sim, int index)
     for (auto* label : sim->findChildren<QLabel*>()) {
         const auto bit = label->property("simDiIndex");
         if (bit.isValid() && bit.toInt() == index) {
+            QSignalSpy refresh(sim, &SmartSimWidget::debugValuesChanged);
             QTest::mouseClick(label, Qt::LeftButton);
+            QTRY_VERIFY(!refresh.isEmpty());
             return;
         }
     }
@@ -2665,7 +2675,7 @@ static void checkUcodeMemory(const QByteArray& image, const QJsonObject& map)
     const auto ram = memory["state"].toObject();
     QCOMPARE(rom["used_bytes"].toInt(), image.size());
     QCOMPARE(rom["code_bytes"].toInt(), int(vm.code_size));
-    QCOMPARE(rom["header_bytes"].toInt() + rom["initial_bytes"].toInt(), int(vm.code - bytes));
+    QCOMPARE(rom["header_bytes"].toInt() + rom["initial_bytes"].toInt(), int(vm.code - bytes) + (vm.build_id ? 4 : 0));
     QCOMPARE(rom["free_bytes"].toInt(), int(TZ_RESOURCE_MAX_IMAGE - image.size()));
     QCOMPARE(ram["used_bytes"].toInt(), int(vm.state_size));
     QCOMPARE(ram["free_bytes"].toInt(), int(TZ_RESOURCE_MAX_STATE - vm.state_size));
@@ -2991,7 +3001,7 @@ void EditorPersistenceTest::firmwareFbd()
     const auto points = w.currentLinePoints();
     QVERIFY(!points.isEmpty());
     sim->setConditionalBreakpoints(points, "MAIN_INSTANCE.RAWINPUT", "==", true);
-    QCOMPARE(w.m_conditionalPoints, points);
+    QTRY_COMPARE(w.m_conditionalPoints, points);
     QVERIFY(sim->stepProgram());
     QVERIFY(!w.m_scanSuspended);
     toggleUcodeInput(sim, 0);
@@ -2999,7 +3009,7 @@ void EditorPersistenceTest::firmwareFbd()
     QVERIFY(w.m_scanSuspended);
     QCOMPARE(scene->selectedTarget(), QString("3:Q>4:"));
     w.toggleUcodeBreakpoint();
-    QVERIFY(w.m_conditionalPoints.isEmpty());
+    QTRY_VERIFY(w.m_conditionalPoints.isEmpty());
     for (int i = 0; i < 3; ++i) QVERIFY(sim->stepProgram());
     for (const auto& var : w.m_lastDebugValues)
         if (var.name == "MAIN_INSTANCE.FILTERED") { QVERIFY(var.value.toBool()); return; }
@@ -3032,7 +3042,7 @@ void EditorPersistenceTest::sfcBreakpoints()
     const QString wire = "1:ACTION>2:IN:0";
     QVERIFY(scene->selectTarget(wire));
     w.toggleUcodeBreakpoint();
-    QVERIFY(!w.m_breakpoints.isEmpty());
+    QTRY_VERIFY(!w.m_breakpoints.isEmpty());
     QVERIFY(sim->stepProgram());
     QVERIFY(w.m_scanSuspended);
     QCOMPARE(scene->selectedTarget(), wire);
@@ -3062,26 +3072,201 @@ void EditorPersistenceTest::graphBreakpoints()
     const auto block = w.currentLinePoints();
     QVERIFY(!block.isEmpty());
     w.toggleUcodeBreakpoint();
-    QCOMPARE(w.m_breakpoints, block);
+    QTRY_COMPARE(w.m_breakpoints, block);
     w.toggleUcodeBreakpoint();
-    QVERIFY(w.m_breakpoints.isEmpty());
+    QTRY_VERIFY(w.m_breakpoints.isEmpty());
     const QString wire = "7:>8:PT";
     QVERIFY(scene->selectTarget(wire));
     QCOMPARE(scene->selectedTarget(), wire);
     w.toggleUcodeBreakpoint();
-    QCOMPARE(w.m_breakpoints, block);
+    QTRY_COMPARE(w.m_breakpoints, block);
     QVERIFY(sim->stepProgram());
     QVERIFY(w.m_scanSuspended);
     QCOMPARE(w.m_executionPc, block.first());
     QCOMPARE(scene->selectedTarget(), wire);
     w.toggleUcodeBreakpoint();
-    QVERIFY(w.m_breakpoints.isEmpty());
+    QTRY_VERIFY(w.m_breakpoints.isEmpty());
     QVERIFY(sim->stepProgram());
     QVERIFY(!w.m_scanSuspended);
     QVERIFY(scene->selectTarget("8:Q>9:"));
     QVERIFY(!w.currentLinePoints().isEmpty());
     w.m_project->markDirty();
     QVERIFY(w.currentLinePoints().isEmpty());
+}
+
+void EditorPersistenceTest::ucodeModern()
+{
+    QTemporaryDir tmp;
+    const auto file = tmp.filePath("modern.tizi");
+    write(file, R"XML(<TiZiProject name="Modern" targetType="Linux" driver="linux" mode="UCODE">
+    <dataTypes><dataType name="Packet"><baseType><struct>
+        <variable name="reading"><type><DINT/></type></variable>
+    </struct></baseType></dataType></dataTypes>
+    <pou name="Main" type="program" language="ST"><variables>
+    <var name="Sample1" class="Local" type="Packet"/>
+    <var name="stamp" class="Local" type="DT"/>
+    <var name="label1" class="Local" type="WSTRING[8]"/>
+    <var name="range1" class="Local" type="TZ_RANGE"/>
+    <var name="ok1" class="Local" type="BOOL"/>
+    </variables><code><![CDATA[stamp := RTC();
+label1 := LEFT("你好PLC", 3); (* Sample1.reading *)
+range1(VALUE := DINT#20, LOW := DINT#2, HIGH := DINT#9);
+Sample1.reading := range1.OUT;
+ok1 := Sample1.reading = 9 AND NOT range1.VALID;
+]]></code></pou>
+    <configurations><configuration name="config"><resource name="res">
+    <task name="first" startup="true" watchdog="T#10ms"><pouInstance name="primary" typeName="Main"/></task>
+    </resource></configuration></configurations></TiZiProject>)XML");
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(file));
+    TypeEditor types(w.m_project, &w);
+    auto* table = types.findChild<QTableWidget*>("typeTable");
+    QCOMPARE(table->rowCount(), 1);
+    table->item(0,1)->setText("STRUCT reading:DINT; history:ARRAY [1..2] OF LINT; END_STRUCT");
+    types.accept();
+    QCOMPARE(types.result(), int(QDialog::Accepted));
+    QVERIFY(w.m_project->saveToFile(file));
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    const auto map = w.m_lastUcodeMap;
+    QCOMPARE(map["format"].toInt(), 2);
+    QCOMPARE(map["instruction_version"].toInt(), 18);
+    QVERIFY(QFileInfo::exists(QFileInfo(w.m_lastBuildOutput).absolutePath()+"/"+map["build_id"].toString()+".tzsym"));
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    auto* add = w.findChild<QPushButton*>("watchAdd");
+    auto* remove = w.findChild<QPushButton*>("watchRemove");
+    QVERIFY(add && remove);
+    for (auto name : {"PRIMARY.OK1","PRIMARY.SAMPLE1.READING"}) {
+        w.m_watchPicker->setCurrentText(name);
+        add->click();
+    }
+    QCOMPARE(w.m_watchTable->rowCount(),2);
+    QVERIFY(sim->stepProgram());
+    bool ok = false, unicode = false;
+    for (const auto& v : w.m_lastDebugValues) {
+        if (v.name == "PRIMARY.OK1") ok = v.value.toBool();
+        if (v.name == "PRIMARY.LABEL1") unicode = v.value.toString() == "你好P";
+    }
+    QVERIFY(ok && unicode);
+    QTimer::singleShot(0, [] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        auto* list = dialog->findChild<QListWidget*>();
+        QVERIFY(list);
+        list->setCurrentRow(0);
+        dialog->accept();
+        QCOMPARE(list->count(), 3);
+    });
+    w.references("PRIMARY.SAMPLE1.READING");
+    auto* tab = w.m_subWinPouMap.key(w.m_project->pous.first());
+    QVERIFY(tab);
+    auto* definitionTable = tab->findChild<QTableWidget*>("varTable");
+    QVERIFY(definitionTable);
+    QCOMPARE(definitionTable->currentRow(), 0);
+    QVERIFY(w.m_traceView->csv().contains("PRIMARY.SAMPLE1.READING"));
+    QVERIFY(w.m_traceView->csv().contains("\"9\""));
+    remove->click();
+    QCOMPARE(w.m_watchTable->rowCount(),1);
+    QSaveFile replacement(file);
+    QVERIFY(replacement.open(QFile::WriteOnly));
+    QVERIFY(replacement.write(read(file).replace("DINT#20", "DINT#12")) > 0);
+    QVERIFY(replacement.commit());
+    QTRY_VERIFY(!sim->programReady());
+}
+
+void EditorPersistenceTest::ucodeWideGraph()
+{
+    QTemporaryDir tmp;
+    for (const auto language : {QByteArray("FBD"),QByteArray("LD")}) {
+        MainWindow w;
+        const auto file = tmp.filePath(QString::fromLatin1(language)+".tizi");
+        auto xml = QByteArray(R"XML(<TiZiProject name="WideGraph" targetType="Linux" driver="linux" mode="UCODE">
+<pou name="Main" type="program" language="FBD"><variables>
+<var name="lhs" class="Local" type="LINT" init="4294967296"/>
+<var name="rhs" class="Local" type="LINT" init="3"/>
+<var name="sum1" class="Local" type="LINT"/>
+</variables><graphical><![CDATA[FBD
+<FBD>
+<inVariable localId="1"><position x="10" y="20"/><connectionPointOut/><expression>lhs</expression></inVariable>
+<inVariable localId="2"><position x="10" y="60"/><connectionPointOut/><expression>rhs</expression></inVariable>
+<block localId="3" typeName="ADD"><position x="150" y="10"/><inputVariables>
+<variable formalParameter="IN1"><connectionPointIn><connection refLocalId="1"/></connectionPointIn></variable>
+<variable formalParameter="IN2"><connectionPointIn><connection refLocalId="2"/></connectionPointIn></variable>
+</inputVariables><outputVariables><variable formalParameter="OUT"><connectionPointOut/></variable></outputVariables></block>
+<outVariable localId="0"><position x="310" y="20"/><connectionPointIn><connection refLocalId="3" formalParameter="OUT"/></connectionPointIn><expression>sum1</expression></outVariable>
+</FBD>]]></graphical></pou></TiZiProject>)XML");
+        write(file, xml.replace("FBD", language));
+        QVERIFY(w.m_projectManager->openProject(file));
+        w.buildProject();
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+        QVERIFY(w.m_lastUcodeMap["ir"].toObject()["direct_graph"].toBool());
+        w.openSmartSim();
+        w.downloadProject();
+        QVERIFY(w.m_smartSimWindow->stepProgram());
+        qint64 result = 0;
+        for (const auto& v : w.m_lastDebugValues) if (v.name.endsWith(".SUM1")) result = v.value.toLongLong();
+        QCOMPARE(result, qint64(4294967299));
+    }
+}
+
+void EditorPersistenceTest::driverPackage()
+{
+    MainWindow w;
+    QTemporaryDir tmp;
+    QTemporaryDir target(tmp.filePath("test-package-XXXXXX"));
+    QVERIFY(target.isValid());
+    const auto path = target.filePath("driver.json");
+    const auto package = tmp.filePath("test.cab");
+    const QByteArray file = R"({"name":"updated","mode":"UCODE"})";
+    const auto digest = QCryptographicHash::hash(file, QCryptographicHash::Sha256).toHex();
+    const auto json = QJsonDocument(QJsonObject{
+        {"dir_name", QFileInfo(target.path()).fileName()}, {"name","test"},
+        {"sha256", QJsonObject{{"driver.json", QString::fromLatin1(digest)}}}
+    }).toJson();
+    QByteArray bytes("TZDR");
+    QDataStream stream(&bytes, QIODevice::Append);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint8(1) << quint32(json.size());
+    stream.writeRawData(json.constData(), json.size());
+    stream << quint32(1) << quint16(11);
+    stream.writeRawData("driver.json", 11);
+    stream << quint32(file.size());
+    stream.writeRawData(file.constData(), file.size());
+    write(path, "original");
+    for (const auto& data : {bytes.left(bytes.size()-1), QByteArray(bytes).replace("updated", "damaged"), bytes}) {
+        write(package, data);
+        chooseMessage(QMessageBox::Yes, [] { chooseMessage(QMessageBox::Ok); });
+        w.installDriverCab(package, tmp.path());
+        QCOMPARE(read(path), data == bytes ? file : QByteArray("original"));
+    }
+}
+
+void EditorPersistenceTest::scheduleEditing()
+{
+    ProjectModel project;
+    project.mode = "UCODE";
+    project.addPou("Alpha", PouType::Program, PouLanguage::ST);
+    project.addPou("Beta", PouType::Program, PouLanguage::ST);
+    ProjectScheduleDialog dialog(&project);
+    auto* tree = dialog.findChild<QTreeWidget*>("scheduleTree");
+    auto* res = tree->topLevelItem(0)->child(0);
+    QCOMPARE(res->childCount(),2);
+    for (int i=0; i<2; ++i) qobject_cast<QLineEdit*>(tree->itemWidget(res->child(i),2))->setText("T#70s");
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Rejected));
+    qobject_cast<QLineEdit*>(tree->itemWidget(res->child(0),2))->setText("T#20ms");
+    tree->setCurrentItem(res->child(1));
+    dialog.findChild<QPushButton*>("scheduleUp")->click();
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    auto tasks = project.configurations.elementsByTagName("task");
+    QCOMPARE(tasks.at(0).firstChildElement("pouInstance").attribute("typeName"),QString("Beta"));
+    project.removePou("Beta");
+    QCOMPARE(tasks.size(), 1);
+    QCOMPARE(tasks.at(0).firstChildElement("pouInstance").attribute("typeName"),QString("Alpha"));
 }
 
 void EditorPersistenceTest::ucodeBuild()
@@ -3650,7 +3835,7 @@ msg := 'REPEAT $' UNTIL END_REPEAT'; name_repeat := "UNTIL"; {REPEAT}
     QVERIFY(editor);
     editor->moveCursor(QTextCursor::Start);
     w.toggleUcodeBreakpoint();
-    QCOMPARE(w.m_breakpoints, QList<int>{0});
+    QTRY_COMPARE(w.m_breakpoints, QList<int>{0});
     QCOMPARE(editor->extraSelections().size(), 1);
     QSignalSpy position(sim, &SmartSimWidget::executionPosition);
     QVERIFY(sim->stepProgram());
@@ -3667,15 +3852,15 @@ msg := 'REPEAT $' UNTIL END_REPEAT'; name_repeat := "UNTIL"; {REPEAT}
     QCOMPARE(position.last().first().toInt(), int(TZ_HALT_CONDITION));
     QCOMPARE(sample("TOTAL").value.toInt(), 10);
     QVERIFY(sim->resetProgram());
-    QVERIFY(w.m_breakpoints.isEmpty() && editor->extraSelections().isEmpty());
+    QTRY_VERIFY(w.m_breakpoints.isEmpty() && editor->extraSelections().isEmpty());
     editor->setTextCursor(QTextCursor(editor->document()->findBlockByNumber(3)));
     const auto loopPoints = w.currentLinePoints();
     QCOMPARE(loopPoints.size(), 1);
     w.toggleUcodeBreakpoint();
-    QCOMPARE(w.m_breakpoints, loopPoints);
+    QTRY_COMPARE(w.m_breakpoints, loopPoints);
     sim->setConditionalBreakpoints(loopPoints, "MAIN_INSTANCE.TOTAL", "==", 5);
-    QVERIFY(w.m_breakpoints.isEmpty());
-    QCOMPARE(w.m_conditionalPoints, loopPoints);
+    QTRY_VERIFY(w.m_breakpoints.isEmpty());
+    QTRY_COMPARE(w.m_conditionalPoints, loopPoints);
     QSignalSpy partialTrace(sim, &SmartSimWidget::traceUpdated);
     sim->setTraceVariables({"MAIN_INSTANCE.TOTAL"});
     partialTrace.clear();
@@ -3690,7 +3875,7 @@ msg := 'REPEAT $' UNTIL END_REPEAT'; name_repeat := "UNTIL"; {REPEAT}
     QVERIFY(w.m_registerLabel->text().contains("0x00000005"));
     QVERIFY(partialTrace.isEmpty());
     w.toggleUcodeBreakpoint();
-    QVERIFY(w.m_conditionalPoints.isEmpty());
+    QTRY_VERIFY(w.m_conditionalPoints.isEmpty());
     QVERIFY(sim->stepProgram());
     QCOMPARE(sample("TOTAL").value.toInt(), 10);
     QVERIFY(!w.m_scanSuspended && w.m_registerLabel->isHidden());

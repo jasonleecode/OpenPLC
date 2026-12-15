@@ -26,10 +26,17 @@ def compare(native, tmp, compiler="arm-none-eabi-gcc", emulator="qemu-system-arm
              f"static const uint32_t first_ms = {first}u;"]
     cases = []
     paths = sorted((RUNTIME / "examples").glob("*.tzil"))
-    paths.extend(HERE.parent / name for name in ("bistable.st", "functions.st", "mux.st", "repeated.st", "real.st", "math.st", "bits.st", "retain.st", "shifts.st", "mod.st", "integers.st", "scheduled.st", "large.st", "wide.st", "compound.st", "values.st", "loops.st", "firmware.st"))
+    paths.extend(HERE.parent / name for name in ("bistable.st", "functions.st", "mux.st", "repeated.st", "real.st", "math.st", "bits.st", "retain.st", "shifts.st", "mod.st", "integers.st", "scheduled.st", "large.st", "wide.st", "compound.st", "values.st", "loops.st", "firmware.st", "modern.st"))
     for k, path in enumerate(paths):
         source = path.read_text()
-        blob = compile_st(source, di=8, do=8, firmware=FIRMWARE)[0] if path.suffix == ".st" else assemble(source)
+        if path.suffix == ".st":
+            modern = path.name == "modern.st"
+            blob, _ = compile_st(source, di=8, do=8, firmware=FIRMWARE,
+                                 resource_format=2 if modern else 1, optimize=modern)
+            if modern:
+                assert blob[4:6] == bytes([2, 18])
+        else:
+            blob = assemble(source)
         resource = tmp / path.with_suffix(".tzr").name
         resource.write_bytes(blob)
         option = "--warm-trace" if path.name in ("retain.st", "integers.st", "large.st", "wide.st", "compound.st", "values.st") else "--state-crc"
@@ -37,6 +44,18 @@ def compare(native, tmp, compiler="arm-none-eabi-gcc", emulator="qemu-system-arm
                                 check=True, timeout=5)
         expected, state_crc = zip(*(map(int, row.split()) for row in result.stdout.splitlines()))
         assert len(expected) == len(inputs)
+        if path.name == "modern.st":
+            plain = tmp / "unoptimized.tzr"
+            plain.write_bytes(compile_st(source, di=8, do=8, firmware=FIRMWARE, resource_format=2)[0])
+            baseline = subprocess.run([native, plain, option], input=trace, text=True,
+                                      capture_output=True, check=True, timeout=5)
+            assert baseline.stdout == result.stdout
+            count, previous = 1, False
+            for sample, actual in zip(inputs, expected):
+                fire = bool(sample & 1)
+                count += int(fire and not previous)
+                assert actual == 2 + (2 <= count <= 9)
+                previous = fire
         lines.append(f"static const uint8_t image{k}[] FIXTURE = {array(blob)};")
         cases.append(f"{{image{k},sizeof image{k},{array(expected)},{array(state_crc)}}}")
     lines.append("static const struct { const uint8_t *image; size_t size;"
@@ -60,7 +79,7 @@ def run_cortex(tmp, compiler, emulator, math_enabled):
                           "-semihosting-config", "enable=on,target=native", "-kernel", elf],
                          check=True, timeout=10, capture_output=True, text=True)
     assert "verified all outputs" in emu.stderr, emu
-    print("Full VM" if math_enabled else "Compact VM (v7-v17 rejected)")
+    print("Full VM" if math_enabled else "Compact VM (v7-v18 rejected)")
     print(emu.stderr.replace("\0", ""), end="")
 
 

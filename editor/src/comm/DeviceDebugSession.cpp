@@ -536,7 +536,7 @@ void DeviceDebugSession::poll()
                                 m_sampleIndices << i;
                                 indexes += indexBytes(i);
                             };
-        for (int i = 0; i < m_symbols.size(); i++) if (m_symbols[i].name == m_watch) append(i);
+        for (int i = 0; i < m_symbols.size(); i++) if (m_watch.contains(m_symbols[i].name)) append(i);
         for (int i = 0; i < m_symbols.size(); i++) append(i);
         m_protocol->requestCommand(TZ_SNAPSHOT, indexes);
         return;
@@ -570,13 +570,14 @@ void DeviceDebugSession::control(const QString& command)
         }
         return;
     }
-    if ((command == "reset" || command == "coldStart") && (m_capabilities & 2)) {
+    const bool restart = m_ucodeActive && (command == "warmStart" || command == "hotStart");
+    if ((command == "reset" || command == "coldStart" || restart) && (m_capabilities & 2)) {
         if (m_ucodeActive) {
             m_ucode.setForces({});
             m_discardCapture = m_readIndex >= 0;
         }
-        m_startAfterReset = command == "coldStart";
-        m_protocol->requestCommand(0x25, QByteArray(1, 0));
+        m_startAfterReset = command != "reset";
+        m_protocol->requestCommand(0x25, QByteArray(1, command == "warmStart" ? 2 : command == "hotStart" ? 3 : 0));
         return;
     }
     if (command == "step" && (m_capabilities & 1)) {

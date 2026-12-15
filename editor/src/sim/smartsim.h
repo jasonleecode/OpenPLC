@@ -7,6 +7,8 @@
 #include <QVector>
 #include <QWidget>
 #include <memory>
+#include <QScopedValueRollback>
+#include <QFileSystemWatcher>
 
 #include "simdebugsession.h"
 
@@ -23,6 +25,13 @@ class SmartSimWidget : public QWidget {
 public:
     explicit SmartSimWidget(ProjectModel* project, QWidget* parent = nullptr);
     ~SmartSimWidget() override;
+    // UI handlers submit commands without waiting for a scan boundary.
+    template<typename F> auto submit(F fn) {
+        QScopedValueRollback<bool> scope(m_queued, true);
+        return fn();
+    }
+    enum class Restart { Cold, Warm, Hot };
+    void restartProgram(Restart kind);
     bool programReady() const { return m_programLoaded && m_runtimeReady && m_debugValid; }
 
 public slots:
@@ -69,6 +78,8 @@ private:
     QWidget* createDigitalPanel(const QString& title, bool output);
     QWidget* createAnalogPanel(const QString& title, bool output);
 
+    bool m_queued = false;
+    QFileSystemWatcher m_sourceWatcher;
     struct UcodeSimulation;
     std::unique_ptr<UcodeSimulation> m_ucode;
     QByteArray m_retainRecord;

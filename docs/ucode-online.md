@@ -1,5 +1,7 @@
 # UCODE 在线调试与画布监视
 
+> 本文保留原有阶段说明。v18 的功能范围、使用方法和兼容限制见[第 1 至 5 批验收清单](ucode-batches-1-5.md)。
+
 ## 从 SmartSim 开始
 
 打开 [ucode_loops.tizi](../editor/tests/fixtures/ucode_loops.tizi)，构建并下载到 SmartSim。保持 Hold 输入关闭，打开 Debugger，选择 MAIN_INSTANCE.TOTAL。

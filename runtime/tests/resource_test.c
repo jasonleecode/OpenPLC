@@ -301,8 +301,57 @@ static void test_boolean(void)
     }
 }
 
+static uint64_t profile_clock(void *context)
+{
+    uint64_t *ticks = context;
+    *ticks += 1200;
+    return *ticks;
+}
+
+static void test_profiles_and_restart(void)
+{
+    size_t n = make_image(latch, sizeof latch);
+    uint8_t container[256] = {0};
+    memcpy(container, image, 20);
+    container[4] = 2;
+    tz_p16(container+20, 1);
+    tz_p32(container+22, 32);
+    tz_p16(container+58, 2);
+    tz_p32(container+60, 12);
+    tz_p16(container+66, sizeof latch - 1);
+    tz_p32(container+68, 1);
+    tz_p16(container+76, 3);
+    tz_p32(container+78, (uint32_t)n);
+    memcpy(container+82, image, n);
+    n += 86;
+    seal(container, n);
+    assert(tz_resource_load(&vm, container, n, 2, 2, state, sizeof state) == TZ_RES_OK);
+    uint64_t ticks = 0;
+    TzProfile profile = {0};
+    TzScanLimits limits = {.now_us=profile_clock, .context=&ticks, .timeout_us=10000};
+    vm.profile = &profile;
+    uint8_t out = 0;
+    assert(tz_resource_scan_limited(&vm, 0, 1, &out, &limits));
+    assert(profile.tasks[0].count == 1 && profile.tasks[0].last_us == 1200 && profile.tasks[0].overruns == 1);
+    assert(profile.scan.count == 1 && profile.scan.max_us == profile.scan.min_us && state[1] == 1);
+    TzExecution e = {0};
+    assert(tz_resource_restart(&vm, &e, TZ_HOT_START, NULL, 0) && state[1] == 1 && !state[0]);
+    assert(!tz_resource_restart(&vm, &e, TZ_WARM_START, NULL, 0) && state[1] == 1);
+    assert(tz_resource_restart(&vm, &e, TZ_COLD_START, NULL, 0) && !state[1] && !profile.scan.count);
+    tz_p32(container+72, 1);
+    seal(container, n);
+    assert(tz_resource_load(&vm, container, n, 2, 2, state, sizeof state) == TZ_RES_OK);
+    vm.profile = &profile;
+    out = 7;
+    assert(!tz_resource_scan_limited(&vm, 10, 1, &out, &limits));
+    assert(vm.fault == TZ_VM_WATCHDOG && out == 7 && !tz_resource_restart(&vm, &e, TZ_HOT_START, NULL, 0));
+    assert(tz_resource_restart(&vm, &e, TZ_COLD_START, NULL, 0));
+    assert(!tz_resource_scan(&vm, 10, 1, &out) && vm.fault == TZ_VM_CLOCK);
+}
+
 int main(void)
 {
+    test_profiles_and_restart();
     test_limits();
     test_firmware();
     test_execution();

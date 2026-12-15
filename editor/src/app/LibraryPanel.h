@@ -2,6 +2,7 @@
 
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QFileSystemWatcher>
 #include <QTreeWidget>
 #include "../core/models/BlockLibrary.h"
 
@@ -24,6 +25,7 @@ private:
     QTreeWidget* m_tree;
     QTreeWidgetItem* m_users;
     QTreeWidgetItem* m_firmware = nullptr;
+    QFileSystemWatcher m_watcher;
     QStringList m_driverKey;
     QTextBrowser* m_preview;
     QString m_query;

@@ -32,9 +32,14 @@ def check_program(client):
         assert len(snap) == 60 and snap[:17] == struct.pack("<QQB", tick, tick * 10000000, expected)
         assert snap[17:49] == digest
         assert snap[49:54] == bytes([1, int(tick > 1), int(tick > 1), expected, 1])
+    timing = struct.unpack("<7Q", client.call(0x3c, b"\0"))
+    assert timing[0] == 3 and timing[2] <= timing[4] <= timing[3] and timing[5] == timing[3] - timing[2]
+    client.call(0x3c, b"\1", status=1)
     client.call(0x11, b"\2")
     snap = client.call(0x34)
     assert snap[16] == 0 and snap[52] == 3
+    client.call(0x25, b"\3")
+    assert client.call(0x34)[52:54] == bytes([0,1])
     client.call(0x11, b"\0")
     assert client.call(0x12) == bytes([1, 0])
 
@@ -203,6 +208,9 @@ def check_retain(binary, store):
         saved = record.read_bytes()
         assert len(saved) == 54 and saved[:4] == b"TZR1" and saved[4:28] == image[22:46]
         assert saved[28:-4] == struct.pack("<BhiifBHI", 1, 8, -123454, 30, 1.75, 90, 0x7ace, 0x800000ff)
+        c.call(0x25, b"\2")
+        check(c, 8, -3, 3)
+        assert record.read_bytes() == saved
         c.download(image[:-1] + bytes([image[-1] ^ 1]), MODE, wrong_crc=True)
         assert record.read_bytes() == saved
         c.call(0x43)
@@ -409,10 +417,10 @@ def run(binary, root):
         hello, caps = c.hello(), c.call(0x13)
         assert len(hello) == len(caps) == 16 and hello[0] & MODE and caps[5] & 0x18 == 0x18
         assert struct.unpack_from("<I", hello, 3)[0] == 1048576
-        limits = struct.pack("<BBBBII", 1, 1, 1, 17, 65536, 8192)
+        limits = struct.pack("<BBBBII", 1, 1, 1, 18, 65536, 8192)
         assert c.call(0x36) == limits and c.status()[0] == 4
         c.call(0x36, b"x", status=1)
-        assert c.call(0x3b) == struct.pack("<H5B", 0x8001, 1, 1, 2, 1, 6)
+        assert c.call(0x3b) == struct.pack("<H5B", 0x8001, 1, 1, 2, 1, 6) + struct.pack("<H5B", 0x8002, 1, 131, 2, 1, 0)
         c.call(0x3b, b"x", status=1)
         filtered = assemble("LD I0\nTZ_DI_FILTER DEB 20\nST Q0\nEND")
         c.download(filtered, MODE)

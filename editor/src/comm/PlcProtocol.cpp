@@ -280,9 +280,9 @@ void PlcProtocol::checkUcodeLimits(const QByteArray& data)
     emit logMessage(tr("UCODE v%1 (PLC v%2–v%3), image %4/%5 B, state %6/%7 B")
                     .arg(header[5]).arg(limits[2]).arg(limits[3]).arg(m_binData.size())
                     .arg(m_flashSize).arg(state).arg(stateLimit));
-    if (header[4] != limits[1]) {
+    if (header[4] != limits[1] && !(header[4] == 2 && limits[1] == 1 && limits[3] >= 18)) {
         fail(tr("UCODE format %1 is incompatible with PLC format %2.").arg(header[4]).arg(limits[1]));
-    } else if (header[5] >= 17 && limits[3] < 17) {
+    } else if (header[5] == 17 && limits[3] < 17) {
         checkUcodeFirmware({});
     } else if (header[5] < limits[2] || header[5] > limits[3]) {
         fail(tr("UCODE requires instruction version %1. The PLC supports versions %2–%3.")

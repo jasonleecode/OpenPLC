@@ -5,7 +5,7 @@
 #define TZ_INSTRUCTION_VERSION 6
 #else
 #include <math.h>
-#define TZ_INSTRUCTION_VERSION 17
+#define TZ_INSTRUCTION_VERSION 18
 _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024, "UCODE LREAL requires binary64");
 #endif
 
@@ -25,7 +25,7 @@ enum {
     SHIFT_LEFT = 68, SHIFT_RIGHT = 72, ROTATE_LEFT = 76, ROTATE_RIGHT = 80,
     MOD_VALUE = 84, CAST_VALUE, TRUNC_EXT, ABS_SINT,
     ABS_LINT, ABS_LREAL, NEG_LREAL, SHL_LWORD, SHR_LWORD, ROL_LWORD, ROR_LWORD,
-    SQRT_LREAL, SIN_LREAL, COS_LREAL, EXP_LREAL, END = 255
+    SQRT_LREAL, SIN_LREAL, COS_LREAL, EXP_LREAL, TEXT_OP = 100, READ_RTC, AS_DINT, AS_TIME, TYPED_CALL, END = 255
 };
 enum { Q, M, ACTIVE, DONE, START, WIDE_CV = 107 };
 enum { INT16_SLOT, INT32_SLOT, TIME_SLOT, REAL_SLOT, BYTE_SLOT, WORD_SLOT, DWORD_SLOT,
@@ -166,10 +166,22 @@ static bool di_filter(uint8_t *s, bool input, uint32_t pt, uint32_t now)
 }
 
 #define TZ_FIRMWARE_BLOCK(id, name, version, in, pt, out, size, impl) \
-    {id, #name, version, TZ_FW_##in, TZ_FW_##pt, TZ_FW_##out, size, impl},
+    {id, #name, version, TZ_FW_##in, TZ_FW_##pt, TZ_FW_##out, size, impl, 0, NULL},
+
+static void fw_range(uint8_t *state, const uint64_t *inputs, uint64_t *outputs, uint32_t now)
+{
+    (void)state;
+    (void)now;
+    int32_t value = (int32_t)inputs[0], low = (int32_t)inputs[1], high = (int32_t)inputs[2];
+    outputs[0] = (uint32_t)(low > high ? 0 : value < low ? low : value > high ? high : value);
+    outputs[1] = low <= value && value <= high;
+}
+#define TZ_FIRMWARE_TYPED(id, name, version, in, out, revision, types, ins, outs, size, impl) \
+    {id, #name, version, 128 | in, out, revision, size, NULL, types, impl},
 static const TzFirmwareBlock builtins[] = {
 #include "tizi_firmware.def"
 };
+#undef TZ_FIRMWARE_TYPED
 #undef TZ_FIRMWARE_BLOCK
 static const TzFirmwareRegistry defaults = {builtins, sizeof builtins / sizeof *builtins};
 
@@ -180,7 +192,9 @@ static const TzFirmwareBlock *binding(const TzFirmwareRegistry *registry, const 
     for (size_t i = 0; i < registry->count; ++i) {
         const TzFirmwareBlock *b = registry->blocks + i;
         if (b->id != tz_u16(d) || b->version != d[2]) continue;
-        if (result || !b->call || b->input_type != d[3] || b->preset_type != d[4] ||
+        if ((d[3] & 128) ? (!b->typed || !(d[3] & 127) || !d[4] || (d[3]&127)+d[4] > 16) : !b->call)
+            return NULL;
+        if (result || b->input_type != d[3] || b->preset_type != d[4] ||
             b->output_type != d[5] || b->state_bytes != d[6]) return NULL;
         result = b;
     }
@@ -197,6 +211,94 @@ const TzFirmwareRegistry *tz_firmware_default(void)
 
 /* Validate all paths in a single pass. Each skip must land immediately
  * after its paired delimiter. Neither arm may inherit a stale accumulator. */
+#if TZ_INSTRUCTION_VERSION >= 18
+/* v18 text descriptors are (capacity, USINT length slot, UDINT data slots).
+ * Payload words are big-endian in logical character order, little-endian in RAM.
+ * Validate and execute through the same bounded decoder. */
+static uint8_t text_byte(const uint8_t *words, const uint8_t *desc, unsigned index)
+{
+    return words[4u * desc[2 + index / 4] + 3 - index % 4];
+}
+
+static bool text_operation(const TzResource *vm, const uint8_t **cursor, const uint8_t *end, bool execute)
+{
+    enum { LEFT, RIGHT, MID, DELETE_TEXT, INSERT, REPLACE, FIND, CONCAT };
+    const uint8_t *p = *cursor;
+    if (end - p < 2) return false;
+    unsigned op = *p++, width = *p++;
+    if (width < 1 || width > 2 || op > CONCAT) return false;
+    unsigned inputs = op < INSERT ? 1 : 2;
+    unsigned indices = op >= FIND ? 0 : (op == LEFT || op == RIGHT || op == INSERT) ? 1 : 2;
+    const uint8_t *desc[3] = {0};
+    unsigned args[2] = {0}, sizes[2] = {0};
+    uint8_t *words = vm->state + vm->offsets[UDINT_SLOT];
+    uint8_t *lengths = vm->state + vm->offsets[USINT_SLOT];
+    uint8_t *integers = vm->state + vm->offsets[INT16_SLOT];
+    for (unsigned i = 0; i <= inputs; ++i) {
+        if (i == inputs) {
+            for (unsigned j = 0; j < indices; ++j) {
+                if (p == end || *p >= vm->slot_counts[INT16_SLOT]) return false;
+                if (execute) {
+                    int16_t value = (int16_t)tz_u16(integers + 2u * *p);
+                    args[j] = value < 0 ? 0 : (unsigned)value;
+                }
+                ++p;
+            }
+            if (op == FIND) {
+                if (p == end || *p >= vm->slot_counts[INT16_SLOT]) return false;
+                desc[i] = p++;
+                break;
+            }
+        }
+        if (end - p < 2 || p[1] >= vm->slot_counts[USINT_SLOT]) return false;
+        desc[i] = p;
+        unsigned count = (p[0]*width+3)/4;
+        p += 2;
+        if ((size_t)(end - p) < count) return false;
+        for (unsigned j = 0; j < count; ++j)
+            if (*p++ >= vm->slot_counts[UDINT_SLOT]) return false;
+    }
+    *cursor = p;
+    if (!execute) return true;
+    for (unsigned i = 0; i < inputs; ++i) {
+        sizes[i] = lengths[desc[i][1]];
+        if (sizes[i] > desc[i][0]) return false;
+    }
+    unsigned n = sizes[0], m = sizes[1], first = 0, take = args[0], pos = args[1];
+    if (op == FIND) {
+        unsigned answer = 0;
+        for (unsigned i = 0; i+m <= n; ++i) {
+            unsigned j = 0;
+            while (j < m*width && text_byte(words, desc[0], i*width+j) == text_byte(words, desc[1], j)) ++j;
+            if (j == m*width) { answer = i+1; break; }
+        }
+        tz_p16(integers + 2u * *desc[inputs], (uint16_t)answer);
+        return true;
+    }
+    if (op == MID || op == DELETE_TEXT || op == REPLACE) first = pos ? pos-1 : 0;
+    if (op == RIGHT) first = take > n ? 0 : n-take;
+    if (op == INSERT || op == CONCAT) { first = op == INSERT ? args[0] : n; take = 0; }
+    if (first > n) first = n;
+    if (take > n-first) take = n-first;
+    unsigned length = op <= MID ? take : n-take+m;
+    const uint8_t *dest = desc[inputs];
+    if (length > *dest) return false;
+    /* Stage only the result so aliased inputs remain readable until commit.
+     * A WSTRING holds at most 255 two-byte code units. */
+    uint8_t result[510];
+    for (unsigned j = 0; j < length*width; ++j) {
+        if (op <= MID) result[j] = text_byte(words, desc[0], first*width+j);
+        else if (j < first*width) result[j] = text_byte(words, desc[0], j);
+        else if (j < (first+m)*width) result[j] = text_byte(words, desc[1], j-first*width);
+        else result[j] = text_byte(words, desc[0], j+take*width-m*width);
+    }
+    lengths[dest[1]] = (uint8_t)length;
+    for (unsigned j = 0; j < ((*dest*width+3)/4)*4; ++j)
+        words[4u*dest[2+j/4]+3-j%4] = j < length*width ? result[j] : 0;
+    return true;
+}
+#endif
+
 static bool valid_code(const TzResource *vm, uint8_t version,
                        const uint16_t *points, unsigned count)
 {
@@ -212,7 +314,7 @@ static bool valid_code(const TzResource *vm, uint8_t version,
 #endif
     unsigned depth = 0;
     const uint8_t *p = vm->code, *end = p + vm->code_size;
-    if (p == end || (*p != LD && *p != LDN && *p != LOAD && *p != LOOP)) return false;
+    if (p == end || (*p != LD && *p != LDN && *p != LOAD && *p != LOOP && *p != READ_RTC && *p != TEXT_OP && *p != TYPED_CALL)) return false;
     while (p < end) {
         if (count && *points == p - vm->code) {
             ++points;
@@ -226,8 +328,37 @@ static bool valid_code(const TzResource *vm, uint8_t version,
             return !depth && p == end;
         }
 #if TZ_INSTRUCTION_VERSION >= 17
+        if (op >= TEXT_OP && op <= AS_TIME) {
+            if (version < 18) return false;
+            if (op == TEXT_OP) {
+                if (!text_operation(vm, &p, end, false)) return false;
+                type = EMPTY;
+            } else if (op == READ_RTC) type = LINT_SLOT;
+            else {
+                if (type != (op == AS_TIME ? INT32_SLOT : TIME_SLOT)) return false;
+                type = op == AS_TIME ? TIME_SLOT : INT32_SLOT;
+            }
+            continue;
+        }
+        if (op == TYPED_CALL) {
+            if (version < 18 || !vm->firmware || p == end || *p >= vm->firmware[0]) return false;
+            const uint8_t *d = vm->firmware + 1 + *p++ * TZ_FW_DESCRIPTOR;
+            if (!(d[3] & 128)) return false;
+            unsigned n = (d[3]&127)+d[4];
+            if ((size_t)(end-p) < 2*n) return false;
+            const TzFirmwareBlock *block = binding(vm->registry, d);
+            if (!block) return false;
+            for (unsigned j = 0; j < n; ++j) {
+                unsigned bank = *p++, slot = *p++;
+                if (bank != ((block->pin_types >> (4*j)) & 15)) return false;
+                if (slot >= (bank == BOOLEAN ? vm->memory_bits : vm->slot_counts[bank])) return false;
+            }
+            type = EMPTY;
+            continue;
+        }
         if (op == FIRMWARE_CALL) {
             if (version < 17 || !vm->firmware || end - p < 5 || *p >= vm->firmware[0] ||
+                (vm->firmware[1 + *p * TZ_FW_DESCRIPTOR + 3] & 128) ||
                 type != BOOLEAN || tz_u32(p + 1) > INT32_MAX) return false;
             p += 5;
             continue;
@@ -449,6 +580,35 @@ TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, si
     if (!vm || !image || !state || size < TZ_RESOURCE_HEADER + 4 || size > TZ_RESOURCE_MAX_IMAGE ||
         memcmp(image, TZ_RESOURCE_MAGIC, 4) || tz_u32(image + 8) != size) return TZ_RES_FORMAT;
     if (tz_crc(image, size - 4) != tz_u32(image + size - 4)) return TZ_RES_CRC;
+#if TZ_INSTRUCTION_VERSION >= 18
+    const uint8_t *identity = NULL, *schedule = NULL;
+    unsigned tasks = 0;
+    if (image[4] == 2) {
+        const uint8_t *cursor = image + 20, *end = image + size - 4;
+        for (unsigned section = 1; section <= 3; ++section) {
+            if (end - cursor < 6 || tz_u16(cursor) != section) return TZ_RES_FORMAT;
+            uint32_t n = tz_u32(cursor + 2);
+            cursor += 6;
+            if (n > (size_t)(end - cursor)) return TZ_RES_FORMAT;
+            if (section == 1) {
+                if (n != 32) return TZ_RES_FORMAT;
+                identity = cursor;
+            } else if (section == 2) {
+                if (n % 12 || n > TZ_TASK_MAX * 12) return TZ_RES_FORMAT;
+                schedule = cursor;
+                tasks = n / 12;
+            } else {
+                if (cursor + n != end || n < 24 || memcmp(cursor, TZ_RESOURCE_MAGIC, 4) || cursor[4] != 1 ||
+                    tz_u32(cursor + 8) != n || memcmp(cursor + 5, image + 5, 3) ||
+                    memcmp(cursor + 12, image + 12, 8)) return TZ_RES_FORMAT;
+                if (tz_crc(cursor, n-4) != tz_u32(cursor+n-4)) return TZ_RES_CRC;
+                image = cursor;
+                size = n;
+            }
+            cursor += n;
+        }
+    }
+#endif
     bool extended = image[5] >= 2 && image[5] <= TZ_INSTRUCTION_VERSION;
     if (image[4] != TZ_RESOURCE_FORMAT || (!extended && (image[5] != 1 || tz_u16(image + 18)))) return TZ_RES_VERSION;
 
@@ -504,7 +664,8 @@ TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, si
     if (image[5] >= 14) {
         if (candidate.code_size < 4) return TZ_RES_FORMAT;
         const uint8_t *counts = candidate.code;
-        if (counts[0] > TZ_RESOURCE_MAX_TIMERS || counts[1] > TZ_RESOURCE_MAX_COUNTERS ||
+        if ((image[5] < 18 && (counts[1] > 32 || counts[2] > 32)) ||
+            counts[0] > TZ_RESOURCE_MAX_TIMERS || counts[1] > TZ_RESOURCE_MAX_COUNTERS ||
             counts[2] > TZ_RESOURCE_MAX_EDGES || counts[3] > (image[5] >= 15 ? 2 : 1) ||
             candidate.timers != (counts[0] > 8 ? 8 : counts[0]) ||
             candidate.counters != (counts[1] > 8 ? 8 : counts[1])) return TZ_RES_FORMAT;
@@ -534,14 +695,15 @@ TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, si
     if (image[5] >= 17) {
         if (!candidate.code_size) return TZ_RES_FORMAT;
         unsigned count = candidate.code[0], bytes = 1 + count * TZ_FW_DESCRIPTOR;
-        if (!count || count > TZ_FW_MAX || bytes > candidate.code_size) return TZ_RES_FORMAT;
+        if ((!count && image[5] == 17) || count > TZ_FW_MAX || bytes > candidate.code_size) return TZ_RES_FORMAT;
         candidate.firmware = candidate.code;
         candidate.registry = registry;
         unsigned used = 0;
         for (unsigned i = 0; i < count; ++i) {
             const uint8_t *d = candidate.firmware + 1 + i * TZ_FW_DESCRIPTOR;
             if (tz_u16(d) < 0x8000 || !d[2] || d[7] != used) return TZ_RES_FORMAT;
-            if (d[3] != TZ_FW_BOOL || d[4] != TZ_FW_TIME || d[5] != TZ_FW_BOOL || !binding(registry, d)) {
+            if (((d[3] & 128) ? image[5] < 18 : (d[3] != TZ_FW_BOOL || d[4] != TZ_FW_TIME || d[5] != TZ_FW_BOOL)) ||
+                !binding(registry, d)) {
                 if (missing) {
                     missing->id = tz_u16(d);
                     missing->version = d[2];
@@ -604,6 +766,19 @@ TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, si
     if (candidate.inputs > di_count || candidate.outputs > do_count ||
         candidate.state_size > capacity) return TZ_RES_CAPACITY;
     if (!valid_code(&candidate, image[5], NULL, 0)) return TZ_RES_CODE;
+#if TZ_INSTRUCTION_VERSION >= 18
+    unsigned previous = 0;
+    for (unsigned i = 0; i < tasks; ++i) {
+        const uint8_t *row = schedule + 12*i;
+        uint16_t bounds[] = {tz_u16(row), tz_u16(row + 2)};
+        if (bounds[0] < previous || bounds[1] <= bounds[0] || !tz_u32(row + 4) ||
+            !valid_code(&candidate, image[5], bounds, 2)) return TZ_RES_FORMAT;
+        previous = bounds[1];
+    }
+    candidate.build_id = identity;
+    candidate.task_table = schedule;
+    candidate.task_count = (uint8_t)tasks;
+#endif
     *vm = candidate;
     tz_resource_reset(vm);
     return TZ_RES_OK;
@@ -611,6 +786,7 @@ TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, si
 
 void tz_resource_reset(TzResource *vm)
 {
+    if (vm->profile) memset(vm->profile, 0, sizeof *vm->profile);
     tz_resource_clear_forces(vm);
     memset(vm->state, 0, vm->state_size);
     vm->state[M] = vm->initial_memory;
@@ -703,6 +879,22 @@ bool tz_resource_warm_start(TzResource *vm, const uint8_t *record, size_t size)
     if (!transfer(vm, CHECK, NULL, data)) return false;
     tz_resource_reset(vm);
     transfer(vm, RESTORE, NULL, data);
+    return true;
+}
+
+bool tz_resource_restart(TzResource *vm, TzExecution *execution, TzStartMode mode,
+                         const uint8_t *record, size_t size)
+{
+    if (!vm || !vm->code) return false;
+    if (mode == TZ_COLD_START) tz_resource_reset(vm);
+    else if (mode == TZ_WARM_START) {
+        if (!tz_resource_warm_start(vm, record, size)) return false;
+    } else if (mode == TZ_HOT_START) {
+        if (vm->fault) return false; /* A fault requires an initialized state. */
+        tz_resource_clear_forces(vm);
+        vm->state[Q] = 0;
+    } else return false;
+    if (execution) memset(execution, 0, sizeof *execution);
     return true;
 }
 
@@ -1187,12 +1379,69 @@ static bool at_point(const uint16_t *points, unsigned count, uint16_t pc)
 }
 #endif
 
+#if TZ_INSTRUCTION_VERSION >= 18
+static void sample_timing(TzTiming *stats, uint64_t elapsed, uint32_t period)
+{
+    if (!stats->count || elapsed < stats->min_us) stats->min_us = elapsed;
+    if (elapsed > stats->max_us) stats->max_us = elapsed;
+    stats->last_us = elapsed;
+    stats->jitter_us = stats->max_us - stats->min_us;
+    stats->total_us += elapsed;
+    ++stats->count;
+    if (elapsed > (uint64_t)period * 1000) ++stats->overruns;
+}
+
+/* PC ranges are ordered and disjoint. A skipped task never enters the profile.
+ * Elapsed time is scan CPU time across resume boundaries, excluding debug waits. */
+static bool task_boundary(TzResource *vm, uint16_t pc, uint64_t elapsed)
+{
+    TzProfile *profile = vm->profile;
+    if (profile->active >= 0) {
+        unsigned index = (unsigned)profile->active;
+        const uint8_t *row = vm->task_table + 12u*index;
+        uint64_t duration = elapsed - profile->entered_us;
+        unsigned watchdog = tz_u32(row+8);
+        bool timeout = watchdog && duration >= (uint64_t)watchdog*1000;
+        if (!timeout && pc < tz_u16(row+2)) return true;
+        sample_timing(&profile->tasks[index], duration, tz_u32(row+4));
+        profile->active = -1;
+        if (timeout) {
+            vm->fault = TZ_VM_WATCHDOG;
+            vm->fault_pc = tz_u16(row);
+            vm->fault_index = (int32_t)index;
+            return false;
+        }
+    }
+    while (profile->next < vm->task_count) {
+        const uint8_t *row = vm->task_table + 12u*profile->next;
+        if (pc < tz_u16(row)) break;
+        unsigned index = profile->next++;
+        if (pc < tz_u16(row+2)) {
+            profile->entered_us = elapsed;
+            profile->active = (int)index;
+            break;
+        }
+    }
+    return true;
+}
+#endif
+
 static bool run_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
                      uint8_t *outputs, const TzScanLimits *limits, TzExecution *e)
 {
     if (!vm || !vm->code || !outputs || vm->fault) return false;
     uint32_t remaining = limits && limits->instructions ? limits->instructions : TZ_SCAN_BUDGET;
-    const bool timed = limits && limits->timeout_us;
+    const bool timed = limits && (limits->timeout_us || (limits->now_us && vm->profile));
+#if TZ_INSTRUCTION_VERSION >= 18
+    if (vm->task_count && (!timed || !vm->profile)) {
+        for (unsigned i = 0; i < vm->task_count; ++i)
+            if (tz_u32(vm->task_table + 12*i + 8)) { vm->fault = TZ_VM_CLOCK; return false; }
+    }
+    if (vm->profile && (!e || !tz_execution_pending(e))) {
+        vm->profile->active = -1;
+        vm->profile->next = 0;
+    }
+#endif
     if (timed && !limits->now_us) return false;
     const uint64_t start = timed ? limits->now_us(limits->context) : 0;
     const uint8_t *p = vm->code, *end = p + vm->code_size;
@@ -1234,8 +1483,21 @@ static bool run_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
             check_time |= halt != TZ_HALT_NONE;
         }
 #endif
+#if TZ_INSTRUCTION_VERSION >= 18
+        if (timed && vm->profile) {
+            const TzProfile *profile = vm->profile;
+            unsigned pc = (unsigned)(p - vm->code);
+            if ((profile->active >= 0 && pc >= tz_u16(vm->task_table + 12*profile->active + 2)) ||
+                (profile->next < vm->task_count && pc >= tz_u16(vm->task_table + 12*profile->next)))
+                check_time = true;
+        }
+#endif
         uint64_t elapsed = timed && check_time ? spent + limits->now_us(limits->context) - start : 0;
-        if (!remaining || (timed && elapsed >= limits->timeout_us)) {
+#if TZ_INSTRUCTION_VERSION >= 18
+        if (timed && check_time && vm->profile && !task_boundary(vm, (uint16_t)(p - vm->code), elapsed))
+            return false;
+#endif
+        if (!remaining || (timed && limits->timeout_us && elapsed >= limits->timeout_us)) {
             vm->fault = remaining ? TZ_VM_TIMEOUT : TZ_VM_BUDGET;
             vm->fault_pc = (uint16_t)(p - vm->code);
             return false;
@@ -1256,6 +1518,47 @@ static bool run_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
         --remaining;
         uint8_t op = *p++;
 #if TZ_INSTRUCTION_VERSION >= 17
+        if (op == TEXT_OP) {
+            const uint8_t *instruction = p - 1;
+            if (!text_operation(vm, &p, end, true)) {
+                vm->fault = TZ_VM_OVERFLOW;
+                vm->fault_pc = (uint16_t)(instruction - vm->code);
+                return false;
+            }
+            continue;
+        }
+        if (op == READ_RTC) {
+            if (!vm->rtc_ms || !vm->rtc_ms(vm->rtc_context, &wide)) {
+                vm->fault = TZ_VM_CLOCK;
+                vm->fault_pc = (uint16_t)(p - vm->code - 1);
+                return false;
+            }
+            continue;
+        }
+        if (op == AS_DINT || op == AS_TIME) continue;
+        if (op == TYPED_CALL) {
+            const uint8_t *d = vm->firmware + 1 + *p++ * TZ_FW_DESCRIPTOR;
+            const TzFirmwareBlock *block = binding(vm->registry, d);
+            uint8_t *private_state = history + flag_bytes(vm->edges) + flag_bytes(vm->counters) + d[7];
+            uint64_t pins[16] = {0};
+            unsigned in = d[3] & 127;
+            for (unsigned j = 0; j < in; ++j) {
+                unsigned bank = *p++, slot = *p++;
+                if (bank == BOOLEAN) pins[j] = read_bit(vm, inputs, (uint8_t)(slot < 8 ? slot+16 : slot+24));
+                else {
+                    const uint8_t *data = effective(vm, bank, slot, state + edit_offset(vm, bank, slot));
+                    for (unsigned k = 0; k < slot_width[bank]; ++k) pins[j] |= (uint64_t)data[k] << (8*k);
+                }
+            }
+            block->typed(private_state, pins, pins+in, logical_ms);
+            for (unsigned j = 0; j < d[4]; ++j) {
+                unsigned bank = *p++, slot = *p++;
+                uint8_t *data = state + edit_offset(vm, bank, slot);
+                if (bank == BOOLEAN) set_bit(data, (uint8_t)(1u << (slot&7)), pins[in+j] != 0);
+                else for (unsigned k = 0; k < slot_width[bank]; ++k) data[k] = (uint8_t)(pins[in+j] >> (8*k));
+            }
+            continue;
+        }
         if (op == FIRMWARE_CALL) {
             const uint8_t *d = vm->firmware + 1 + *p++ * TZ_FW_DESCRIPTOR;
             const TzFirmwareBlock *block = binding(vm->registry, d);
@@ -1280,6 +1583,9 @@ static bool run_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
         }
 #endif
         if (op == END) {
+#if TZ_INSTRUCTION_VERSION >= 18
+            if (timed && vm->profile) sample_timing(&vm->profile->scan, elapsed, vm->period_ms);
+#endif
             *outputs = tz_resource_debug_bits(vm, TZ_EDIT_Q, state[Q]);
             return true;
         }

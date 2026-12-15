@@ -1,5 +1,7 @@
 # 在 TiZi 中构建和运行 UCODE
 
+> 本文保留原有阶段说明。v18 的功能范围、使用方法和兼容限制见[第 1 至 5 批验收清单](ucode-batches-1-5.md)。
+
 Linux 驱动支持把[多 POU 混合语言工程](ucode-projects.md)编译为 Resource v1 镜像。SmartSim 和启用了 UCODE 的 Linux Runtime 都使用 [同一份 C 虚拟机](../runtime/core/resource.c)。新建工程可以直接选择驱动和模式。随附的 Linux 驱动默认选择 UCODE，macOS 提供 NCC 和 XCODE，LPC824 只提供 NCC。打开旧工程会保留已保存的模式，未声明模式时沿用 NCC。
 
 ## 从自保持样例开始

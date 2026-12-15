@@ -35,7 +35,7 @@ public:
 
     // Detached PLCopen <configurations> subtree shared by both file formats.
     // No explicit configuration means the legacy automatic PROGRAM schedule.
-    QDomDocument configurations;
+    QDomDocument configurations, dataTypes;
     bool hasSchedule() const {
         return !configurations.documentElement().firstChildElement("configuration").isNull();
     }

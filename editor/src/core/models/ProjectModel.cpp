@@ -49,6 +49,7 @@ void ProjectModel::clear() {
     ldflags.clear();
     m_dirty = false;
     m_sourcePlcOpen   = QDomDocument();
+    dataTypes = QDomDocument();
     configurations = QDomDocument();
     m_isPlcOpenSource = false;
 }
@@ -68,6 +69,17 @@ PouModel* ProjectModel::addPou(const QString& name, PouType type, PouLanguage la
 void ProjectModel::removePou(const QString& name) {
     for (int i = 0; i < pous.size(); ++i) {
         if (pous[i]->name == name) {
+            if (pous[i]->pouType == PouType::Program) {
+                const auto bindings = configurations.elementsByTagName("pouInstance");
+                for (int j = bindings.size() - 1; j >= 0; --j) {
+                    auto instance = bindings.at(j).toElement();
+                    if (instance.attribute("typeName").compare(name, Qt::CaseInsensitive)) continue;
+                    auto owner = instance.parentNode();
+                    owner.removeChild(instance);
+                    if (owner.nodeName() == "task" && owner.firstChildElement("pouInstance").isNull())
+                        owner.parentNode().removeChild(owner);
+                }
+            }
             delete pous.takeAt(i);
             m_dirty = true;
             emit pouRemoved(name);
@@ -134,6 +146,7 @@ bool ProjectModel::saveTiZiNative(const QString& path) {
     root.setAttribute("linker", linker);
     root.setAttribute("ldflags", ldflags);
     doc.appendChild(root);
+    if (!dataTypes.documentElement().isNull()) root.appendChild(doc.importNode(dataTypes.documentElement(), true));
     if (hasSchedule()) root.appendChild(doc.importNode(configurations.documentElement(), true));
 
     for (PouModel* pou : pous) {
@@ -296,6 +309,12 @@ bool ProjectModel::savePlcOpen(const QString& path) {
     buildEl.setAttribute("ldflags",    ldflags);
 
     QDomElement types = ensureChild(doc, docRoot, "types");
+    if (!dataTypes.documentElement().isNull()) {
+        auto old = types.firstChildElement("dataTypes");
+        auto replacement = doc.importNode(dataTypes.documentElement(), true);
+        if (old.isNull()) types.insertBefore(replacement, types.firstChild());
+        else types.replaceChild(replacement, old);
+    }
     QDomElement pouList = ensureChild(doc, types, "pous");
     while (!pouList.firstChild().isNull()) pouList.removeChild(pouList.firstChild());
 
@@ -462,6 +481,8 @@ bool ProjectModel::loadFromFile(const QString& path) {
     clear();
 
     QDomElement root = doc.documentElement();
+    auto declarations = (root.tagName() == "project" ? root.firstChildElement("types") : root).firstChildElement("dataTypes");
+    if (!declarations.isNull()) dataTypes.appendChild(dataTypes.importNode(declarations, true));
     auto configs = (root.tagName() == "project" ? root.firstChildElement("instances") : root)
                    .firstChildElement("configurations");
     if (!configs.isNull()) configurations.appendChild(configurations.importNode(configs, true));
