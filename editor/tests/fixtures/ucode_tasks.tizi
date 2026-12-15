@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Tasks" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="Slow" type="program" language="ST" taskPeriodMs="30" taskPriority="2">
+    <variables>
+      <var name="CountSlow" class="Local" type="INT"/>
+    </variables>
+    <code><![CDATA[CountSlow := CountSlow + 1;]]></code>
+  </pou>
+  <pou name="Fast" type="program" language="ST" taskPeriodMs="20" taskPriority="1">
+    <variables>
+      <var name="LeftCounter" class="Local" type="AddStep"/>
+      <var name="RightCounter" class="Local" type="AddStep"/>
+      <var name="SumValue" class="Local" type="INT"/>
+    </variables>
+    <code><![CDATA[LeftCounter(Increment := 1);
+RightCounter(Increment := 3);
+SumValue := LeftCounter.Total + RightCounter.Total;]]></code>
+  </pou>
+  <pou name="AddStep" type="functionBlock" language="ST">
+    <variables>
+      <var name="Increment" class="Input" type="INT"/>
+      <var name="Total" class="Output" type="INT"/>
+    </variables>
+    <code><![CDATA[Total := Total + Increment;]]></code>
+  </pou>
+</TiZiProject>

@@ -1,6 +1,6 @@
 # UCODE 构建报告与内存布局
 
-选择 UCODE 并执行 Build 后，在构建控制台查看镜像、状态区、槽位和剩余空间。更详细的记录在 `plc_program.map.json` 的 `memory` 对象中。映射文件保存在编辑器端，下载仍只需要 `.tzr`。以下规则适用于 Resource 格式 1、指令版本 1～11。
+选择 UCODE 并执行 Build 后，在构建控制台查看镜像、状态区、槽位和剩余空间。更详细的记录在 `plc_program.map.json` 的 `memory` 对象中。映射文件保存在编辑器端，下载仍只需要 `.tzr`。以下规则适用于 Resource 格式 1、指令版本 1～13。
 
 ## 读取报告
 
@@ -20,7 +20,7 @@ python3 -m json.tool /tmp/math.map.json
 | 状态区剩余空间 | 100 B | 134 − 34 |
 | REAL 槽位 | 7/8 | F0～F5 给用户变量，F6 是可复用的临时槽 |
 
-镜像和状态区各有独立上限，槽位数量也可能先达到上限。例如 [LD 数学样例](../editor/tests/fixtures/ucode_math_ld.tizi)只使用 38 B 状态区，但三个用户 REAL 变量和五个图元结果已占满八个 REAL 槽。此时新增 REAL 变量会在构建时报告 F 槽不足。
+镜像和状态区各有独立上限，槽位数量也可能先达到上限。例如 [LD 数学样例](../editor/tests/fixtures/ucode_math_ld.tizi)只使用 38 B 状态区，但三个用户 REAL 变量和五个图元结果已占满八个 REAL 槽。此时新增 REAL 变量会自动使用[指令 v13 的扩展寻址](ucode-projects.md)，旧目标会报告版本不兼容。
 
 ## 驱动预算
 
@@ -39,9 +39,9 @@ python3 -m json.tool /tmp/math.map.json
 
 `memory.image` 和 `memory.state` 均有 `used_bytes`、`limit_bytes`、`free_bytes`，另用 `target_limit_bytes` 和 `format_limit_bytes` 记录驱动及当前实现的上限。顶层的 `image_bytes`、`state_bytes` 保持兼容。
 
-- `image` 中 `header_bytes`、`initial_bytes`、`code_bytes`、`crc_bytes` 相加得到镜像大小。版本 1～7 的头部为 20 B，版本 8 的头部为 22 B，版本 9～11 为 46 B。初值表为每个 REAL 槽保存 4 B，并按[位串布局](ucode-bits.md)为每个 B、UW、UD 槽分别保存 1、2、4 B，含临时槽。从 v9 起还为 W、D、MS 槽分别保存 2、4、4 B。M 初值位于头部。指令内的 `inline_literal_bytes` 包含数值立即数载荷、定时器 PT、计数器 PV 和 MUX 的布尔常量字节。分支目标、索引和地址仍按指令开销计算。
+- `image` 中 `header_bytes`、`initial_bytes`、`code_bytes`、`crc_bytes` 相加得到镜像大小。版本 1～7 的头部为 20 B，版本 8 的头部为 22 B，版本 9～11 为 46 B，[版本 12](ucode-integers.md) 为 52 B，版本 13 为 64 B。初值表为每个 REAL 槽保存 4 B，并按[位串布局](ucode-bits.md)为每个 B、UW、UD 槽分别保存 1、2、4 B，含临时槽。从 v9 起还为 W、D、MS 槽分别保存 2、4、4 B。v12 追加 SI、USI、UI、UDI 的初值，每槽分别为 1、1、2、4 B。M0～M7 初值位于头部，v13 的扩展 M 位初值放在初值表末尾。指令内的 `inline_literal_bytes` 包含数值立即数载荷、定时器 PT、计数器 PV 和 MUX 的布尔常量字节。分支目标、索引和地址仍按指令开销计算。
 - `memory.retain` 记录保持变量列表、布局标识、数据长度和完整[保持记录](ucode-retain.md)长度。保持变量已经计入状态区，记录保存在平台独立存储中。
-- `state.fixed_bytes` 是 Q、M、定时器标志和历史位的总字节数。加上 `allocated_bytes` 中的用户变量 `variables`、功能块实例 `instances`、图形中间变量 `graph` 和表达式临时槽 `scratch` 才得到状态区总长。
+- `state.fixed_bytes` 是 Q、M、定时器标志和历史位的总字节数，包含 v13 扩展 M 位。加上 `allocated_bytes` 中的用户变量 `variables`、功能块实例 `instances`、图形中间变量 `graph` 和表达式临时槽 `scratch` 才得到状态区总长。
 - `state.m_bits` 分别统计各用途占用的 M 位。M 字节已计入固定区。SR 和 RS 的实例与 Q1 共用一个位。CTUD 的下降计数边沿历史占一个 E 位，CV 与计数器 C 槽共用存储。多次调用同一实例时，保存最近 PT、PV 的动态槽计入实例。
 - `state.banks` 记录各类槽的使用数、容量及地址用途。按实际地址去重，例如只映射 M7 就只占一个 M 位。复用同一临时槽的多条指令也只计一次。图形编译器用声明标记区分生成的变量，用户自定义的 `TIZI_` 前缀不会误计为图形开销。
 
@@ -58,5 +58,7 @@ python3 -m json.tool /tmp/math.map.json
 | 5 | C、W，计数器当前值与 INT | 每槽 2 B |
 | 6 | D、MS、F，DINT、TIME 与 REAL | 每槽 4 B |
 | 7 | B、UW、UD，BYTE、WORD 与 DWORD | 每槽分别为 1、2、4 B |
+| 8 | SI、USI、UI、UDI | 每槽分别为 1、1、2、4 B |
+| 9 | extra_m，M8～M127 | 每 8 位 1 B，向上取整 |
 
 当前累加器 VM 的表达式中间结果存放在临时槽，`operand_stack_bytes` 为 0。固件原生调用栈、VM 描述符和通信缓冲区需要单独预算。`native_stack_bytes` 为 null，表示编译器无法从字节码推算固件栈高水位。可参考 [Cortex-M0 仿真测量](ucode-math.md#cortex-m0-仿真测量)，实际硬件仍需测量。

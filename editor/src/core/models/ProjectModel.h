@@ -33,6 +33,7 @@ public:
     QString linker     = "gcc";
     QString ldflags;
 
+    bool isPlcOpenSource() const { return m_isPlcOpenSource; }
     bool isDirty() const { return m_dirty; }
     void markDirty();
     void clearDirty();

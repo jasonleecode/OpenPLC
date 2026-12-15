@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the single-program ST subset emitted by TiZi to a UCODE resource."""
+"""Compile the IEC program subset emitted by TiZi to a UCODE resource."""
 import argparse
 from dataclasses import dataclass
 import hashlib
@@ -9,25 +9,27 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from tizi_resource import (Assembler, BANKS, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, MAX_IMAGE, MAX_STATE,
+from tizi_resource import (Assembler, bank_name, capacity, BANKS, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, EXT_INTS, INTEGERS, UNSIGNED, MAX_IMAGE, MAX_STATE,
                            REAL_MATH, SHIFT_OPS, SHIFT_TYPES, SLOT_BYTES, real_bytes)
 
 TOKEN = re.compile(r"\s+|\(\*.*?\*\)|//[^\n]*|(?:T|TIME)#[0-9]+(?:MS|S|M|H)\b|"
                    r"(?:REAL#[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?|"
                    r"[0-9]+\.[0-9]+(?:E[+-]?[0-9]+)?|[0-9]+E[+-]?[0-9]+)\b|"
                    r"(?:(?:BYTE|D?WORD)#)?(?:2|8|16)#[A-Z0-9_]+\b|(?:BYTE|D?WORD)#[0-9_]+\b|"
-                   r"D?INT#[+-]?[0-9]+\b|%[A-Z]+[0-9]+(?:\.[0-9]+)*|[A-Z_][A-Z_0-9]*|[0-9]+|"
-                   r":=|<>|<=|>=|.", re.I | re.S | re.ASCII)
-BANK = {"BOOL": "M", "INT": "W", "DINT": "D", "TIME": "MS", "REAL": "F", **BIT_BANKS}
-LITERAL_TARGETS = ("INT", "DINT", "REAL", *BIT_BANKS)
+                   r"U?[SD]?INT#(?:(?:2|8|16)#[A-Z0-9_]+|[+-]?[0-9_]+)\b|%[A-Z]+[0-9]+(?:\.[0-9]+)*|[A-Z_][A-Z_0-9]*|[0-9]+|"
+                   r":=|=>|<>|<=|>=|.", re.I | re.S | re.ASCII)
+BANK = {"BOOL": "M", "INT": "W", "DINT": "D", "TIME": "MS", "REAL": "F", **BIT_BANKS, **EXT_INTS}
+LITERAL_TARGETS = (*INTEGERS, "REAL", *BIT_BANKS)
 COUNTER_INPUTS = {"CTU": ("CU", "R"), "CTD": ("CD", "LD"), "CTUD": ("CU", "CD", "R", "LD")}
 # The first input is combined with the previous Q1, then the dominant input.
 BISTABLE_INPUTS = {"SR": ("R", "S1"), "RS": ("S", "R1")}
 BLOCK = {"TON": "T", "TOF": "T", "TP": "T", "R_TRIG": "E", "F_TRIG": "E",
          **dict.fromkeys(COUNTER_INPUTS, "C"), **dict.fromkeys(BISTABLE_INPUTS, "M")}
+ARITHMETIC = ("ADD", "SUB", "MUL", "DIV", "MOD")
+COMPARISONS = ("EQ", "NE", "GT", "GE", "LT", "LE")
 FUNCTION_INPUTS = {**dict.fromkeys((*CONVERSIONS, *REAL_MATH), ("IN",)), "TRUNC": ("IN",),
                    **dict.fromkeys(SHIFT_OPS, ("IN", "N")),
-                   "MOD": ("IN1", "IN2"), "MUX": (), "ABS": ("IN",), "SEL": ("G", "IN0", "IN1"),
+                   **dict.fromkeys((*ARITHMETIC, *COMPARISONS), ("IN1", "IN2")), "MUX": (), "ABS": ("IN",), "SEL": ("G", "IN0", "IN1"),
                    "LIMIT": ("MN", "IN", "MX"), "MIN": (), "MAX": ()}
 BINARY = {"OR": (1, "OR"), "XOR": (2, "XOR"), "AND": (3, "AND"),
           "=": (4, "EQ"), "<>": (4, "NE"), "<": (5, "LT"), "<=": (5, "LE"),
@@ -63,6 +65,8 @@ def tokenize(source, probes):
             if probe:
                 probes.append((line, probe[1], probe[2].upper()))
         elif not value.isspace() and not value.startswith("//"):
+            if value.upper() in ("END_PROGRAM", "END_FUNCTION_BLOCK", "END_FUNCTION"):
+                node = 0
             yield Token(value.upper(), line, column, node, generated)
             generated = False
         line += value.count("\n")
@@ -129,10 +133,22 @@ def bit_literal(token, expected=None):
     return expected, value
 
 
+def integer_literal(token, kind):
+    text = token.text.removeprefix(kind + "#")
+    if re.fullmatch(r"(?:2|8|16)#[0-9A-F_]+", text):
+        _, value = bit_literal(Token(text, token.line, token.column, token.node))
+    elif re.fullmatch(r"[+-]?[0-9](?:_?[0-9]){0,9}", text):
+        value = int(text)
+    else:
+        raise token.error(f"expected {kind} initializer")
+    return value
+
+
 class Frontend:
     """Typed expressions and scan-ordered instructions, independent of byte encoding."""
     def __init__(self, source):
         self.probes = []
+        self.paths = {}
         self.tokens = tokenize(source, self.probes)
         self.current = next(self.tokens)
         self.following = next(self.tokens, None)
@@ -171,15 +187,16 @@ class Frontend:
         return t
 
     def allocate(self, bank, token, role="instances"):
-        for i in range(8):
+        for i in range(capacity(bank)):
             addr = bank + str(i)
             if addr not in self.used:
                 self.used.add(addr)
+                self.locations.setdefault(addr, token)
                 self.roles[addr] = role
                 return addr
-        owners = [self.roles.get(bank + str(i), "variables") for i in range(8)]
+        owners = [self.roles.get(bank + str(i), "variables") for i in range(capacity(bank))]
         detail = ", ".join(f"{name} {owners.count(name)}" for name in sorted(set(owners)))
-        raise token.error(f"{bank} slot capacity exceeded (8), need {role} slot ({detail})")
+        raise token.error(f"{bank} slot capacity exceeded ({capacity(bank)}), need {role} slot ({detail})")
 
     def locate(self, name, kind, location):
         # Reserve logical bits independently of the compact VM slots. Keep
@@ -223,7 +240,7 @@ class Frontend:
                 self.take(":")
                 kind = self.name().text
                 init = self.take() if self.accept(":=") else None
-                if init and kind in ("REAL", "INT", "DINT") and init.text in ("+", "-"):
+                if init and kind in ("REAL", *INTEGERS) and init.text in ("+", "-"):
                     init = Token(init.text + self.take().text, init.line, init.column, init.node)
                 self.take(";")
                 if kind not in BANK and kind not in BLOCK:
@@ -235,6 +252,18 @@ class Frontend:
                     self.retained.add(name.text)
                 pending.append((name, kind, addr, init))
         # Reserve explicit AT locations before assigning any unlocated variable.
+        # The v9 retain masks and the timer ET binding encode the first eight slots.
+        if sum(BLOCK.get(kind) == "T" or kind == "TIME" for _, kind, _, _ in pending) > 8:
+            pending.sort(key=lambda item: BLOCK.get(item[1]) != "T")
+        if self.retained:
+            # Preserve old slot layouts when all selected slots already fit.
+            for bank in set(BANK.values()):
+                positions = [i for i, (_, kind, addr, _) in enumerate(pending)
+                             if BANK.get(kind) == bank and not addr]
+                if len(positions) > 8 and any(pending[i][0].text in self.retained for i in positions[8:]):
+                    ordered = sorted((pending[i] for i in positions), key=lambda var: var[0].text not in self.retained)
+                    for i, entry in zip(positions, ordered):
+                        pending[i] = entry
         for name, kind, addr, init in pending:
             if name.text in self.symbols:
                 raise name.error(f"duplicate variable {name.text}")
@@ -256,7 +285,7 @@ class Frontend:
             if init:
                 if kind == "BOOL" and addr.startswith("M") and init.text in ("TRUE", "FALSE"):
                     if init.text == "TRUE":
-                        self.initial |= 1 << int(addr[1])
+                        self.initial |= 1 << int(addr[1:])
                 elif kind in BIT_BANKS:
                     _, value = bit_literal(init, kind)
                     self.slot_initial[addr] = value.to_bytes(SLOT_BYTES[BANK[kind]], "little")
@@ -265,17 +294,14 @@ class Frontend:
                         self.slot_initial[addr] = real_bytes(init.text[5:] if init.text.startswith("REAL#") else init.text)
                     except ValueError as exc:
                         raise init.error(str(exc)) from None
-                elif kind in ("INT", "DINT", "TIME"):
+                elif kind in (*INTEGERS, "TIME"):
                     if kind == "TIME":
                         value = duration(init)
                     else:
-                        literal = re.fullmatch(rf"(?:{kind}#)?([+-]?[0-9]{{1,10}})", init.text)
-                        if not literal:
-                            raise init.error(f"expected {kind} initializer")
-                        value = int(literal[1])
+                        value = integer_literal(init, kind)
                     if value:
                         try:
-                            self.slot_initial[addr] = value.to_bytes(SLOT_BYTES[BANK[kind]], "little", signed=True)
+                            self.slot_initial[addr] = value.to_bytes(SLOT_BYTES[BANK[kind]], "little", signed=kind not in UNSIGNED)
                         except OverflowError:
                             raise init.error(f"{kind} initializer out of range") from None
                 else:
@@ -313,7 +339,7 @@ class Frontend:
             if not 2 <= count <= 256:
                 raise token.error("MUX requires K and 1..255 inputs")
             pins = ("K",) + tuple(f"IN{i}" for i in range(count - 1))
-        elif op in ("MIN", "MAX", *BIT_OPS):
+        elif op in ("MIN", "MAX", "ADD", "MUL", *BIT_OPS):
             if count < 2:
                 raise token.error(f"{op} requires at least two inputs")
             pins = tuple(f"IN{i+1}" for i in range(count))
@@ -352,12 +378,14 @@ class Frontend:
         kind = next((v.kind for v in values if v.kind != "INTEGER"), "INTEGER")
         if op in BIT_OPS and kind not in ("BOOL", "INTEGER", *BIT_BANKS):
             raise token.error(f"{op} requires BOOL or bit strings")
-        if op == "ABS" and kind not in ("INTEGER", "INT", "DINT", "REAL"):
-            raise token.error("ABS requires INT, DINT or REAL")
+        if op == "ABS" and kind not in ("INTEGER", *INTEGERS, "REAL"):
+            raise token.error("ABS requires an integer or REAL")
         for value in values:
             if value.kind != kind and not (value.kind == "INTEGER" and kind in LITERAL_TARGETS):
                 raise value.token.error(f"{op} expected {kind}, got {value.kind}")
-        if op in BIT_OPS:
+        if op in COMPARISONS:
+            return Expr(token, "BOOL", op, args)
+        if op in BIT_OPS or op in ARITHMETIC:
             # LD emits extensible functions with named inputs. Lower them to
             # the same left-associative operations as ST infix expressions.
             result = args[0]
@@ -385,9 +413,9 @@ class Frontend:
             left = Expr(t, arg.kind, "NOT", (arg,))
         elif t.text in ("TRUE", "FALSE"):
             left = Expr(t, "BOOL", t.text)
-        elif t.text.startswith(("INT#", "DINT#")):
-            kind, value = t.text.split("#")
-            left = Expr(t, kind, kind + ":" + value.lstrip("+"))
+        elif "#" in t.text and t.text.partition("#")[0] in INTEGERS:
+            kind = t.text.partition("#")[0]
+            left = Expr(t, kind, f"{kind}:{integer_literal(t, kind)}")
         elif "#" in t.text and t.text.partition("#")[0] in (*BIT_BANKS, "2", "8", "16"):
             kind, value = bit_literal(t)
             left = Expr(t, kind or "INTEGER", f"{kind}:{value}" if kind else str(value))
@@ -403,7 +431,7 @@ class Frontend:
                 left = Expr(t, "REAL", "REAL:" + signed)
             elif value.kind == "REAL":
                 left = value if t.text == "+" else Expr(t, "REAL", "NEG_REAL", (value,))
-            elif value.kind not in ("INTEGER", "INT", "DINT"):
+            elif value.kind not in ("INTEGER", *INTEGERS):
                 raise t.error("unary sign requires a number")
             else:
                 left = value if t.text == "+" else Expr(t, value.kind, "SUB", (Expr(t, "INTEGER", "0"), value))
@@ -435,6 +463,8 @@ class Frontend:
 
     def statement(self):
         t = self.name()
+        if t.text in ("WHILE", "REPEAT", "FOR", "CASE", "ELSIF", "RETURN", "EXIT"):
+            raise t.error(f"unsupported ST statement {t.text}")
         if t.text in ("ELSE", "END_IF"):
             self.ir.append(Statement(t, t.text, None))
             if t.text == "END_IF":
@@ -534,16 +564,18 @@ class Backend:
         self.asm = Assembler()
         self.asm.slot_initial = frontend.slot_initial
         self.retain_bytes = 0
-        if any(addr[:-1] in ("W", "D", "MS") for addr in frontend.slot_initial):
-            self.asm.require_version(9)
+        extended = {addr for addr in frontend.slot_initial if bank_name(addr) in ("W", "D", "MS")}
         if frontend.retained:
-            self.asm.require_version(9)
             entries = []
             for name in sorted(frontend.retained):
                 kind, addr = frontend.symbols[name]
-                entries.append([name, kind, addr, frontend.addresses.get(name, "")])
-                bank = addr[:-1]
-                self.asm.retain_masks[("M", *BANKS).index(bank)] |= 1 << int(addr[-1])
+                extended.add(addr)
+                entries.append([frontend.paths.get(name, name), kind, addr, frontend.addresses.get(name, "")])
+                bank = bank_name(addr)
+                index = int(addr[len(bank):])
+                if index >= 8:
+                    raise frontend.locations[addr].error(f"RETAIN requires one of the first 8 {bank} slots")
+                self.asm.retain_masks[("M", *BANKS).index(bank)] |= 1 << index
                 self.retain_bytes += SLOT_BYTES.get(bank, 0)
             self.retain_bytes += int(bool(self.asm.retain_masks[0]))
             layout = ["TZR1", project, frontend.program, frontend.instance, entries]
@@ -563,22 +595,43 @@ class Backend:
                 slot = frontend.allocate(BANK[kind], stmt.token)
                 self.live_presets[pin] = frontend.symbols[pin] = (kind, slot)
             seen.add(pin)
-        for addr in frontend.used:
-            bank = addr[:-1]
+        # Attribute growth in source order, independent of set iteration and
+        # allocation order (explicit AT locations are reserved first).
+        self.usage = []
+        self.record_usage(None)
+
+        def position(addr):
+            token = frontend.locations[addr]
+            return token.line, token.column, addr
+
+        for addr in sorted(frontend.used, key=position):
+            bank = bank_name(addr)
             self.asm.slot(addr, bank)
+            if addr in extended:
+                self.asm.require_version(9)
             if bank in ("W", "D", "MS", "E", "C"):
                 self.asm.require_version(2)
+            self.record_usage(frontend.locations[addr])
+
+    def record_usage(self, token):
+        # Reserve the trailing END byte even before the last statement.
+        self.usage.append((token, self.asm.version, self.asm.image_size() + 1, self.asm.state_layout()[0]))
+
+    def first_excess(self, label, limit):
+        index = {"instruction version": 1, "image bytes": 2, "state bytes": 3}[label]
+        return next((row[0] for row in self.usage if row[index] > limit), None)
 
     def emit(self, *words):
         self.asm.instruction(*words)
-        if self.asm.image_size() > MAX_IMAGE:
-            raise ValueError(f"image bytes: at least {self.asm.image_size()} required, format limit {MAX_IMAGE} "
+        required = self.asm.image_size() + int(words[0] != "END")
+        if required > MAX_IMAGE:
+            raise ValueError(f"image bytes: at least {required} required, format limit {MAX_IMAGE} "
                              f"(code {len(self.asm.code)}, initial {self.asm.initial_size()}, "
                              f"header + CRC {self.asm.header_size() + CRC_BYTES})")
 
     def operand(self, expr, expected):
         if expr.kind == "INTEGER" and expected in LITERAL_TARGETS:
-            if expr.op == "TRUNC" and expected not in ("INT", "DINT"):
+            if expr.op == "TRUNC" and expected not in INTEGERS:
                 raise expr.token.error("TRUNC requires an integer result")
             return expr.op if expr.args else expected + ":" + expr.op
         if expr.kind != expected:
@@ -656,7 +709,7 @@ class Backend:
             self.emit("EQ" if op == "TRUE" else "NE", "INT:0")
         elif not expr.args:
             self.emit("LD", op)
-        elif op in FUNCTION_INPUTS and op != "MOD":
+        elif op in FUNCTION_INPUTS and op not in ARITHMETIC and op not in COMPARISONS:
             self.emit_function(expr, expected)
         elif op in ("NOT", "NEG_REAL"):
             self.evaluate(expr.args[0], expected)
@@ -664,7 +717,7 @@ class Backend:
         else:
             left, right = expr.args
             kind = expected
-            if op in ("EQ", "NE", "LT", "LE", "GT", "GE"):
+            if op in COMPARISONS:
                 kind = left.kind if left.kind != "INTEGER" else right.kind
                 if kind == "INTEGER":
                     kind = "INT"
@@ -672,8 +725,8 @@ class Backend:
                     if op not in ("EQ", "NE"):
                         raise expr.token.error("unsupported BOOL comparison")
                     op = "XOR"
-            if op == "MOD" and kind not in ("INT", "DINT"):
-                raise expr.token.error("MOD requires INT or DINT")
+            if op == "MOD" and kind not in INTEGERS:
+                raise expr.token.error("MOD requires integer operands")
             if kind == "BOOL" and op not in ("AND", "OR", "XOR"):
                 raise expr.token.error(f"invalid BOOL operation {op}")
             # Expressions have no side effects. Spill a compound RHS before loading LHS.
@@ -757,6 +810,7 @@ class Backend:
         self.src.used.difference_update(temporary)
 
     def build(self):
+        open_ifs = []
         for stmt in self.src.ir:
             start = len(self.asm.code)
             t = stmt.token
@@ -774,8 +828,15 @@ class Backend:
                 if str(error).startswith("project.st:"):
                     raise
                 raise t.error(str(error)) from None
+            if stmt.op == "IF":
+                open_ifs.append(t)
+            elif stmt.op == "END_IF":
+                open_ifs.pop()
+            self.record_usage(t)
             self.mapping.append(dict(start=start, end=len(self.asm.code), line=t.line,
                                      column=t.column, node=t.node))
+        if open_ifs:
+            raise open_ifs[-1].error("missing END_IF")
         self.emit("END")
 
     def memory_report(self, image_limit, state_limit, partition_bytes, reserved_bytes):
@@ -797,13 +858,16 @@ class Backend:
         bits = dict.fromkeys(roles, 0)
         banks = {}
         for bank in ("M", "E", *SLOT_BYTES):
-            slots = {addr: role for addr, role in sorted(self.src.roles.items()) if addr[:-1] == bank}
-            banks[bank] = dict(used=len(slots), capacity=8, slots=slots)
+            if bank != "E" and bank not in layout:
+                continue
+            slots = {addr: role for addr, role in sorted(self.src.roles.items()) if bank_name(addr) == bank}
+            banks[bank] = dict(used=len(slots), capacity=capacity(bank) if asm.version >= 13 else 8, slots=slots)
             for role in slots.values():
                 if bank == "M":
                     bits[role] += 1
                 elif bank in SLOT_BYTES:
                     storage[role] += SLOT_BYTES[bank]
+        fixed += layout.get("extra_m", {}).get("bytes", 0)
         if fixed + sum(storage.values()) != size:
             raise ValueError("inconsistent UCODE slot accounting")
         state = dict(used_bytes=size, limit_bytes=budget, free_bytes=budget - size,
@@ -812,10 +876,25 @@ class Backend:
                      layout=layout, banks=banks)
         # The accumulator VM has no operand stack in the resource. Native stack
         # requirements depend on the linked firmware and cannot be inferred here.
-        retain = dict(variables=sorted(self.src.retained), data_bytes=self.retain_bytes,
-                      record_bytes=32 + self.retain_bytes if self.retain_bytes else 0,
+        retain = dict(variables=sorted(self.src.paths.get(key, key) for key in self.src.retained), data_bytes=self.retain_bytes,
+                      record_bytes=(36 if any(asm.retain_masks[8:]) else 32) + self.retain_bytes if self.retain_bytes else 0,
                       layout_id=asm.layout_id.hex() if self.retain_bytes else None)
         return dict(image=image, state=state, retain=retain, operand_stack_bytes=0, native_stack_bytes=None)
+
+
+def needs_linking(source):
+    """Keep legacy programs' unqualified symbol names, including CTD's LD pin."""
+    words = [t.text for t in tokenize(source, [])]
+    if words.count("PROGRAM") != 2 or words.count("TASK") != 1 or "WITH" not in words:
+        return True
+    if any(k in words for k in ("FUNCTION", "FUNCTION_BLOCK", "VAR_GLOBAL", "VAR_EXTERNAL",
+                                "VAR_INPUT", "VAR_OUTPUT", "VAR_TEMP", "VAR_IN_OUT", "CONSTANT")):
+        return True
+    start = max((i + 1 for i, word in enumerate(words) if word == "END_VAR"), default=2)
+    if "," in words[:start]:
+        return True
+    return (words[start] in ("INITIAL_STEP", "STEP", "LD", "LDN", "CAL") or
+            words[start+1:start+2] == [":"])
 
 
 def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STATE, instruction_limit=255,
@@ -825,7 +904,12 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
     if reserved_bytes < 0 or (partition_bytes is None and reserved_bytes) or (
             partition_bytes is not None and reserved_bytes >= partition_bytes):
         raise ValueError("reserved bytes require a larger program partition")
-    front = Frontend(source)
+    linked = needs_linking(source)
+    front = Frontend("" if linked else source)
+    if linked:
+        from tizi_link import Linker
+        linker = Linker(source)
+        linker.link(front)
     front.parse()
     backend = Backend(front, project)
     backend.build()
@@ -837,20 +921,27 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
                                ("state bytes", ram["used_bytes"], ram["limit_bytes"])):
         if need > limit:
             message = f"{label}: {need} required, target limit {limit}"
-            if label in ("DI", "DO") and need:
-                raise front.locations[("I" if label == "DI" else "Q") + str(need-1)].error(message)
+            if label in ("DI", "DO"):
+                if need:
+                    raise front.locations[("I" if label == "DI" else "Q") + str(need-1)].error(message)
+                raise ValueError(message)
             if label == "image bytes":
                 message += (f" (code {rom['code_bytes']}, initial {rom['initial_bytes']}, "
                             f"header + CRC {rom['header_bytes'] + CRC_BYTES}, reserved {reserved_bytes})")
             elif label == "state bytes":
                 parts = ", ".join(f"{k} {v}" for k, v in ram["allocated_bytes"].items())
                 message += f" (fixed {ram['fixed_bytes']}, {parts})"
+            token = backend.first_excess(label, limit)
+            if token:
+                raise token.error(message)
             raise ValueError(message)
     image = backend.asm.image(front.period, front.initial)
     metadata = dict(instruction_version=image[5], program=front.program, instance=front.instance, period_ms=front.period,
                     sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image), memory=memory,
                     state_bytes=int.from_bytes(image[16:18], "little"), symbols=front.symbols, locations=front.addresses,
                     instructions=backend.mapping, probes=backend.graph_probes(), presets=front.presets)
+    if linked:
+        linker.metadata(metadata)
     return image, metadata
 
 

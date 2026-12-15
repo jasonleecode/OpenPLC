@@ -19,18 +19,30 @@ BIT_BANKS = {"BYTE": "B", "WORD": "UW", "DWORD": "UD"}
 BIT_OPS = {"AND": 65, "OR": 66, "XOR": 67}
 SHIFT_OPS = {"SHL": 68, "SHR": 72, "ROL": 76, "ROR": 80}
 SHIFT_TYPES = ("BOOL", "BYTE", "WORD", "DWORD")
-BANKS = ("W", "D", "MS", "F", *BIT_BANKS.values())
-TYPES = ("INT", "DINT", "TIME", "REAL", *BIT_BANKS)
+EXT_INTS = {"SINT": "SI", "USINT": "USI", "UINT": "UI", "UDINT": "UDI"}
+INTEGERS = ("INT", "DINT", *EXT_INTS)
+UNSIGNED = ("USINT", "UINT", "UDINT", *BIT_BANKS)
+BANKS = ("W", "D", "MS", "F", *BIT_BANKS.values(), *EXT_INTS.values())
+TYPES = ("INT", "DINT", "TIME", "REAL", *BIT_BANKS, *EXT_INTS)
 CONVERSIONS = {
     "INT_TO_REAL": (52, "INT", "REAL"), "DINT_TO_REAL": (53, "DINT", "REAL"),
     "REAL_TO_INT": (54, "REAL", "INT"), "REAL_TO_DINT": (55, "REAL", "DINT"),
     "INT_TO_DINT": (56, "INT", "DINT"), "DINT_TO_INT": (57, "DINT", "INT"),
     "TRUNC_INT": (58, "REAL", "INT"), "TRUNC_DINT": (59, "REAL", "DINT"),
 }
+# v12 uses one byte for the source and destination slot types, excluding CV.
+CAST, TRUNC_EXT, ABS_SINT = 85, 86, 87
+for src in (*INTEGERS, "REAL", *BIT_BANKS):
+    for dest in (*INTEGERS, "REAL", *BIT_BANKS):
+        if src in INTEGERS or dest in INTEGERS:
+            CONVERSIONS.setdefault(f"{src}_TO_{dest}", (CAST, src, dest))
+for dest in EXT_INTS:
+    CONVERSIONS["TRUNC_" + dest] = (TRUNC_EXT, "REAL", dest)
 ABS_REAL, NEG_REAL = 51, 60
 MAX_IMAGE, MAX_STATE = 4096, 134
 HEADER_BYTES, CRC_BYTES = 20, 4
-SLOT_BYTES = {"T": 4, "C": 2, "W": 2, "D": 4, "MS": 4, "F": 4, "B": 1, "UW": 2, "UD": 4}
+SLOT_BYTES = {"T": 4, "C": 2, "W": 2, "D": 4, "MS": 4, "F": 4, "B": 1, "UW": 2, "UD": 4,
+              "SI": 1, "USI": 1, "UI": 2, "UDI": 4}
 REAL_MATH = {"SQRT": 61, "SIN": 62, "COS": 63, "EXP": 64}
 
 
@@ -48,11 +60,19 @@ def real_bytes(text):
     raise ValueError(f"REAL literal out of range: {text}")
 
 
+def capacity(bank):
+    return 128 if bank == "M" else 64 if bank in BANKS else 8
+
+
+def bank_name(address):
+    return address.rstrip("0123456789")
+
+
 class Assembler:
     def __init__(self):
         self.code = bytearray()
         self.slot_initial = {}
-        self.retain_masks = bytearray(8)
+        self.retain_masks = bytearray(1 + len(BANKS))
         self.layout_id = bytes(16)
         self.literal_bytes = 0
         self.count = dict.fromkeys(("I", "Q", "M", "T", "E", "C", *BANKS), 0)
@@ -64,13 +84,17 @@ class Assembler:
         self.ended = False
 
     def slot(self, name, area):
-        if not re.fullmatch(area + "[0-7]", name):
-            raise ValueError(f"expected {area}0..{area}7, got {name}")
+        if not re.fullmatch(area + r"(?:0|[1-9][0-9]{0,2})", name) or int(name[len(area):]) >= capacity(area):
+            raise ValueError(f"expected {area}0..{area}{capacity(area)-1}, got {name}")
+        if area in EXT_INTS.values():
+            self.require_version(12)
         if area == "F":
             self.require_version(6)
         if area in BIT_BANKS.values():
             self.require_version(8)
-        index = int(name[-1])
+        index = int(name[len(area):])
+        if index >= 8:
+            self.require_version(13)
         self.count[area] = max(self.count[area], index + 1)
         return index
 
@@ -87,11 +111,13 @@ class Assembler:
         return index
 
     def bit(self, name, write=False):
-        if not re.fullmatch("[IQM][0-7]", name):
+        if not re.fullmatch("[IQM][0-9]+", name):
             raise ValueError(f"expected bit address, got {name}")
         if write and name[0] == "I":
             raise ValueError("inputs are read-only")
-        return 8 * "IQM".index(name[0]) + self.slot(name, name[0])
+        index = self.slot(name, name[0])
+        # 24 and 25 are reserved for MUX constants.
+        return 24 + index if index >= 8 else 8 * "IQM".index(name[0]) + index
 
     def require(self, kind):
         if self.acc != kind:
@@ -99,7 +125,7 @@ class Assembler:
 
     def numeric_operand(self, op, value):
         self.require_version(2)
-        literal = re.fullmatch(r"(INT|DINT|TIME|BYTE|WORD|DWORD):(-?[0-9]{1,10})", value)
+        literal = re.fullmatch(r"(INT|DINT|SINT|USINT|UINT|UDINT|TIME|BYTE|WORD|DWORD):(-?[0-9]{1,10})", value)
         if value.startswith("CV"):
             if op == "ST":
                 raise ValueError("counter CV is read-only")
@@ -118,16 +144,23 @@ class Assembler:
             bank = TYPES.index(literal[1])
             width = SLOT_BYTES[BANKS[bank]]
             try:
-                data = int(literal[2]).to_bytes(width, "little", signed=TYPES[bank] not in BIT_BANKS)
+                data = int(literal[2]).to_bytes(width, "little", signed=TYPES[bank] not in UNSIGNED)
             except OverflowError:
                 raise ValueError(f"literal out of range: {value}") from None
             address = 128 + (bank + (bank >= 3)) * 8
         else:
-            if value[:-1] not in BANKS:
+            if bank_name(value) not in BANKS:
                 raise ValueError(f"unknown numeric operand {value}")
-            bank = BANKS.index(value[:-1])
-            address = (bank + (bank >= 3)) * 8 + self.slot(value, BANKS[bank])
+            bank = BANKS.index(bank_name(value))
+            index = self.slot(value, BANKS[bank])
+            if index >= 8:
+                self.code.append(96 + bank)
+                address = index
+            else:
+                address = (bank + (bank >= 3)) * 8 + index
             data = b""
+        if TYPES[bank] in EXT_INTS:
+            self.require_version(12)
         if TYPES[bank] in BIT_BANKS:
             self.require_version(8)
             if op in ("ADD", "SUB", "MUL", "DIV"):
@@ -156,7 +189,7 @@ class Assembler:
         if not 1 <= len(args) <= 255:
             raise ValueError("MUX requires 1..255 inputs")
         self.require_version(5)
-        bits = args[0] in ("TRUE", "FALSE") or re.fullmatch("[IQM][0-7]", args[0])
+        bits = args[0] in ("TRUE", "FALSE") or re.fullmatch("[IQM][0-9]+", args[0])
         self.code.extend((MUX_BIT if bits else FUNCTIONS["MUX"], len(args)))
         if bits:
             for value in args:
@@ -176,8 +209,13 @@ class Assembler:
             if self.acc == "REAL":
                 self.code.append(ABS_REAL)
                 return
-            if self.acc not in ("INT", "DINT"):
-                raise ValueError("ABS requires INT, DINT or REAL")
+            if self.acc == "SINT":
+                self.code.append(ABS_SINT)
+                return
+            if self.acc in EXT_INTS:
+                return  # Absolute value of an unsigned integer is the input.
+            if self.acc not in INTEGERS:
+                raise ValueError("ABS requires an integer or REAL")
             self.code.append(FUNCTIONS[op] + (self.acc == "DINT"))
         elif op == "SEL" and self.acc == "BOOL":
             self.code.extend((SEL_BIT, self.bit(args[0]), self.bit(args[1])))
@@ -217,9 +255,14 @@ class Assembler:
                 self.require_version(7)
             else:
                 opcode, source, target = CONVERSIONS.get(op, (NEG_REAL, "REAL", "REAL"))
-                self.require_version(6)
             self.require(source)
+            if opcode == CAST and source == target:
+                return
+            self.require_version(6)
             self.code.append(opcode)
+            if opcode in (CAST, TRUNC_EXT):
+                self.require_version(12)
+                self.code.append(TYPES.index(source) << 4 | TYPES.index(target))
             self.acc = target
             return
         if self.ended or (op not in OPS and op not in NUMERIC and op not in FUNCTIONS and op not in SHIFT_OPS):
@@ -251,10 +294,10 @@ class Assembler:
         if op in FUNCTIONS:
             self.function(op, args)
             return
-        if op in NUMERIC and (op not in OPS or not re.fullmatch("[IQM][0-7]", args[0])):
+        if op in NUMERIC and (op not in OPS or not re.fullmatch("[IQM][0-9]+", args[0])):
             if op == "MOD":
-                if self.acc not in ("INT", "DINT"):
-                    raise ValueError("MOD requires INT or DINT")
+                if self.acc not in INTEGERS:
+                    raise ValueError("MOD requires integer operands")
                 self.require_version(11)
             self.code.append(NUMERIC[op])
             kind = self.numeric_operand(op, args[0])
@@ -285,7 +328,10 @@ class Assembler:
                 self.require_version(3)
                 if args[2] in self.time_writes:
                     raise ValueError(f"timer ET slot {args[2]} is already written")
-                self.code.append(self.instance(args[2], "MS", args[0]))
+                index = self.instance(args[2], "MS", args[0])
+                if index >= 8:
+                    raise ValueError("timer ET requires MS0..MS7")
+                self.code.append(index)
         elif op in ("R_TRIG", "F_TRIG"):
             self.code.append(self.instance(args[0], "E", op, repeat_version=3))
         elif op in ("CTU", "CTD", "CTUD"):
@@ -307,22 +353,29 @@ class Assembler:
         # timer flags and history occupy fixed bytes even when unused.
         sizes = {"Q": 1, "M": 1, "timer_flags": 2, "T": SLOT_BYTES["T"] * self.count["T"],
                  "history": 2 if self.version >= 2 else 0}
-        for bank in ("C", *BANKS):
+        for bank in ("C", *(BANKS if self.version >= 12 else BANKS[:7])):
             sizes[bank] = SLOT_BYTES[bank] * self.count[bank]
+        if self.version >= 13:
+            sizes["extra_m"] = self.extra_memory()
         offset, sections = 0, {}
         for name, size in sizes.items():
             sections[name] = dict(offset=offset, bytes=size)
             offset += size
         return offset, sections
 
+    def extra_memory(self):
+        return max(0, (self.count["M"] - 1) // 8)
+
     def header_size(self):
-        return HEADER_BYTES + (2 if self.version >= 8 else 0) + (24 if self.version >= 9 else 0)
+        if self.version >= 13:
+            return 64
+        return HEADER_BYTES + (2 if self.version >= 8 else 0) + (30 if self.version >= 12 else 24 if self.version >= 9 else 0)
 
     def initial_banks(self):
         return BANKS if self.version >= 9 else BANKS[3:]
 
     def initial_size(self):
-        return sum(self.count[bank] * SLOT_BYTES[bank] for bank in self.initial_banks())
+        return self.extra_memory() + sum(self.count[bank] * SLOT_BYTES[bank] for bank in self.initial_banks())
 
     def image_size(self):
         return self.header_size() + self.initial_size() + len(self.code) + CRC_BYTES
@@ -339,13 +392,20 @@ class Assembler:
             raise ValueError(f"image bytes: {size} required, target limit {MAX_IMAGE}")
         if state > MAX_STATE:
             raise ValueError(f"state bytes: {state} required, target limit {MAX_STATE}")
+        initial += (initial_memory >> 8).to_bytes(self.extra_memory(), "little")
+        wide = n
+        n = {key: min(count, 8) for key, count in wide.items()}
         header = struct.pack("<4sBBHIBBBBHBB", b"TZRS", 1, self.version,
                              period_ms, size, n["I"], n["Q"], n["T"] | n["F"] << 4,
-                             initial_memory, state, n["W"] | n["D"] << 4, n["MS"] | n["C"] << 4)
+                             initial_memory & 255, state, n["W"] | n["D"] << 4, n["MS"] | n["C"] << 4)
         if self.version >= 8:
             header += bytes((n["B"] | n["UW"] << 4, n["UD"]))
         if self.version >= 9:
-            header += self.retain_masks + self.layout_id
+            header += self.retain_masks[:8] + self.layout_id
+        if self.version >= 12:
+            header += self.retain_masks[8:] + bytes((n["SI"] | n["USI"] << 4, n["UI"] | n["UDI"] << 4))
+        if self.version >= 13:
+            header += bytes(wide[bank] for bank in BANKS) + bytes([wide["M"]])
         body = header + initial + self.code
         return body + struct.pack("<I", zlib.crc32(body))
 

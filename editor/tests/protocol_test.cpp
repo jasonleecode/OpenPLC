@@ -195,6 +195,11 @@ private slots:
         QTest::newRow("fault") << QString("fault");
         QTest::newRow("bistable ST") << QString("bistable_st");
         QTest::newRow("bistable LD") << QString("bistable_ld");
+        QTest::newRow("multi-language") << QString("plcc");
+        QTest::newRow("traffic") << QString("traffic");
+        QTest::newRow("tasks") << QString("ucode_tasks");
+        QTest::newRow("integers ST") << QString("integers_st");
+        QTest::newRow("integers LD") << QString("integers_ld");
         QTest::newRow("mod ST") << QString("mod_st");
         QTest::newRow("mod LD") << QString("mod_ld");
         QTest::newRow("shifts ST") << QString("shifts_st");
@@ -285,6 +290,36 @@ private slots:
             QVERIFY(errors.join("\n").contains("project.st:"));
             if (fixture == "math_ld") QVERIFY(errors.join("\n").contains("LD #11"));
             QVERIFY(values.isEmpty());
+        } else if (fixture == "plcc" || fixture == "traffic" || fixture == "ucode_tasks") {
+            for (int i = 0; i < 7; ++i) {
+                session.control("step");
+                QTRY_COMPARE(session.snapshotTick(), quint64(i+1));
+                if (fixture == "plcc") {
+                    for (int n = 1; n <= 5; ++n)
+                        QCOMPARE(values.value(QString("CNT%1").arg(n)).toInt(), i+1);
+                    QCOMPARE(values.value("AVCNT").toFloat(), float(i+1));
+                } else if (fixture == "traffic") {
+                    QCOMPARE(values.value("ORANGELIGHT").toBool(), i < 5);
+                } else {
+                    QCOMPARE(values.value("SUMVALUE").toInt(), 4*(i/2+1));
+                    QCOMPARE(values.value("COUNTSLOW").toInt(), i/3+1);
+                }
+            }
+            QVERIFY(errors.isEmpty());
+        } else if (fixture.startsWith("integers_")) {
+            quint64 tick = 0;
+            for (uint expected : {0xffffffffu, 0xffffffffu, 0xffffff00u, 0xffffff00u, 0xffffffffu}) {
+                session.control("step");
+                ++tick;
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QCOMPARE(values.value("SIGNEDVALUE").toInt(), -128);
+                QCOMPARE(values.value("SMALLVALUE").toUInt(), 255u);
+                QCOMPARE(values.value("WIDEVALUE").toLongLong(), 4294967295LL);
+                QCOMPARE(values.value("RESULT").toLongLong(), qint64(expected));
+                QCOMPARE(values.value("LOWPART").toUInt(), expected & 0xffffu);
+                QCOMPARE(values.value("SIGNEDWIDE").toInt(), -128);
+            }
+            QVERIFY(errors.isEmpty());
         } else if (fixture.startsWith("mod_")) {
             quint64 tick = 0;
             for (int expected : {-2, -2, 0, 0, -2}) {

@@ -21,9 +21,11 @@ bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
     m_digest = digest;
     m_mapping = mapping;
     m_size = vm.state_size;
+    m_memoryBits = vm.memory_bits;
     m_counters = vm.counters;
     m_cvOffset = vm.offsets[0] - 2 * vm.counters;
-    for (int i = 0; i < 7; ++i) {
+    static_assert(sizeof m_offsets == TZ_RESOURCE_BANKS && sizeof m_counts == TZ_RESOURCE_BANKS);
+    for (unsigned i = 0; i < TZ_RESOURCE_BANKS; ++i) {
         m_offsets[i] = vm.offsets[i];
         m_counts[i] = vm.slot_counts[i];
     }
@@ -33,6 +35,8 @@ bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
 QJsonObject UcodeDebug::manifest() const
 {
     if (m_digest.isEmpty()) return {};
+    if (m_mapping.contains("instances"))
+        return {{"instances", m_mapping["instances"]}, {"sha256", m_mapping["sha256"]}};
     return {{"instances", QJsonArray{QJsonObject{{"path", m_mapping["instance"]}, {"pou", m_mapping["program"]}}}},
             {"sha256", m_mapping["sha256"]}};
 }
@@ -40,7 +44,11 @@ QJsonObject UcodeDebug::manifest() const
 QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
 {
     if (m_digest.isEmpty() || scan.state.size() != m_size) return {};
-    const QString prefix = m_mapping["instance"].toString() + ".";
+    const auto memoryBit = [&](int index) {
+        const int offset = m_size - (m_memoryBits - 1) / 8 + (index - 8) / 8;
+        return bool(quint8(scan.state[offset]) & (1 << (index & 7)));
+    };
+    const QString prefix = m_mapping.contains("instances") ? QString() : m_mapping["instance"].toString() + ".";
     const auto symbols = m_mapping["symbols"].toObject();
     const auto probes = m_mapping["probes"].toObject();
     QVector<SimDebugValue> result;
@@ -49,16 +57,32 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
         if (spec.size() != 2) continue;
         const auto type = spec.at(0).toString(), addr = spec.at(1).toString();
         if (addr.isEmpty()) continue;
-        const int index = addr.back().digitValue();
-        if (index < 0 || index >= 8) continue;
-        const auto bank = addr.chopped(1);
+        int split = 0;
+        while (split < addr.size() && addr[split].isLetter()) ++split;
+        bool ok = false;
+        const int index = addr.mid(split).toInt(&ok);
+        if (!ok || index < 0) continue;
+        const auto bank = addr.left(split);
         QVariant value;
         if (bank == "I" || bank == "Q" || bank == "M") {
             if (type != "BOOL") continue; // SR/RS share their M slot with Q1.
+            if (index >= 8) {
+                if (bank == "M" && index < m_memoryBits)
+                    result.append({prefix + it.key(), type, memoryBit(index), false});
+                continue;
+            }
             const auto bits = bank == "I" ? scan.inputs : bank == "Q" ? scan.outputs : quint8(scan.state[1]);
             value = bool(bits & (1 << index));
         } else if (bank == "CV" && index < m_counters) {
             value = int(qFromLittleEndian<qint16>(scan.state.data() + m_cvOffset + 2*index));
+        } else if (bank == "SI" || bank == "USI" || bank == "UI" || bank == "UDI") {
+            const int slot = bank == "SI" ? 7 : bank == "USI" ? 8 : bank == "UI" ? 9 : 10;
+            if (index >= m_counts[slot]) continue;
+            const auto* base = scan.state.data() + m_offsets[slot];
+            if (bank == "SI") value = int(qint8(base[index]));
+            else if (bank == "USI") value = uint(quint8(base[index]));
+            else if (bank == "UI") value = uint(qFromLittleEndian<quint16>(base + 2*index));
+            else value = qFromLittleEndian<quint32>(base + 4*index);
         } else if (bank == "B" || bank == "UW" || bank == "UD") {
             const int slot = bank == "B" ? 4 : bank == "UW" ? 5 : 6;
             if (index >= m_counts[slot]) continue;
@@ -97,9 +121,16 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
             bool value = probe["constant"].toBool();
             if (!probe.contains("constant")) {
                 const auto addr = probe["address"].toString();
-                if (addr.size() != 2 || !QStringLiteral("IQM").contains(addr[0])) continue;
-                const int index = addr[1].digitValue();
-                if (index < 0 || index >= 8) continue;
+                if (addr.size() < 2 || !QStringLiteral("IQM").contains(addr[0])) continue;
+                bool ok = false;
+                const int index = addr.mid(1).toInt(&ok);
+                if (!ok || index < 0) continue;
+                if (index >= 8) {
+                    // The legacy snapshot has only one byte of pre-scan M bits.
+                    if (addr[0] == 'M' && index < m_memoryBits && !probe["before"].toBool())
+                        result.append({prefix + it.key(), "BOOL", memoryBit(index) != probe["inverted"].toBool(), false});
+                    continue;
+                }
                 // The logic Q image survives pause even when external Q is off.
                 const bool before = probe["before"].toBool();
                 const auto bits = addr[0] == 'I' ? scan.sampledInputs

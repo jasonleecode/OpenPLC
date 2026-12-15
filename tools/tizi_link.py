@@ -1,0 +1,635 @@
+"""Link a bounded IEC call graph to the existing typed, scan-ordered frontend.
+
+Keep tokens at their source locations throughout inlining. Every FB declaration
+owns a frame, every FUNCTION invocation owns fresh, initialized locals. No call
+stack, dynamic linking or backward jumps are needed on the controller.
+"""
+from dataclasses import dataclass, field, replace
+from functools import reduce
+from math import gcd
+import re
+
+from tizi_ucode import BANK, BLOCK, Frontend, duration, tokenize
+
+
+def code(at, text):
+    return [replace(at, text=t.text) for t in tokenize(text, []) if t.text != "<EOF>"]
+
+
+def text(tokens):
+    return " ".join(t.text for t in tokens)
+
+
+@dataclass
+class Variable:
+    name: object
+    kind: str
+    group: str = "VAR"
+    modifier: str = ""
+    location: str = ""
+    init: str = ""
+
+
+@dataclass
+class Unit:
+    name: object
+    kind: str
+    variables: dict
+    body: list
+    end: int
+    result: str = ""
+
+
+@dataclass
+class Frame:
+    unit: Unit
+    path: str
+    names: dict = field(default_factory=dict)
+    children: dict = field(default_factory=dict)
+
+
+def arguments(seq, start):
+    """Split a call on top-level commas, returning the index after its ')'."""
+    parts, depth, begin = [], 0, start + 1
+    for i in range(begin, len(seq)):
+        word = seq[i].text
+        if word == "(":
+            depth += 1
+        elif word == ")" and depth:
+            depth -= 1
+        elif not depth and word in (",", ")"):
+            if begin < i:
+                parts.append(seq[begin:i])
+            elif parts or word == ",":
+                raise seq[i].error("empty argument")
+            if word == ")":
+                return parts, i + 1
+            begin = i + 1
+    raise seq[start].error("missing closing parenthesis")
+
+
+class Linker(Frontend):
+    def __init__(self, source):
+        super().__init__(source)
+        self.units = {}
+        self.globals = {}
+        self.tasks = {}
+        self.instances = []
+        self.decls = []
+        self.paths = {}
+        self.output = []
+        self.constants = set()
+        self.debug_probes = []
+        self.serial = 0
+        self.calls = 0
+
+    def groups(self, groups):
+        variables = {}
+        while self.current.text in groups:
+            group = self.take().text
+            modifier = self.take().text if self.current.text in ("CONSTANT", "RETAIN", "NON_RETAIN") else ""
+            while not self.accept("END_VAR"):
+                names = [self.name()]
+                while self.accept(","):
+                    names.append(self.name())
+                location = self.take().text if self.accept("AT") else ""
+                self.take(":")
+                kind = self.name().text
+                init = ""
+                if self.accept(":="):
+                    if self.current.text in ("+", "-"):
+                        init = self.take().text
+                    init += self.take().text
+                self.take(";")
+                for name in names:
+                    if name.text in variables:
+                        raise name.error(f"duplicate variable {name.text}")
+                    variables[name.text] = Variable(name, kind, group, modifier, location, init)
+        return variables
+
+    def read(self):
+        while self.current.text in ("PROGRAM", "FUNCTION", "FUNCTION_BLOCK"):
+            kind = self.take().text
+            name = self.name()
+            if name.text in self.units or name.text in BLOCK:
+                raise name.error(f"duplicate POU {name.text}")
+            result = ""
+            if kind == "FUNCTION":
+                self.take(":")
+                result = self.name().text
+                if result not in BANK:
+                    raise name.error(f"unsupported type {result}")
+            variables = self.groups(("VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_TEMP", "VAR_IN_OUT", "VAR_EXTERNAL"))
+            body = []
+            while self.current.text != "END_" + kind:
+                body.append(self.take())
+            end = self.take()
+            unit = Unit(name, kind, variables, body, end.line, result)
+            if body and body[0].text in ("INITIAL_STEP", "STEP"):
+                unit.body = lower_sfc(unit)
+            elif body and (body[0].text in ("LD", "LDN", "CAL") or
+                           len(body) > 1 and body[1].text == ":"):
+                unit.body = lower_il(unit)
+            self.units[name.text] = unit
+        self.take("CONFIGURATION")
+        self.name()
+        self.globals = self.groups(("VAR_GLOBAL",))
+        self.take("RESOURCE")
+        self.name()
+        self.take("ON")
+        self.take("PLC")
+        for key, var in self.groups(("VAR_GLOBAL",)).items():
+            if key in self.globals:
+                raise var.name.error(f"duplicate variable {key}")
+            self.globals[key] = var
+        programs = []
+        while self.current.text in ("TASK", "PROGRAM"):
+            if self.accept("TASK"):
+                task = self.name()
+                if task.text in self.tasks:
+                    raise task.error(f"duplicate task {task.text}")
+                for word in ("(", "INTERVAL", ":="):
+                    self.take(word)
+                ms = duration(self.take())
+                for word in (",", "PRIORITY", ":="):
+                    self.take(word)
+                priority = self.take()
+                if not ms or not priority.text.isdigit() or int(priority.text) > 65535:
+                    raise task.error("invalid task period or priority")
+                self.take(")")
+                self.take(";")
+                self.tasks[task.text] = dict(name=task.text, period_ms=ms, priority=int(priority.text), programs=[])
+            else:
+                self.take("PROGRAM")
+                instance = self.name()
+                task = self.name() if self.accept("WITH") else None
+                self.take(":")
+                program = self.name()
+                self.take(";")
+                programs.append((instance, task, program))
+        self.take("END_RESOURCE")
+        self.take("END_CONFIGURATION")
+        if self.current.text != "<EOF>":
+            raise self.current.error("only one configuration is supported")
+        seen = set()
+        for inst, task, program in programs:
+            if inst.text in seen:
+                raise inst.error(f"duplicate program instance {inst.text}")
+            seen.add(inst.text)
+            if program.text not in self.units or self.units[program.text].kind != "PROGRAM":
+                raise program.error(f"unknown program {program.text}")
+            if task and task.text not in self.tasks:
+                raise task.error(f"unknown task {task.text}")
+            if not task:
+                self.tasks.setdefault("$DEFAULT", dict(name="$DEFAULT", period_ms=10, priority=0, programs=[]))
+            self.tasks[task.text if task else "$DEFAULT"]["programs"].append(dict(path=inst.text, pou=program.text))
+        if not programs:
+            raise self.current.error("expected PROGRAM instance")
+        for task in self.tasks.values():
+            if not task["programs"]:
+                raise self.current.error(f"expected PROGRAM for task {task['name']}")
+
+    def declare(self, var, path):
+        if var.kind not in BANK and var.kind not in BLOCK:
+            raise var.name.error(f"unsupported type {var.kind}")
+        self.serial += 1
+        if self.serial > 1024:
+            raise var.name.error("too many expanded variables")
+        key = f"_UC{self.serial}"
+        self.paths[key] = path
+        prefix = "VAR RETAIN" if var.modifier == "RETAIN" else "VAR"
+        if var.modifier == "CONSTANT":
+            self.constants.add(key)
+        addr = " AT " + var.location if var.location else ""
+        init = " := " + var.init if var.init else ""
+        self.decls.extend(code(var.name, f"{prefix} {key}{addr} : {var.kind}{init}; END_VAR"))
+        return key
+
+    def frame(self, unit, path, stack=()):
+        if unit.name.text in stack or len(stack) >= 24:
+            raise unit.name.error(f"recursive or excessively deep POU call {unit.name.text}")
+        if len(self.instances) >= 256:
+            raise unit.name.error("too many POU instances")
+        frame = Frame(unit, path)
+        self.instances.append(dict(path=path, pou=unit.name.text))
+        if unit.result:
+            if unit.name.text in unit.variables:
+                raise unit.name.error("function result conflicts with local variable")
+            frame.names[unit.name.text] = self.declare(Variable(unit.name, unit.result), path + ".RESULT")
+        for name, var in unit.variables.items():
+            full = path + "." + name
+            if var.group == "VAR_EXTERNAL":
+                target = self.globals.get(name)
+                if not target or target.kind != var.kind or var.init or var.location:
+                    raise var.name.error(f"unknown or incompatible external variable {name}")
+                frame.names[name] = self.global_names[name]
+            elif var.kind in self.units and self.units[var.kind].kind == "FUNCTION_BLOCK":
+                if unit.result or var.group != "VAR" or var.location or var.init or var.modifier:
+                    raise var.name.error("function block instance requires a local VAR")
+                frame.children[name] = self.frame(self.units[var.kind], full, stack + (unit.name.text,))
+            else:
+                if unit.result and (var.kind in BLOCK or var.location or var.modifier == "RETAIN"):
+                    raise var.name.error("FUNCTION cannot own persistent state")
+                frame.names[name] = self.declare(var, full)
+        for line, probe, signal in self.probes:
+            if unit.name.line <= line <= unit.end:
+                def lookup(match):
+                    return self.resolve(frame, match[0].split("."), unit.name, probe=True)
+                value = re.sub(r"[A-Z_][A-Z_0-9]*(?:\.[A-Z_][A-Z_0-9]*)*", lookup, signal)
+                self.debug_probes.append((line, path + "." + probe, value))
+        return frame
+
+    def resolve(self, frame, names, at, probe=False):
+        while len(names) > 1 and names[0] in frame.children:
+            frame = frame.children[names[0]]
+            names = names[1:]
+            var = frame.unit.variables.get(names[0])
+            if not var or var.group not in ("VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"):
+                if probe:
+                    return ""
+                raise at.error(f"unknown or private port {names[0]}")
+        key = frame.names.get(names[0])
+        if not key:
+            if not probe and names[0] in self.paths:
+                raise at.error(f"unknown variable {names[0]}")
+            return ".".join(names)
+        return ".".join([key, *names[1:]])
+
+    def expression_tokens(self, frame, seq, stack):
+        result, i = [], 0
+        while i < len(seq):
+            token = seq[i]
+            word = token.text
+            i += 1
+            if i < len(seq) and seq[i].text == "(" and word in self.units:
+                fn = self.units[word]
+                if not fn.result:
+                    raise token.error(f"{word} is not a FUNCTION")
+                parts, i = arguments(seq, i)
+                child = self.frame(fn, frame.path + f".{word}_{self.serial+1}", stack)
+                self.invoke(frame, child, token, parts, stack)
+                result.append(replace(token, text=child.names[word]))
+            elif i < len(seq) and seq[i].text == ":=" and result and result[-1].text in ("(", ","):
+                result.append(token)  # named input of a built-in function or block
+            elif re.fullmatch(r"[A-Z_][A-Z_0-9]*", word):
+                names = [word]
+                while i+1 < len(seq) and seq[i].text == ".":
+                    names.append(seq[i+1].text)
+                    i += 2
+                result.extend(code(token, self.resolve(frame, names, token)))
+            else:
+                result.append(token)
+        return result
+
+    def assign(self, at, dest, value):
+        if dest in self.constants:
+            raise at.error("constant is read-only")
+        self.output.extend(code(at, dest + " :=") + value + code(at, ";"))
+
+    def invoke(self, caller, child, at, parts, stack):
+        unit = child.unit
+        inputs = [key for key, var in unit.variables.items() if var.group in ("VAR_INPUT", "VAR_IN_OUT")]
+        seen, copies, writes = set(), [], []
+        named = None
+        for index, part in enumerate(parts):
+            is_named = len(part) > 1 and part[1].text in (":=", "=>")
+            if named is not None and named != is_named:
+                raise at.error("cannot mix named and positional inputs")
+            named = is_named
+            name = part[0].text if named else inputs[index] if index < len(inputs) else ""
+            var = unit.variables.get(name)
+            output = named and part[1].text == "=>"
+            if name in seen or not var or (var.group != "VAR_OUTPUT" if output else name not in inputs):
+                raise part[0].error(f"invalid or duplicate argument {name}")
+            seen.add(name)
+            expr = self.expression_tokens(caller, part[2:] if named else part, stack)
+            if output or var.group == "VAR_IN_OUT":
+                if len(expr) != 1 or expr[0].text not in caller.names.values():
+                    raise at.error(f"{name} requires a writable variable")
+                writes.append((expr[0].text, child.names[name]))
+            if not output:
+                copies.append((name, expr))
+        for key in inputs:
+            if key not in seen and (unit.result or unit.variables[key].group == "VAR_IN_OUT"):
+                raise at.error(f"missing argument {key}")
+        # All FB input expressions see the same pre-call state, even on swaps.
+        for i, (name, expr) in enumerate(copies):
+            if any(t.text in child.names.values() for t in expr):
+                temp = self.declare(Variable(at, unit.variables[name].kind), child.path + f".$ARG{self.serial}")
+                self.assign(at, temp, expr)
+                copies[i] = name, code(at, temp)
+        for key, value in copies:
+            self.assign(at, child.names[key], value)
+        self.run_frame(child, stack)
+        for dest, src in writes:
+            self.assign(at, dest, code(at, src))
+
+    def run_frame(self, frame, stack):
+        unit = frame.unit
+        self.calls += 1
+        if self.calls > 512 or len(self.output) > 50000:
+            raise unit.name.error("expanded program too large")
+        stack = stack + (unit.name.text,)
+        reset = [v for v in unit.variables.values() if v.group == "VAR_TEMP" or
+                 (unit.result and v.group in ("VAR", "VAR_OUTPUT") and v.modifier != "CONSTANT")]
+        if unit.result:
+            reset.append(Variable(unit.name, unit.result))
+        for v in reset:
+            zero = {"BOOL": "FALSE", "TIME": "T#0ms", "REAL": "0.0"}.get(v.kind, "0")
+            self.assign(v.name, frame.names[v.name.text], code(v.name, v.init or zero))
+        body = unit.body
+        i = depth = 0
+        while i < len(body):
+            at = body[i]
+            if at.text in ("END_IF", "ELSE"):
+                depth -= at.text == "END_IF"
+                if depth < 0 or (at.text == "ELSE" and not depth):
+                    raise at.error("unexpected conditional delimiter")
+                self.output.append(at)
+                i += 1
+                if at.text == "END_IF":
+                    if i >= len(body) or body[i].text != ";":
+                        raise at.error("expected ; after END_IF")
+                    self.output.append(body[i])
+                    i += 1
+                continue
+            stop = "THEN" if at.text == "IF" else ";"
+            end = i
+            while end < len(body) and body[end].text != stop:
+                end += 1
+            if end == len(body):
+                raise at.error(f"expected {stop}")
+            seq = body[i:end]
+            if stop == "THEN":
+                depth += 1
+            if at.text in frame.children and len(seq) > 1 and seq[1].text == "(":
+                parts, close = arguments(seq, 1)
+                if close != len(seq):
+                    raise at.error("unexpected tokens after function block call")
+                self.invoke(frame, frame.children[at.text], at, parts, stack)
+            else:
+                flat = self.expression_tokens(frame, seq, stack)
+                if flat[0].text in self.constants and len(flat) > 1 and flat[1].text == ":=":
+                    raise at.error("constant is read-only")
+                # Legacy PLCopen action bodies often encode BOOL as 0 or 1.
+                if (len(seq) == 3 and seq[1].text == ":=" and seq[2].text in ("0", "1")
+                        and at.text in unit.variables and unit.variables[at.text].kind == "BOOL"):
+                    flat[-1] = replace(seq[2], text="TRUE" if seq[2].text == "1" else "FALSE")
+                self.output.extend(flat + [body[end]])
+            i = end + 1
+        if depth:
+            raise unit.name.error("missing END_IF")
+
+    def link(self, front):
+        self.read()
+        self.global_names = {key: self.declare(var, "GLOBAL." + key) for key, var in self.globals.items()}
+        tasks = sorted(self.tasks.values(), key=lambda task: task["priority"])
+        interval = reduce(gcd, (t["period_ms"] for t in tasks))
+        if interval > 65535:
+            raise self.current.error("scan period must be 1..65535 ms")
+        for task in tasks:
+            ticks = task["period_ms"] // interval
+            first = self.units[task["programs"][0]["pou"]].name
+            if ticks > 1:
+                count = self.declare(Variable(first, "DINT"), "$TASK." + task["name"])
+                self.output.extend(code(first, f"IF {count} = 0 THEN {count} := {ticks};"))
+            for spec in task["programs"]:
+                self.run_frame(self.frame(self.units[spec["pou"]], spec["path"]), ())
+            if ticks > 1:
+                self.output.extend(code(first, f"END_IF; {count} := {count} - 1;"))
+        root = tasks[0]["programs"][0]
+        at = self.units[root["pou"]].name
+        if not self.output:
+            raise at.error("empty program")
+        end = code(at, f"""END_PROGRAM CONFIGURATION CONFIG RESOURCE RES ON PLC
+                     TASK TICK(INTERVAL := T#{interval}ms, PRIORITY := 0);
+                     PROGRAM {root['path']} WITH TICK : {root['pou']}; END_RESOURCE END_CONFIGURATION""")
+        front.tokens = iter(code(at, "PROGRAM " + root["pou"]) + self.decls + self.output + end + [self.current])
+        front.current, front.following = next(front.tokens), next(front.tokens)
+        front.probes = self.debug_probes
+        front.paths = self.paths
+        self.schedule = tasks
+
+    def metadata(self, info):
+        def external(key):
+            base, dot, rest = key.partition(".")
+            return self.paths.get(base, base) + dot + rest
+        for field in ("symbols", "locations", "presets"):
+            info[field] = {external(key): value for key, value in info[field].items()}
+        info["instances"] = self.instances
+        info["tasks"] = self.schedule
+
+
+def internal(unit, at, kind, init=""):
+    index = len(unit.variables)
+    while f"_AUTOVAR{index}" in unit.variables:
+        index += 1
+    key = f"_AUTOVAR{index}"
+    name = replace(at, text=key, generated=True)
+    unit.variables[key] = Variable(name, kind, init=init)
+    return key
+
+
+def lower_il(unit):
+    """Compile acyclic IL control flow. Split a conditional jump into two paths."""
+    lines, labels = [], {}
+    for token in unit.body:
+        if not lines or token.line != lines[-1][0].line:
+            lines.append([])
+        lines[-1].append(token)
+    for i, row in enumerate(lines):
+        if len(row) >= 2 and row[1].text == ":":
+            if row[0].text in labels:
+                raise row[0].error("duplicate IL label")
+            labels[row[0].text] = i
+            del row[:2]
+    binary = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/", "MOD": "MOD",
+              "AND": "AND", "OR": "OR", "XOR": "XOR", "GT": ">", "GE": ">=",
+              "EQ": "=", "NE": "<>", "LT": "<", "LE": "<="}
+    output = []
+    budget = 4096
+
+    def emit(i, acc, depth):
+        nonlocal budget
+        while i < len(lines):
+            row = lines[i]
+            i += 1
+            if not row:
+                continue
+            at = row[0]
+            op, arg = at.text, text(row[1:])
+            budget -= 1
+            if budget < 0 or depth > 8 or len(acc) > 8192:
+                raise at.error("IL expansion limit exceeded")
+            if op in ("LD", "LDN"):
+                acc = arg if op == "LD" else f"NOT ({arg})"
+            elif op == "CAL":
+                output.extend(code(at, arg + ";"))
+            elif op == "RET":
+                return
+            elif op in ("JMP", "JMPC", "JMPCN"):
+                target = labels.get(arg, -1)
+                if target < i:
+                    raise at.error(f"unknown or backward IL jump {arg}")
+                if op == "JMP":
+                    i = target
+                else:
+                    if not acc:
+                        raise at.error("missing IL accumulator")
+                    condition = acc if op == "JMPC" else f"NOT ({acc})"
+                    output.extend(code(at, f"IF {condition} THEN"))
+                    emit(target, acc, depth+1)
+                    output.extend(code(at, "ELSE"))
+                    emit(i, acc, depth+1)
+                    output.extend(code(at, "END_IF;"))
+                    return
+            elif not acc:
+                raise at.error("missing IL accumulator")
+            elif op in ("ST", "STN"):
+                value = acc if op == "ST" else f"NOT ({acc})"
+                output.extend(code(at, f"{arg} := {value};"))
+                acc = arg if op == "ST" else f"NOT ({arg})"
+            elif op in ("S", "R"):
+                output.extend(code(at, f"IF {acc} THEN {arg} := {'TRUE' if op == 'S' else 'FALSE'}; END_IF;"))
+            elif op == "NOT":
+                acc = f"NOT ({acc})"
+            elif op in binary or op in ("ANDN", "ORN", "XORN"):
+                if op.endswith("N"):
+                    op, arg = op[:-1], f"NOT ({arg})"
+                acc = f"({acc}) {binary[op]} ({arg})"
+            else:
+                raise at.error(f"unsupported IL operation {op}")
+    emit(0, "", 0)
+    return output
+
+
+def lower_sfc(unit):
+    """Resolve transitions on a snapshot. A step can be consumed only once."""
+    steps, actions, transitions = {}, {}, []
+    body, i = unit.body, 0
+
+    def take(word=None):
+        nonlocal i
+        if i == len(body) or (word and body[i].text != word):
+            raise (body[i] if i < len(body) else unit.name).error(f"expected {word or 'SFC token'}")
+        i += 1
+        return body[i-1]
+
+    def accept(word):
+        return i < len(body) and body[i].text == word and take()
+
+    def names():
+        if not accept("("):
+            return [take().text]
+        result = [take().text]
+        while accept(","):
+            result.append(take().text)
+        take(")")
+        return result
+
+    while i < len(body):
+        at = take()
+        if at.text in ("STEP", "INITIAL_STEP"):
+            name = take().text
+            take(":")
+            if name in steps:
+                raise at.error("duplicate SFC step")
+            initial = at.text == "INITIAL_STEP"
+            calls = []
+            steps[name] = (internal(unit, at, "BOOL", "TRUE" if initial else ""),
+                           internal(unit, at, "BOOL"), internal(unit, at, "BOOL"), calls)
+            while not accept("END_STEP"):
+                action = take()
+                take("(")
+                qualifier = take().text
+                delay = take() if accept(",") else None
+                take(")")
+                take(";")
+                calls.append((action, qualifier, delay))
+        elif at.text == "TRANSITION":
+            priority = 0
+            if accept("("):
+                take("PRIORITY")
+                take(":=")
+                number = take()
+                if not number.text.isdigit():
+                    raise number.error("invalid SFC priority")
+                priority = int(number.text)
+                take(")")
+            take("FROM")
+            sources = names()
+            take("TO")
+            targets = names()
+            take(":=")
+            expr = []
+            while not accept(";"):
+                expr.append(take())
+            take("END_TRANSITION")
+            transitions.append((priority, at, sources, targets, expr))
+        elif at.text == "ACTION":
+            action = take()
+            take(":")
+            if action.text in actions:
+                raise action.error("duplicate SFC action")
+            seq = []
+            while not accept("END_ACTION"):
+                seq.append(take())
+            actions[action.text] = seq
+        else:
+            raise at.error(f"unsupported SFC construct {at.text}")
+
+    result = []
+    for active, available, enter, calls in steps.values():
+        result.extend(code(unit.name, f"{available} := {active}; {enter} := FALSE;"))
+    for _, at, sources, targets, condition in sorted(transitions, key=lambda tr: tr[0]):
+        if any(key not in steps for key in sources + targets):
+            raise at.error("unknown SFC step")
+        test = " AND ".join(steps[key][1] for key in sources)
+        result.extend(code(at, f"IF {test} THEN IF (") + condition + code(at, ") THEN"))
+        for key in sources:
+            result.extend(code(at, f"{steps[key][1]} := FALSE;"))
+        for key in targets:
+            result.extend(code(at, f"{steps[key][2]} := TRUE;"))
+        result.extend(code(at, "END_IF; END_IF;"))
+
+    # Coalesce parallel requests so an action runs at most once each scan.
+    requests = {}
+    for active, available, enter, calls in steps.values():
+        result.extend(code(unit.name, f"{active} := {available} OR {enter};"))
+        for action, qual, delay in calls:
+            guard = active
+            if qual in ("D", "L"):
+                if not delay:
+                    raise action.error("missing SFC action duration")
+                duration(delay)
+                timer = internal(unit, action, "TON")
+                result.extend(code(action, f"{timer}(IN := {active}, PT := {delay.text});"))
+                guard = f"{timer}.Q" if qual == "D" else f"({active} AND NOT {timer}.Q)"
+            elif qual in ("P", "P1", "P0"):
+                edge = internal(unit, action, "F_TRIG" if qual == "P0" else "R_TRIG")
+                result.extend(code(action, f"{edge}(CLK := {active});"))
+                guard = edge + ".Q"
+            elif qual not in ("N", "S", "R") or delay:
+                raise action.error(f"unsupported SFC action qualifier {qual}")
+            requests.setdefault(action.text, []).append((action, qual, guard))
+    for name, calls in requests.items():
+        at = calls[0][0]
+        normal = [g for _, q, g in calls if q not in ("S", "R")]
+        stored = any(q in ("S", "R") for _, q, _ in calls)
+        if name not in actions and name not in unit.variables:
+            raise at.error(f"unknown SFC action {name}")
+        if stored:
+            state = internal(unit, at, "BOOL") if name in actions or normal else name
+            for mode, value in (("S", "TRUE"), ("R", "FALSE")):
+                for token, q, guard in calls:
+                    if q == mode:
+                        result.extend(code(token, f"IF {guard} THEN {state} := {value}; END_IF;"))
+            if state != name:
+                normal.append(state)
+        if normal:
+            expr = " OR ".join(normal)
+            if name in actions:
+                result.extend(code(at, f"IF {expr} THEN") + actions[name] + code(at, "END_IF;"))
+            else:
+                result.extend(code(at, f"{name} := {expr};"))
+    return result

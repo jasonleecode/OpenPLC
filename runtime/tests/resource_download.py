@@ -127,7 +127,7 @@ def run(binary, root):
         hello, caps = c.hello(), c.call(0x13)
         assert len(hello) == len(caps) == 16 and hello[0] & MODE and caps[5] & 0x18 == 0x18
         assert struct.unpack_from("<I", hello, 3)[0] == 1048576
-        limits = struct.pack("<BBBBII", 1, 1, 1, 11, 4096, 134)
+        limits = struct.pack("<BBBBII", 1, 1, 1, 13, 4096, 134)
         assert c.call(0x36) == limits and c.status()[0] == 4
         c.call(0x36, b"x", status=1)
         c.call(0x40, struct.pack("<BII", 9, 43, 0), status=2)
@@ -207,8 +207,9 @@ def run(binary, root):
             # Fault PC excludes the four-byte F0 initializer.
             assert c.call(0x35) == hashlib.sha256(real).digest() + struct.pack("<BH", code, 8)
             c.call(0x25, b"\0")
-        for kind, value, pc in (("INT", -32768, 4), ("DINT", -2147483648, 6)):
-            overflow = assemble(f"LD {kind}:{value}\nABS\nEND")
+        for expression, pc in (("INT:-32768\nABS", 4), ("DINT:-2147483648\nABS", 6),
+                               ("SINT:-128\nABS", 3), ("UDINT:4294967295\nUDINT_TO_DINT", 6)):
+            overflow = assemble(f"LD {expression}\nEND")
             c.download(overflow, MODE)
             c.call(0x25, b"\1", status=9)
             assert c.call(0x35) == hashlib.sha256(overflow).digest() + struct.pack("<BH", 2, pc)

@@ -65,6 +65,37 @@ static uint32_t real_bits(REAL value)
     return bits;
 }
 
+static void compare_integers(TzResource *vm)
+{
+    uint8_t record[TZ_RETAIN_MAX], out;
+    uint32_t wide = UINT32_MAX;
+    assert(vm->state[vm->offsets[7]] == 128 && vm->state[vm->offsets[8]] == 255);
+    assert(tz_u16(vm->state + vm->offsets[9]) == UINT16_MAX);
+    for (unsigned i = 1; i <= 1000; ++i) {
+        uint8_t input = (i % 3) == 1;
+        if (input) wide -= 255;
+        assert(tz_resource_scan(vm, i * 10u, input, &out));
+        assert(out == (1u | ((wide % 2u == 0) << 1)));
+        assert(tz_u32(vm->state + vm->offsets[1]) == (uint32_t)-128);
+        assert(tz_u16(vm->state + vm->offsets[9]) == i);
+        assert(tz_u16(vm->state + vm->offsets[9] + 2) == (uint16_t)wide);
+        assert(tz_u32(vm->state + vm->offsets[10]) == wide);
+        if (i == 500) {
+            size_t n = tz_resource_checkpoint(vm, record, sizeof record);
+            assert(n == 44 && !memcmp(record, "TZR2", 4));
+            tz_resource_reset(vm);
+            assert(tz_u32(vm->state + vm->offsets[10]) == UINT32_MAX);
+            assert(!tz_resource_warm_start(vm, record, n - 1));
+            assert(tz_resource_warm_start(vm, record, n));
+            assert(tz_u16(vm->state + vm->offsets[9] + 2) == 0);
+            assert(tz_u32(vm->state + vm->offsets[10]) == wide);
+            record[28] ^= 2;  /* Wrong SINT mask, even with a fresh CRC. */
+            tz_p32(record + n - 4, tz_crc(record, n - 4));
+            assert(!tz_resource_warm_start(vm, record, n));
+        }
+    }
+}
+
 static void compare_mod(TzResource *vm)
 {
     for (int i = 1; i <= 1024; ++i) {
@@ -290,6 +321,10 @@ int main(int argc, char **argv)
     assert(tz_resource_load(&vm, image, size, 8, 8, state, sizeof state) == TZ_RES_OK);
     if (argc == 2 && !strcmp(argv[1], "bistable")) {
         compare_bistable(&vm);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "integers")) {
+        compare_integers(&vm);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "mod")) {

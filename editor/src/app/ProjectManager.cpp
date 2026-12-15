@@ -1,7 +1,11 @@
 #include "ProjectManager.h"
 
 #include <QFileDialog>
-#include <QInputDialog>
+#include "DriverModes.h"
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QPushButton>
 #include <QMessageBox>
 #include <QLineEdit>
 
@@ -40,12 +44,44 @@ void ProjectManager::newProject()
 {
     if (!confirmSaveChanges()) return;
 
-    const QString name = QInputDialog::getText(
-        m_parent, tr("New Project"), tr("Project name:"), QLineEdit::Normal, "Untitled");
-    if (name.trimmed().isEmpty()) return;
+    QDialog dialog(m_parent);
+    dialog.setWindowTitle(tr("New Project"));
+    QFormLayout form(&dialog);
+    QLineEdit name("Untitled");
+    name.selectAll();
+    QComboBox driver, mode;
+    driver.setObjectName("newProjectDriver");
+    mode.setObjectName("newProjectMode");
+    DriverModes::addDrivers(driver);
+    const int linuxIndex = driver.findData("linux");
+    if (linuxIndex >= 0) driver.setCurrentIndex(linuxIndex);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    form.addRow(tr("Project name:"), &name);
+    form.addRow(tr("Driver:"), &driver);
+    form.addRow(tr("Mode:"), &mode);
+    form.addRow(&buttons);
+    connect(&name, &QLineEdit::textChanged, &dialog, [&](const QString& text) {
+        buttons.button(QDialogButtonBox::Ok)->setEnabled(!text.trimmed().isEmpty());
+    });
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QJsonObject selected;
+    const auto refresh = [&] {
+        selected = DriverModes::read(DriverModes::directory(driver.currentData().toString(), {}));
+        mode.clear();
+        mode.addItems(DriverModes::supported(selected));
+        mode.setCurrentText(DriverModes::preferred(selected));
+        mode.setEnabled(mode.count() > 1);
+    };
+    connect(&driver, &QComboBox::currentIndexChanged, &dialog, refresh);
+    refresh();
+    if (dialog.exec() != QDialog::Accepted || name.text().trimmed().isEmpty()) return;
 
     auto* proj = new ProjectModel(nullptr);
-    proj->projectName = name.trimmed();
+    proj->projectName = name.text().trimmed();
+    proj->driver = driver.currentData().toString();
+    proj->targetType = selected["target_type"].toString("Linux");
+    if (!mode.currentText().isEmpty()) proj->mode = mode.currentText();
     PouModel* pou = proj->addPou("main", PouType::Program, PouLanguage::LD);
     // A new untitled project also needs an opportunity to be saved.
 

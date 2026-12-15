@@ -65,6 +65,9 @@ set(PROJECT_SOURCES
     src/app/MainWindow.h
     src/app/ProjectManager.cpp
     src/app/ProjectManager.h
+    src/app/DriverModes.h
+    src/app/UcodeDiagnostics.h
+    src/app/UcodeDiagnostics.cpp
     src/app/BlockPropertiesDialog.h
     src/app/BlockPropertiesDialog.cpp
 
@@ -91,6 +94,7 @@ set(PROJECT_SOURCES
     src/editor/items/WireItem.h
     src/editor/items/WireItem.cpp
     src/core/compiler/StGenerator.h
+    src/core/compiler/BuildOutput.h
     src/core/compiler/StGenerator.cpp
     src/core/compiler/GraphTypes.h
     src/comm/DeviceDebugSession.h
@@ -213,7 +217,7 @@ endif()
 # ==========================================
 # 7. 安装部署 (可选)
 # ==========================================
-install(FILES ../tools/tizi_resource.py ../tools/tizi_ucode.py DESTINATION bin/ucode)
+install(FILES ../tools/tizi_resource.py ../tools/tizi_ucode.py ../tools/tizi_link.py DESTINATION bin/ucode)
 install(TARGETS TiZi
     BUNDLE DESTINATION .
     LIBRARY DESTINATION lib

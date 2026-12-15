@@ -22,6 +22,8 @@
   - [x] R5d 实现驱动版本上限和[下载前能力协商](../docs/runtime-v2.md#ucode-下载前能力协商)。核对镜像格式、指令版本、I/O、可用镜像和状态区字节数，覆盖精简 VM 与旧版设备。
   - [x] R5e 增加[构建内存报告](../docs/ucode-memory.md)，区分程序分区、预留、完整镜像和状态区，按实际地址统计槽位，并与 C 加载器核对偏移。
   - [x] R5f 实现[位串和 AT 地址检查](../docs/ucode-bits.md)，支持 BYTE、WORD、DWORD 初值、按位运算、无符号比较、选择及 ST、LD 在线监视。
+  - [x] R5g [新建工程和构建管理](../docs/ucode-editor.md#选择模式清理与重建)按驱动能力优先选择 UCODE，保留旧工程模式。Clean 和 Rebuild 按工程与模式清理，构建失败后旧镜像不能自动下载。
+  - [x] R5h [双语编译诊断](../docs/ucode-editor.md#双语编译诊断)支持切换界面语言、定位 ST 区间、LD 图元和变量表，并追溯指令版本、镜像及状态区首次超限的位置。
 - [ ] R6 让 SmartSim 和设备共用同一份资源。固定输入、逻辑时钟和镜像哈希，核对变量、实例、输出及调试行为。
   - [x] R6a SmartSim 直接加载 Build 产物，共用 C 虚拟机并验证虚拟输入、五次扫描、暂停、复位、只读变量和 LD 通断。通过 TCP 检查 Linux Runtime 保存的原始镜像。
   - [x] R6b Linux Runtime 回读 UCODE 镜像摘要和只读快照，按五次输入重放并核对 Hold、TON.Q、输出和 LD 监视点。
@@ -34,6 +36,8 @@
   - [x] R6i 实现 [UCODE v9 保持变量](../docs/ucode-retain.md)，检查 SmartSim 重下载、Linux 进程重启、布局变化、记录损坏、写盘失败和复位。
   - [x] R6j 验证 [UCODE v10 移位与循环移位](../docs/ucode-shifts.md)，覆盖 ST、LD、SmartSim、Linux Runtime 和 Cortex-M0 仿真。
   - [x] R6k 验证 [UCODE v11 整数 MOD](../docs/ucode-mod.md)，覆盖 INT、DINT、零除数、负数和最小负数边界。
+  - [x] R6l 验证 [UCODE v12 整数与显式转换](../docs/ucode-integers.md)，覆盖 SINT、USINT、UINT、UDINT、ST 与 LD 对照、越界故障和保持恢复。
+  - [x] R6m 验证 [UCODE 多 POU 链接和周期任务](../docs/ucode-projects.md)，覆盖扩展槽、五种语言、用户函数、功能块实例隔离和任务优先级。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
 
 ## 既有任务与复核基线

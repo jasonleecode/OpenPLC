@@ -2,7 +2,7 @@
 
 ## 规则
 
-ST 支持 `a MOD b`、`MOD(a, b)` 和 `MOD(IN1 := a, IN2 := b)`。LD 的 MOD 图元使用 IN1、IN2 和 OUT。两个操作数和结果使用相同的 INT 或 DINT 类型。无类型整数字面量可以从上下文推导类型。混用两种位宽时需要显式转换。中缀 MOD 与乘除法同级，从左向右结合。
+ST 支持 `a MOD b`、`MOD(a, b)` 和 `MOD(IN1 := a, IN2 := b)`。LD 的 MOD 图元使用 IN1、IN2 和 OUT。两个操作数和结果使用相同的整数类型。v11 支持 INT 和 DINT，[v12](ucode-integers.md) 另支持 SINT、USINT、UINT、UDINT。无类型整数字面量可以从上下文推导类型。混用两种位宽时需要显式转换。中缀 MOD 与乘除法同级，从左向右结合。
 
 | 表达式 | 结果 | 说明 |
 |---|---:|---|

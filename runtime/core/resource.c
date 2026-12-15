@@ -5,7 +5,7 @@
 #define TZ_INSTRUCTION_VERSION 6
 #else
 #include <math.h>
-#define TZ_INSTRUCTION_VERSION 11
+#define TZ_INSTRUCTION_VERSION 13
 #endif
 
 _Static_assert(sizeof(float) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128,
@@ -22,13 +22,25 @@ enum {
     BIT_AND, BIT_OR, BIT_XOR,
     /* Four contiguous variants per operation, ordered BOOL, BYTE, WORD, DWORD. */
     SHIFT_LEFT = 68, SHIFT_RIGHT = 72, ROTATE_LEFT = 76, ROTATE_RIGHT = 80,
-    MOD_VALUE = 84, END = 255
+    MOD_VALUE = 84, CAST_VALUE, TRUNC_EXT, ABS_SINT, END = 255
 };
 enum { Q, M, ACTIVE, DONE, START };
-enum { INT16_SLOT, INT32_SLOT, TIME_SLOT, REAL_SLOT, BYTE_SLOT, WORD_SLOT, DWORD_SLOT, BOOLEAN, EMPTY };
+enum { INT16_SLOT, INT32_SLOT, TIME_SLOT, REAL_SLOT, BYTE_SLOT, WORD_SLOT, DWORD_SLOT,
+       SINT_SLOT, USINT_SLOT, UINT_SLOT, UDINT_SLOT, BOOLEAN, EMPTY };
 enum { CV_BANK = 3, REAL_BANK = 4, LITERAL = 128, DEPTH_LIMIT = 8 };
 
-static const uint8_t slot_width[] = {2, 4, 4, 4, 1, 2, 4};
+static const uint8_t slot_width[] = {2, 4, 4, 4, 1, 2, 4, 1, 1, 2, 4};
+_Static_assert(sizeof slot_width == TZ_RESOURCE_BANKS, "slot width table");
+
+static bool integer_type(unsigned type)
+{
+    return type <= INT32_SLOT || (type >= SINT_SLOT && type <= UDINT_SLOT);
+}
+
+static bool unsigned_type(unsigned type)
+{
+    return type >= BYTE_SLOT && type != SINT_SLOT;
+}
 
 /* Wire bank 3 is reserved for counter outputs, outside the slot arrays. */
 static unsigned slot_type(unsigned bank)
@@ -51,7 +63,7 @@ static bool valid_bit(const TzResource *vm, uint8_t arg)
 {
     if (arg < 8) return arg < vm->inputs;
     if (arg < 16) return arg - 8 < vm->outputs;
-    return arg < 24;
+    return arg < 24 || (arg >= 32 && arg - 24 < vm->memory_bits);
 }
 
 static bool claim(uint8_t *used, uint8_t id, uint8_t limit)
@@ -61,18 +73,37 @@ static bool claim(uint8_t *used, uint8_t id, uint8_t limit)
     return true;
 }
 
+/* v13 uses previously unused operand codes 96..106 plus a slot index. */
+static bool wide_slot(uint8_t arg)
+{
+    return arg >= 96 && arg < 96 + TZ_RESOURCE_BANKS;
+}
+
+static unsigned operand_bank(uint8_t arg)
+{
+    if (!wide_slot(arg)) return (arg & 127u) >> 3;
+    unsigned type = arg - 96u;
+    return type + (type >= REAL_SLOT);
+}
+
 /* Return the operand type and skip its literal payload, or EMPTY on error. */
 static uint8_t number_type(const TzResource *vm, uint8_t version, uint8_t op, uint8_t arg,
                            const uint8_t **p, const uint8_t *end)
 {
-    unsigned bank = (arg & 127u) >> 3;
+    unsigned bank = operand_bank(arg);
+    if (wide_slot(arg)) {
+        unsigned type = arg - 96u;
+        if (version < 13 || *p == end || **p < 8 || **p >= vm->slot_counts[type]) return EMPTY;
+        ++*p;
+        return (uint8_t)type;
+    }
     if (bank == CV_BANK) {
         if (version < 3 || (arg & LITERAL) || op == STORE || (arg & 7) >= vm->counters)
             return EMPTY;
         return INT16_SLOT;
     }
     bank = slot_type(bank);
-    if (bank > DWORD_SLOT || (bank >= BYTE_SLOT && version < 8) ||
+    if (bank > UDINT_SLOT || (bank >= SINT_SLOT && version < 12) || (bank >= BYTE_SLOT && version < 8) ||
         (bank == REAL_SLOT && version < 6)) return EMPTY;
     if (arg & LITERAL) {
         unsigned width = slot_width[bank];
@@ -145,6 +176,20 @@ static bool valid_code(const TzResource *vm, uint8_t version)
             type = signature[op - ABS_REAL][1];
             continue;
         }
+        if (op == CAST_VALUE || op == TRUNC_EXT) {
+            if (version < 12 || p == end) return false;
+            uint8_t signature = *p++, from = signature >> 4, to = signature & 15;
+            if (type != from || from > UDINT_SLOT || to > UDINT_SLOT ||
+                from == TIME_SLOT || to == TIME_SLOT ||
+                (!integer_type(from) && !integer_type(to))) return false;
+            if (op == TRUNC_EXT && (from != REAL_SLOT || to < SINT_SLOT)) return false;
+            type = to;
+            continue;
+        }
+        if (op == ABS_SINT) {
+            if (version < 12 || type != SINT_SLOT) return false;
+            continue;
+        }
         if (op == ABS_INT || op == ABS_DINT) {
             if (type != (op == ABS_INT ? INT16_SLOT : INT32_SLOT)) return false;
             continue;
@@ -185,19 +230,20 @@ static bool valid_code(const TzResource *vm, uint8_t version)
             }
         }
         bool bitwise = op >= BIT_AND && op <= BIT_XOR;
-        if (op == MOD_VALUE && (version < 11 || (type != INT16_SLOT && type != INT32_SLOT)))
+        if (op == MOD_VALUE && (version < 11 || !integer_type(type)))
             return false;
         if ((op >= LOAD && op <= LIMIT_VALUE) || bitwise || op == MOD_VALUE) {
             uint8_t bank = number_type(vm, version, op, arg, &p, end);
             if (bank == EMPTY || (op != LOAD && type != bank)) return false;
-            if (bitwise && bank < BYTE_SLOT) return false;
-            if (bank >= BYTE_SLOT && op >= ADD && op <= DIV) return false;
+            bool bits = bank >= BYTE_SLOT && bank <= DWORD_SLOT;
+            if (bitwise && !bits) return false;
+            if (bits && op >= ADD && op <= DIV) return false;
             if (op == LIMIT_VALUE) {
                 if (p == end) return false;
                 uint8_t upper = *p++;
                 if (number_type(vm, version, op, upper, &p, end) != bank) return false;
             }
-            if (bank == TIME_SLOT && op == STORE) time_writes |= (uint8_t)(1u << (arg & 7));
+            if (bank == TIME_SLOT && op == STORE && !wide_slot(arg)) time_writes |= (uint8_t)(1u << (arg & 7));
             if (bank == TIME_SLOT && (op == MUL || op == DIV)) return false;
             type = (op >= EQ && op <= GE) ? BOOLEAN : bank;
             continue;
@@ -209,7 +255,7 @@ static bool valid_code(const TzResource *vm, uint8_t version)
             p += 4;
             uint8_t tag = (uint8_t)(op << 3);
             if (op >= TON_ET) {
-                if (p == end || *p >= vm->slot_counts[TIME_SLOT]) return false;
+                if (p == end || *p >= 8 || *p >= vm->slot_counts[TIME_SLOT]) return false;
                 if (!timers[arg] && !claim(&elapsed, *p, vm->slot_counts[TIME_SLOT])) return false;
                 tag |= *p++;
             }
@@ -246,6 +292,14 @@ uint8_t tz_resource_instruction_version(void)
     return TZ_INSTRUCTION_VERSION;
 }
 
+/* v12 appends four masks after the original masks and 16-byte layout ID. */
+static uint8_t retain_mask(const TzResource *vm, unsigned bank)
+{
+    if (bank < SINT_SLOT) return vm->retain[bank + 1];
+    if (vm->retain_size == TZ_RETAIN_DESCRIPTOR) return 0;
+    return vm->retain[TZ_RETAIN_DESCRIPTOR + bank - SINT_SLOT];
+}
+
 TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t size,
                                   uint8_t di_count, uint8_t do_count,
                                   uint8_t *state, size_t capacity)
@@ -277,23 +331,46 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
     if (image[5] >= 9) {
         if (candidate.code_size < TZ_RETAIN_DESCRIPTOR) return TZ_RES_FORMAT;
         candidate.retain = candidate.code;
+        candidate.retain_size = TZ_RETAIN_DESCRIPTOR;
         candidate.code += TZ_RETAIN_DESCRIPTOR;
         candidate.code_size -= TZ_RETAIN_DESCRIPTOR;
+    }
+    if (image[5] >= 12) {
+        if (candidate.code_size < 6) return TZ_RES_FORMAT;
+        if (tz_u32(candidate.code)) candidate.retain_size = TZ_RETAIN_EXTENDED;
+        candidate.slot_counts[SINT_SLOT] = candidate.code[4] & 15;
+        candidate.slot_counts[USINT_SLOT] = candidate.code[4] >> 4;
+        candidate.slot_counts[UINT_SLOT] = candidate.code[5] & 15;
+        candidate.slot_counts[UDINT_SLOT] = candidate.code[5] >> 4;
+        candidate.code += 6;
+        candidate.code_size -= 6;
+    }
+    if (image[5] >= 13) {
+        if (candidate.code_size < TZ_RESOURCE_BANKS + 1) return TZ_RES_FORMAT;
+        for (unsigned i = 0; i < TZ_RESOURCE_BANKS; ++i) {
+            unsigned n = *candidate.code++;
+            if (n > 64 || candidate.slot_counts[i] != (n > 8 ? 8 : n)) return TZ_RES_FORMAT;
+            candidate.slot_counts[i] = (uint8_t)n;
+        }
+        candidate.memory_bits = *candidate.code++;
+        if (candidate.memory_bits > 128) return TZ_RES_FORMAT;
+        candidate.code_size -= TZ_RESOURCE_BANKS + 1;
     }
     if (!candidate.period_ms || candidate.inputs > 8 || candidate.outputs > 8 ||
         candidate.timers > TZ_RESOURCE_MAX_TIMERS || candidate.counters > 8) return TZ_RES_FORMAT;
     unsigned offset = START + 4u * candidate.timers;
     if (extended) offset += 2 + 2u * candidate.counters;
-    for (unsigned i = 0; i <= DWORD_SLOT; ++i) {
-        if (candidate.slot_counts[i] > 8) return TZ_RES_FORMAT;
-        if (candidate.retain && (candidate.retain[i + 1] >> candidate.slot_counts[i]))
+    for (unsigned i = 0; i < TZ_RESOURCE_BANKS; ++i) {
+        if (image[5] < 13 && candidate.slot_counts[i] > 8) return TZ_RES_FORMAT;
+        if (candidate.retain && candidate.slot_counts[i] < 8 && (retain_mask(&candidate, i) >> candidate.slot_counts[i]))
             return TZ_RES_FORMAT;
         candidate.offsets[i] = (uint8_t)offset;
         offset += candidate.slot_counts[i] * slot_width[i];
     }
+    if (candidate.memory_bits > 8) offset += (candidate.memory_bits - 1u) / 8;
     if (offset != candidate.state_size || offset > TZ_RESOURCE_MAX_STATE) return TZ_RES_FORMAT;
     if (candidate.retain) {
-        bool selected = tz_u64(candidate.retain) != 0;
+        bool selected = tz_u64(candidate.retain) != 0 || candidate.retain_size > TZ_RETAIN_DESCRIPTOR;
         bool identified = tz_u64(candidate.retain + 8) || tz_u64(candidate.retain + 16);
         if (selected != identified) return TZ_RES_FORMAT;
         if (!selected) candidate.retain = NULL;
@@ -333,9 +410,9 @@ void tz_resource_reset(TzResource *vm)
 static size_t record_size(const TzResource *vm)
 {
     if (!vm || !vm->retain) return 0;
-    size_t n = 4 + TZ_RETAIN_DESCRIPTOR + 4 + (vm->retain[0] != 0);
-    for (unsigned bank = 0; bank <= DWORD_SLOT; ++bank)
-        for (unsigned bits = vm->retain[bank + 1]; bits; bits &= bits - 1)
+    size_t n = 4 + vm->retain_size + 4 + (vm->retain[0] != 0);
+    for (unsigned bank = 0; bank < TZ_RESOURCE_BANKS; ++bank)
+        for (unsigned bits = retain_mask(vm, bank); bits; bits &= bits - 1)
             n += slot_width[bank];
     return n;
 }
@@ -344,14 +421,14 @@ size_t tz_resource_checkpoint(const TzResource *vm, uint8_t *record, size_t capa
 {
     size_t n = record_size(vm);
     if (!n || !record || capacity < n || vm->fault) return 0;
-    memcpy(record, "TZR1", 4);
-    memcpy(record + 4, vm->retain, TZ_RETAIN_DESCRIPTOR);
-    uint8_t *p = record + 4 + TZ_RETAIN_DESCRIPTOR;
+    memcpy(record, vm->retain_size == TZ_RETAIN_EXTENDED ? "TZR2" : "TZR1", 4);
+    memcpy(record + 4, vm->retain, vm->retain_size);
+    uint8_t *p = record + 4 + vm->retain_size;
     if (vm->retain[0]) *p++ = vm->state[M] & vm->retain[0];
-    for (unsigned bank = 0; bank <= DWORD_SLOT; ++bank) {
+    for (unsigned bank = 0; bank < TZ_RESOURCE_BANKS; ++bank) {
         unsigned width = slot_width[bank];
-        for (unsigned i = 0; i < vm->slot_counts[bank]; ++i) {
-            if (!(vm->retain[bank + 1] & (1u << i))) continue;
+        for (unsigned i = 0; i < 8 && i < vm->slot_counts[bank]; ++i) {
+            if (!(retain_mask(vm, bank) & (1u << i))) continue;
             memcpy(p, vm->state + vm->offsets[bank] + width * i, width);
             p += width;
         }
@@ -362,25 +439,25 @@ size_t tz_resource_checkpoint(const TzResource *vm, uint8_t *record, size_t capa
 
 bool tz_resource_warm_start(TzResource *vm, const uint8_t *record, size_t size)
 {
-    if (!record || !size || size != record_size(vm) || memcmp(record, "TZR1", 4) ||
-        memcmp(record + 4, vm->retain, TZ_RETAIN_DESCRIPTOR) ||
+    if (!record || !size || size != record_size(vm) || memcmp(record, vm->retain_size == TZ_RETAIN_EXTENDED ? "TZR2" : "TZR1", 4) ||
+        memcmp(record + 4, vm->retain, vm->retain_size) ||
         tz_u32(record + size - 4) != tz_crc(record, size - 4)) return false;
-    const uint8_t *p = record + 4 + TZ_RETAIN_DESCRIPTOR;
+    const uint8_t *p = record + 4 + vm->retain_size;
     const uint8_t mask = vm->retain[0];
     if (mask && (*p & ~mask)) return false;
     const uint8_t *check = p + (mask != 0);
     for (unsigned bank = 0; bank <= REAL_SLOT; ++bank) {
-        for (unsigned bits = vm->retain[bank + 1]; bits; bits &= bits - 1) {
+        for (unsigned bits = retain_mask(vm, bank); bits; bits &= bits - 1) {
             if (bank == REAL_SLOT && !finite_real(tz_u32(check))) return false;
             check += slot_width[bank];
         }
     }
     tz_resource_reset(vm);
     if (mask) vm->state[M] = (vm->state[M] & ~mask) | *p++;
-    for (unsigned bank = 0; bank <= DWORD_SLOT; ++bank) {
+    for (unsigned bank = 0; bank < TZ_RESOURCE_BANKS; ++bank) {
         unsigned width = slot_width[bank];
-        for (unsigned i = 0; i < vm->slot_counts[bank]; ++i) {
-            if (!(vm->retain[bank + 1] & (1u << i))) continue;
+        for (unsigned i = 0; i < 8 && i < vm->slot_counts[bank]; ++i) {
+            if (!(retain_mask(vm, bank) & (1u << i))) continue;
             memcpy(vm->state + vm->offsets[bank] + width * i, p, width);
             p += width;
         }
@@ -394,9 +471,15 @@ static void set_bit(uint8_t *area, uint8_t mask, bool value)
     else *area &= (uint8_t)~mask;
 }
 
-static bool read_bit(const uint8_t *state, uint8_t inputs, uint8_t arg)
+static unsigned bit_offset(const TzResource *vm, uint8_t arg)
 {
-    uint8_t area = arg < 8 ? inputs : state[arg < 16 ? Q : M];
+    if (arg < 32) return arg < 16 ? Q : M;
+    return vm->state_size - (vm->memory_bits - 1u) / 8 + (arg - 32u) / 8;
+}
+
+static bool read_bit(const TzResource *vm, uint8_t inputs, uint8_t arg)
+{
+    uint8_t area = arg < 8 ? inputs : vm->state[bit_offset(vm, arg)];
     return (area & (1u << (arg & 7))) != 0;
 }
 
@@ -459,7 +542,7 @@ static bool timer(uint8_t op, uint8_t *s, uint8_t id, bool in, uint32_t now, uin
 
 static int64_t read_number(const TzResource *vm, uint8_t arg, const uint8_t **cursor)
 {
-    unsigned bank = (arg & 127u) >> 3;
+    unsigned bank = operand_bank(arg);
     unsigned width = slot_width[slot_type(bank)];
     const uint8_t *src;
     if (arg & LITERAL) {
@@ -467,11 +550,12 @@ static int64_t read_number(const TzResource *vm, uint8_t arg, const uint8_t **cu
         *cursor += width;
     } else {
         unsigned base = bank == CV_BANK ? START + 4u * vm->timers + 2 : vm->offsets[slot_type(bank)];
-        src = vm->state + base + (arg & 7) * width;
+        unsigned index = wide_slot(arg) ? *(*cursor)++ : arg & 7;
+        src = vm->state + base + index * width;
     }
-    if (width == 1) return *src;
+    if (width == 1) return slot_type(bank) == SINT_SLOT && *src >= 128 ? (int)*src - 256 : *src;
     int64_t value = width == 2 ? tz_u16(src) : tz_u32(src);
-    if (bank > REAL_BANK) return value;
+    if (unsigned_type(slot_type(bank))) return value;
     if (value > (width == 2 ? INT16_MAX : INT32_MAX)) value -= INT64_C(1) << (8 * width);
     return value;
 }
@@ -611,8 +695,55 @@ static bool shift_value(uint8_t op, TzResource *vm, int32_t *acc, int32_t count)
 #endif
 
 /* Explicit sign extension, checked intermediates, no signed overflow. */
+/* Keep the raw 32-bit accumulator representation between instructions.
+ * Validate before narrowing, including when a conversion changes signedness. */
+static int64_t integer_value(int32_t acc, unsigned type)
+{
+    return unsigned_type(type) ? (int64_t)(uint32_t)acc : acc;
+}
+
+static bool store_integer(TzResource *vm, int32_t *acc, unsigned type, int64_t value)
+{
+    const unsigned bits = 8u * slot_width[type];
+    const int64_t span = INT64_C(1) << bits;
+    const int64_t minimum = unsigned_type(type) ? 0 : -span / 2;
+    if (value < minimum || value >= minimum + span) {
+        vm->fault = TZ_VM_OVERFLOW;
+        return false;
+    }
+    *acc = (int32_t)(value > INT32_MAX ? value - (INT64_C(1) << 32) : value);
+    return true;
+}
+
+#if TZ_INSTRUCTION_VERSION >= 12
+static bool cast_value(uint8_t op, uint8_t signature, TzResource *vm, int32_t *acc)
+{
+    unsigned from = signature >> 4, to = signature & 15;
+    int64_t value = integer_value(*acc, from);
+    if (to == REAL_SLOT) return store_real(vm, acc, (float)value);
+    if (from == REAL_SLOT) {
+        float input = as_real(*acc);
+        if (!(input >= -2147483648.0f && input < 4294967296.0f)) {
+            vm->fault = TZ_VM_OVERFLOW;
+            return false;
+        }
+        value = (int64_t)input;
+        if (op != TRUNC_EXT) {
+            float fraction = input - (float)value;
+            if (fraction > 0.5f || (fraction == 0.5f && value % 2)) ++value;
+            if (fraction < -0.5f || (fraction == -0.5f && value % 2)) --value;
+        }
+    }
+    return store_integer(vm, acc, to, value);
+}
+#endif
+
 static bool numeric(uint8_t op, TzResource *vm, const uint8_t **cursor, int32_t *acc, uint8_t inputs)
 {
+#if TZ_INSTRUCTION_VERSION >= 12
+    if (op == CAST_VALUE || op == TRUNC_EXT) return cast_value(op, *(*cursor)++, vm, acc);
+    if (op == ABS_SINT) return store_integer(vm, acc, SINT_SLOT, *acc < 0 ? -*acc : *acc);
+#endif
     if (op == ABS_INT || op == ABS_DINT) {
         if (*acc == (op == ABS_INT ? INT16_MIN : INT32_MIN)) {
             vm->fault = TZ_VM_OVERFLOW;
@@ -625,12 +756,13 @@ static bool numeric(uint8_t op, TzResource *vm, const uint8_t **cursor, int32_t 
 #ifndef TZ_RESOURCE_NO_MATH
     if (op >= SQRT_REAL && op <= EXP_REAL) return real_math(op, vm, acc);
 #endif
-    bool select = op == SELECT_VALUE && read_bit(vm->state, inputs, *(*cursor)++);
+    bool select = op == SELECT_VALUE && read_bit(vm, inputs, *(*cursor)++);
     uint8_t arg = *(*cursor)++;
-    unsigned bank = (arg & 127u) >> 3;
+    unsigned bank = operand_bank(arg);
     unsigned width = slot_width[slot_type(bank)];
     if (op == STORE) {
-        uint8_t *slot = vm->state + vm->offsets[slot_type(bank)] + (arg & 7) * width;
+        unsigned index = wide_slot(arg) ? *(*cursor)++ : arg & 7;
+        uint8_t *slot = vm->state + vm->offsets[slot_type(bank)] + index * width;
         if (width == 1) *slot = (uint8_t)*acc;
         else if (width == 2) tz_p16(slot, (uint16_t)*acc);
         else tz_p32(slot, (uint32_t)*acc);
@@ -641,7 +773,8 @@ static bool numeric(uint8_t op, TzResource *vm, const uint8_t **cursor, int32_t 
     if (is_shift(op)) return shift_value(op, vm, acc, (int32_t)b);
 #endif
     if (bank == REAL_BANK) return real_operation(op, vm, cursor, acc, (int32_t)b, select);
-    int64_t a = bank > REAL_BANK ? (int64_t)(uint32_t)*acc : *acc;
+    unsigned type = slot_type(bank);
+    int64_t a = integer_value(*acc, type);
     switch (op) {
     case LOAD: a = b; break;
     case BIT_AND: a &= b; break;
@@ -649,7 +782,14 @@ static bool numeric(uint8_t op, TzResource *vm, const uint8_t **cursor, int32_t 
     case BIT_XOR: a ^= b; break;
     case ADD: a += b; break;
     case SUB: a -= b; break;
-    case MUL: a *= b; break;
+    case MUL:
+        /* A full UDINT product need not fit a signed 64-bit intermediate. */
+        if (type == UDINT_SLOT && (uint64_t)a * (uint64_t)b > UINT32_MAX) {
+            vm->fault = TZ_VM_OVERFLOW;
+            return false;
+        }
+        a *= b;
+        break;
     /* matiec returns zero for MOD by zero. Both operands are widened
      * before taking the remainder, including DINT_MIN MOD -1. */
     case MOD_VALUE: a = b ? a % b : 0; break;
@@ -671,16 +811,7 @@ static bool numeric(uint8_t op, TzResource *vm, const uint8_t **cursor, int32_t 
     }
     default: return false;
     }
-    if (bank > REAL_BANK) {
-        *acc = (int32_t)(a > INT32_MAX ? a - (INT64_C(1) << 32) : a);
-        return true;
-    }
-    if (a < (width == 2 ? INT16_MIN : INT32_MIN) || a > (width == 2 ? INT16_MAX : INT32_MAX)) {
-        vm->fault = TZ_VM_OVERFLOW;
-        return false;
-    }
-    *acc = (int32_t)a;
-    return true;
+    return store_integer(vm, acc, type, a);
 }
 
 bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8_t *outputs)
@@ -715,7 +846,7 @@ bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8
             }
             if (op == MUX_BIT) {
                 uint8_t bit = p[acc];
-                acc = bit >= 24 ? bit == 25 : read_bit(state, inputs, bit);
+                acc = (bit == 24 || bit == 25) ? bit == 25 : read_bit(vm, inputs, bit);
                 p += count;
             } else {
                 unsigned choice = (unsigned)acc;
@@ -737,7 +868,7 @@ bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8
         }
         uint8_t arg = *p++;
         if (op == SELECT_BIT) {
-            if (read_bit(state, inputs, arg)) acc = read_bit(state, inputs, *p);
+            if (read_bit(vm, inputs, arg)) acc = read_bit(vm, inputs, *p);
             ++p;
         } else if ((op >= TON && op <= TP) || (op >= TON_ET && op <= TP_ET)) {
             uint32_t pt = tz_u32(p);
@@ -755,13 +886,13 @@ bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8
             bool up = op != CTD && pulse, down = op == CTD && pulse;
             bool reset = false;
             if (op == CTUD) {
-                down = rising(history, p[0], read_bit(state, inputs, p[1]));
-                reset = read_bit(state, inputs, p[2]);
+                down = rising(history, p[0], read_bit(vm, inputs, p[1]));
+                reset = read_bit(vm, inputs, p[2]);
                 p += 3;
             }
             uint8_t *cv = history + 2 + arg * 2;
             uint16_t value = tz_u16(cv), preset = tz_u16(p + 1);
-            bool control = read_bit(state, inputs, *p);
+            bool control = read_bit(vm, inputs, *p);
             if (reset || (op == CTU && control)) value = 0;
             else if (control) value = preset;
             else if (up && !down && value < preset) value++;
@@ -770,7 +901,7 @@ bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8
             acc = op == CTD ? value == 0 : value >= preset;
             p += 3;
         } else {
-            bool bit = read_bit(state, inputs, arg);
+            bool bit = read_bit(vm, inputs, arg);
             switch (op) {
             case LD:   acc = bit; break;
             case LDN:  acc = !bit; break;
@@ -779,7 +910,7 @@ bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8
             case OR:   acc = acc || bit; break;
             case ORN:  acc = acc || !bit; break;
             case XOR:  acc = acc != bit; break;
-            case ST:   set_bit(state + (arg < 16 ? Q : M), 1u << (arg & 7), acc); break;
+            case ST:   set_bit(state + bit_offset(vm, arg), 1u << (arg & 7), acc); break;
             default: return false;
             }
         }

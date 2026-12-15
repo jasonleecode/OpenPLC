@@ -24,7 +24,7 @@ OpenPLC-X 是基于 IEC 61131-3 的开源 PLC 开发平台。TiZi 编辑器支�
 
 | 模式 | 生成物 | 运行环境 |
 |---|---|---|
-| **UCODE 通用字节码** | [编辑器](docs/ucode-editor.md)将 ST、LD 子集编译为 `.tzr`，也可汇编 `.tzil` | SmartSim、启用 UCODE 的 Linux Runtime 或独立 C 执行器 |
+| **UCODE 通用字节码** | [编辑器](docs/ucode-editor.md)将 ST、LD、FBD、IL、SFC 子集编译为 `.tzr`，也可汇编 `.tzil` | SmartSim、启用 UCODE 的 Linux Runtime 或独立 C 执行器 |
 | NCC 原生代码 | GCC 生成 Linux `.so`，ARM 工具链生成 LPC824 `.bin` | 对应 CPU 和 ABI 的 Runtime |
 | XCODE WebAssembly | WASI Clang 生成 WASM，封装为 `.xcode.bin` | 启用 WAMR 的 Runtime，当前参考实现为 Linux |
 
@@ -32,7 +32,7 @@ OpenPLC-X 是基于 IEC 61131-3 的开源 PLC 开发平台。TiZi 编辑器支�
 
 UCODE（Universal Code）是 TiZi 的跨平台 PLC 字节码。Resource 是存放字节码、扫描周期和状态区需求的资源文件（`.tzr`）。
 
-Linux 驱动已支持从编辑器构建单个 ST 或 LD 程序。可按[编辑器操作说明](docs/ucode-editor.md)在 SmartSim 中单步运行自保持样例，再将同一份镜像下载到 Linux Runtime，核对程序身份并监视变量和梯形图通断。底层虚拟机支持布尔逻辑、[BYTE、WORD、DWORD 位串和 AT 地址检查](docs/ucode-bits.md)、[移位与循环移位](docs/ucode-shifts.md)、[整数余数 MOD](docs/ucode-mod.md)、INT、DINT、[REAL 单精度运算与数值转换](docs/ucode-real.md)、TIME、条件分支、边沿、双稳态、计数器和定时器。支持[选择与数学函数](docs/ucode-functions.md) SEL、MIN、MAX、LIMIT 和 ABS。另支持[MUX 多路选择和功能块重复调用](docs/ucode-mux.md)，以及[浮点数学函数 SQRT、SIN、COS 和 EXP](docs/ucode-math.md)。[RETAIN 保持变量](docs/ucode-retain.md)支持 SmartSim 会话内重下载和 Linux Runtime 进程重启恢复。镜像上限为 4096 字节。[构建报告](docs/ucode-memory.md)显示指令、初值、变量、实例和临时槽占用。编辑器在下载前[核对设备支持的指令版本、I/O 和可用容量](docs/ucode-editor.md#构建和下载前的容量检查)。可使用[标准功能块样例](docs/ucode-blocks.md)查看 ET、CV 和预置值，从 PLC 日志定位除零、溢出对应的源码。
+新建工程选择随附的 Linux 驱动时默认使用 UCODE，支持[多 POU 联合编译、用户函数与功能块、混合语言和多周期任务](docs/ucode-projects.md)。旧工程保留原模式。可按[编辑器操作说明](docs/ucode-editor.md)在 SmartSim 中单步运行自保持样例，再将同一份镜像下载到 Linux Runtime，核对程序身份并监视变量和梯形图通断。底层虚拟机支持布尔逻辑、[BYTE、WORD、DWORD 位串和 AT 地址检查](docs/ucode-bits.md)、[移位与循环移位](docs/ucode-shifts.md)、[整数余数 MOD](docs/ucode-mod.md)、[SINT、USINT、INT、UINT、DINT、UDINT 和显式转换](docs/ucode-integers.md)、[REAL 单精度运算与数值转换](docs/ucode-real.md)、TIME、条件分支、边沿、双稳态、计数器和定时器。支持[选择与数学函数](docs/ucode-functions.md) SEL、MIN、MAX、LIMIT 和 ABS。另支持[MUX 多路选择和功能块重复调用](docs/ucode-mux.md)，以及[浮点数学函数 SQRT、SIN、COS 和 EXP](docs/ucode-math.md)。[RETAIN 保持变量](docs/ucode-retain.md)支持 SmartSim 会话内重下载和 Linux Runtime 进程重启恢复。镜像上限为 4096 字节。[构建报告](docs/ucode-memory.md)显示指令、初值、变量、实例和临时槽占用。编辑器在下载前[核对设备支持的指令版本、I/O 和可用容量](docs/ucode-editor.md#构建和下载前的容量检查)。可使用[标准功能块样例](docs/ucode-blocks.md)查看 ET、CV 和预置值，从 PLC 日志定位除零、溢出对应的源码。
 
 [六个汇编样例](runtime/examples/)、[双稳态 ST 程序](runtime/tests/bistable.st)、[选择与数学函数](runtime/tests/functions.st)、[多路选择](runtime/tests/mux.st)、[重复调用](runtime/tests/repeated.st)、[浮点运算](runtime/tests/real.st)、[数学函数](runtime/tests/math.st)、[位串运算](runtime/tests/bits.st)、[保持变量](runtime/tests/retain.st)、[移位运算](runtime/tests/shifts.st)和[整数余数](runtime/tests/mod.st)在 x86-64 与 QEMU Cortex-M0 上各执行了 128 次扫描。2048 次输出与状态区 CRC 对照全部一致。LPC824 当前仅支持 NCC，UCODE 的真机时序和内存预算仍待验证。详见 [Resource 格式](docs/runtime-resource-v1.md)和[指令集与跨架构测试](docs/runtime-resource-r4.md)。
 

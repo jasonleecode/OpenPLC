@@ -6,7 +6,7 @@
 
 ## UCODE 模式
 
-在 Project Settings 选择 Linux 和 UCODE，即可将单个 ST 或 LD 程序编译为 `.tzr`。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime，并通过扫描快照监视变量和画布。支持[定时器、计数器及算术故障定位](../docs/ucode-blocks.md)、[REAL 运算与数值转换](../docs/ucode-real.md)和[浮点数学函数](../docs/ucode-math.md)。双击带位置的诊断可跳到 ST、LD 图元或变量表。[构建报告](../docs/ucode-memory.md)列出镜像与状态区明细。构建和下载前会检查指令版本、I/O 及容量，详见[驱动和设备能力检查](../docs/ucode-editor.md#构建和下载前的容量检查)。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
+新建工程选择随附的 Linux 驱动后，默认使用 UCODE，可将[多 POU 和多任务工程](../docs/ucode-projects.md)编译为 `.tzr`。旧工程沿用原模式，可在 Project Settings 切换。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime，并通过扫描快照监视变量和画布。支持[定时器、计数器及算术故障定位](../docs/ucode-blocks.md)、[REAL 运算与数值转换](../docs/ucode-real.md)和[浮点数学函数](../docs/ucode-math.md)。[双语编译诊断](../docs/ucode-editor.md#双语编译诊断)随界面语言切换。双击带位置的错误可跳到 ST、LD 图元或变量表。[构建报告](../docs/ucode-memory.md)列出镜像与状态区明细。构建和下载前会检查指令版本、I/O 及容量，详见[驱动和设备能力检查](../docs/ucode-editor.md#构建和下载前的容量检查)。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
 
 ## 功能特性
 
@@ -100,7 +100,7 @@ CMake 调用 `lrelease` 并将生成的 QM 文件嵌入程序。Qt 安装目录�
 5b. [XCODE] wasi-clang → .wasm 字节码
 ```
 
-构建产物输出到：`<app>/output/<项目名>/`
+构建产物保存在 `<app>/output/<工程文件名主干>-<路径哈希>/<模式>/`。工具栏的 Clean Build 清理当前工程、当前模式的产物，PLC 菜单的 Rebuild Active Resource 清理后重新编译。详见[清理与重建](../docs/ucode-editor.md#选择模式清理与重建)。
 
 ---
 

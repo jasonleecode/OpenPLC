@@ -1,4 +1,4 @@
-"""Regression tests for the editor's single-task UCODE compiler."""
+"""Regression tests for the editor's UCODE compiler."""
 from pathlib import Path
 import sys
 import unittest
@@ -26,6 +26,135 @@ END_CONFIGURATION"""
 
 
 class CompilerTests(unittest.TestCase):
+    def test_extended_addressing(self):
+        for kind, prefix, count in (("BOOL", "M", 128), ("INT", "W", 64), ("REAL", "F", 32)):
+            decl = " ".join(f"v{i} : {kind};" for i in range(count))
+            text = source(f"v{count-1} := v0;", decl)
+            image, info = compile_st(text)
+            self.assertEqual(image[5], 13)
+            self.assertEqual(info["symbols"][f"V{count-1}"], (kind, prefix + str(count-1)))
+            self.assertEqual(info["memory"]["state"]["banks"][prefix]["used"], count)
+            with self.assertRaisesRegex(ValueError, "instruction version: 13 required"):
+                compile_st(text, instruction_limit=12)
+        with self.assertRaisesRegex(ValueError, "state bytes: 138 required"):
+            compile_st(source("v32 := v0;", " ".join(f"v{i} : REAL;" for i in range(33))))
+
+    def test_project_linking(self):
+        library = """FUNCTION_BLOCK Add
+VAR_INPUT n : INT; END_VAR
+VAR_OUTPUT value : INT; END_VAR
+value := value + n;
+END_FUNCTION_BLOCK
+FUNCTION inc : INT
+VAR_INPUT n : INT; END_VAR
+VAR local : INT := 1; END_VAR
+inc := local + n;
+END_FUNCTION
+"""
+        body = "first(n := inc(2)); second(n := inc(inc(first.value)), value => result);"
+        program = source(body, "first : Add; second : Add; result : INT;")
+        _, info = compile_st(library + program)
+        self.assertNotEqual(info["symbols"]["INST.FIRST.VALUE"], info["symbols"]["INST.SECOND.VALUE"])
+        self.assertEqual(len(info["instances"]), 6)
+        self.assertEqual(info["tasks"][0]["programs"], [dict(path="INST", pou="MAIN")])
+        for wrong, detail in (
+                (library.replace("inc := local + n", "inc := inc(n)") + program, "recursive"),
+                (library.replace("VAR_INPUT n : INT;", "VAR nested : Add;") + program, "recursive"),
+                (library + program.replace("n := inc(2)", "bad := 1"), "invalid or duplicate"),
+                (library + program.replace("inc(2)", "inc()"), "missing argument"),
+                (library + program.replace("WITH tick", "WITH absent"), "unknown task"),
+                (library + program.replace("value => result", "value => 1"), "writable variable"),
+                (library + program.replace("first.value", "first.private"), "private port"),
+                (library + library + program, "duplicate POU")):
+            with self.subTest(detail=detail), self.assertRaisesRegex(ValueError, detail):
+                compile_st(wrong)
+
+    def test_task_and_il_validation(self):
+        schedule = (Path(__file__).resolve().parents[2] / "runtime/tests/scheduled.st").read_text()
+        for wrong, detail in (
+                (schedule.replace("T#30ms", "T#0ms"), "period"),
+                (schedule.replace("PROGRAM reader", "PROGRAM writer"), "duplicate program instance"),
+                (schedule.replace("TASK slow", "TASK fast"), "duplicate task"),
+                (schedule.replace("VAR_GLOBAL sharedCount : INT", "VAR_GLOBAL sharedCount : BOOL"), "incompatible external"),
+                (schedule.replace("VAR_GLOBAL sharedCount", "VAR_GLOBAL CONSTANT sharedCount"), "constant is read-only"),
+                (source("again:\nLD run\nJMPC again\nST motor"), "backward IL jump")):
+            with self.subTest(detail=detail), self.assertRaisesRegex(ValueError, detail):
+                compile_st(wrong)
+
+    def test_retained_instance_identity(self):
+        block = """FUNCTION_BLOCK Cache
+VAR RETAIN saved : INT; END_VAR
+saved := saved + 1;
+END_FUNCTION_BLOCK
+"""
+        def retained(name):
+            _, meta = compile_st(block + source(name + "();", name + " : Cache;"))
+            self.assertEqual(meta["memory"]["retain"]["variables"], ["INST." + name.upper() + ".SAVED"])
+            return meta["memory"]["retain"]["layout_id"]
+        self.assertNotEqual(retained("one"), retained("two"))
+
+    def test_extended_integers(self):
+        text = source("motor := run; a := SINT#-128; b := USINT#255; c := USINT_TO_UINT(b); "
+                      "d := ADD(IN2 := UDINT#65536, IN1 := UINT_TO_UDINT(c), IN3 := 1); "
+                      "motor := GT(d, UDINT#65535);",
+                      "a : SINT; b : USINT; c : UINT; d : UDINT;")
+        image, meta = compile_st(text)
+        self.assertEqual(image, assemble("""
+            LD I0
+            ST Q0
+            LD SINT:-128
+            ST SI0
+            LD USINT:255
+            ST USI0
+            LD USI0
+            USINT_TO_UINT
+            ST UI0
+            LD UI0
+            UINT_TO_UDINT
+            ADD UDINT:65536
+            ADD UDINT:1
+            ST UDI0
+            LD UDI0
+            GT UDINT:65535
+            ST Q0
+            END"""))
+        self.assertEqual(image[5], 12)
+        self.assertEqual(image[50:52], b"\x11\x11")
+        self.assertEqual(meta["state_bytes"], 14)
+        self.assertEqual(meta["memory"]["image"]["header_bytes"], 52)
+        with self.assertRaisesRegex(ValueError, "project.st:5:5: instruction version: 12 required"):
+            compile_st(text, instruction_limit=11)
+        with self.assertRaisesRegex(ValueError, "state bytes: 14 required"):
+            compile_st(text, state_limit=13)
+        retained = Path(__file__).resolve().parents[2] / "runtime/tests/integers.st"
+        blob, meta = compile_st(retained.read_text())
+        self.assertEqual(blob[46:50], bytes([1, 1, 1, 1]))
+        self.assertEqual(meta["memory"]["retain"]["record_bytes"], 44)
+        self.assertEqual(blob[56:60], bytes([128, 255, 255, 255]))
+
+    def test_integer_conversion_matrix(self):
+        banks = dict(SINT="SI", INT="W", DINT="D", USINT="USI", UINT="UI", UDINT="UDI")
+        for src, src_bank in banks.items():
+            for dest, dst_bank in banks.items():
+                with self.subTest(src=src, dest=dest):
+                    op = f"{src}_TO_{dest}"
+                    text = source(f"motor := run; y := {op}(x);", f"x : {src}; y : {dest};")
+                    expected = f"LD I0\nST Q0\nLD {src_bank}0\n{op}\nST {dst_bank}{int(src == dest)}\nEND"
+                    self.assertEqual(compile_st(text)[0], assemble(expected))
+        self.assertEqual(compile_st(source("motor := run; x := UDINT#16#FFFF_FFFF;", "x : UDINT;"))[0],
+                         assemble("LD I0\nST Q0\nLD UDINT:4294967295\nST UDI0\nEND"))
+
+    def test_integer_errors(self):
+        for kind, invalid in (("SINT", -129), ("SINT", 128), ("USINT", -1), ("USINT", 256),
+                              ("UINT", 65536), ("UDINT", 4294967296)):
+            for stmt, decl in (("motor := run;", f"x : {kind} := {invalid};"),
+                               (f"x := {kind}#{invalid};", f"x : {kind};")):
+                with self.subTest(kind=kind, invalid=invalid), self.assertRaisesRegex(ValueError, "project.st:.*out of range"):
+                    compile_st(source(stmt, decl))
+        for stmt in ("x := y;", "x := x + y;", "x := USINT_TO_UINT(y);", "x := x AND x;"):
+            with self.subTest(stmt=stmt), self.assertRaisesRegex(ValueError, "project.st:"):
+                compile_st(source(stmt, "x : UINT; y : SINT;"))
+
     def test_expression_order(self):
         image, metadata = compile_st(source("""
             cnt := 1 + 2 * 3;
@@ -120,7 +249,7 @@ class CompilerTests(unittest.TestCase):
                 ("x AT %QB0 : BYTE;", "motor := run;", "unsupported AT"),
                 ("x AT %MB0 : WORD;", "motor := run;", "unsupported AT"),
                 ("x AT %MX0.8 : BOOL;", "motor := run;", "unsupported AT"),
-                ("".join(f"x{i} : DWORD;" for i in range(9)), "motor := run;", "UD slot capacity")):
+                ("".join(f"x{i} : DWORD;" for i in range(65)), "motor := run;", "UD slot capacity")):
             with self.subTest(decl=decl, body=body), self.assertRaisesRegex(ValueError, error):
                 compile_st(source(body, decl))
 
@@ -233,11 +362,11 @@ class CompilerTests(unittest.TestCase):
                 ("x := x MOD DINT#1;", "expected INT"),
                 ("x := MOD(IN1 := x);", "requires IN1, IN2"),
                 ("x := MOD(x, 2, 3);", "requires IN1, IN2"),
-                ("f := MOD(1, 2);", "MOD requires INT or DINT"),
-                ("f := f MOD 3.5;", "MOD requires INT or DINT"),
-                ("motor := run MOD run;", "MOD requires INT or DINT"),
-                ("t := t MOD T#5ms;", "MOD requires INT or DINT"),
-                ("d := MOD(d, DWORD#1);", "MOD requires INT or DINT")):
+                ("f := MOD(1, 2);", "MOD requires integer operands"),
+                ("f := f MOD 3.5;", "MOD requires integer operands"),
+                ("motor := run MOD run;", "MOD requires integer operands"),
+                ("t := t MOD T#5ms;", "MOD requires integer operands"),
+                ("d := MOD(d, DWORD#1);", "MOD requires integer operands")):
             with self.subTest(stmt=stmt), self.assertRaisesRegex(ValueError, message):
                 compile_st(source(stmt, "x : INT; f : REAL; t : TIME; d : DWORD;"))
 
@@ -316,6 +445,32 @@ class CompilerTests(unittest.TestCase):
                 compile_st(program, **{limit: 0})
         with self.assertRaisesRegex(ValueError, "DI:"):
             compile_st(source("motor := run;", "unused AT %IX0.4 : BOOL;"))
+
+    def test_budget_origins(self):
+        # The first crossing is actionable even if later code increases the total.
+        body = "motor := run;\n(* TIZI_LD 12 *) motor := NOT run;\nmotor := run;"
+        with self.assertRaisesRegex(ValueError, r"^project.st:8:18 LD #12: image bytes: 38 required, target limit 29"):
+            compile_st(source(body), partition_bytes=32, reserved_bytes=3)
+        with self.assertRaisesRegex(ValueError, r"^project.st:8:18 LD #12: instruction version: 11 required"):
+            compile_st(source("motor := run;\n(* TIZI_LD 12 *) n := n MOD 2;", "n : INT;"), instruction_limit=10)
+        with self.assertRaisesRegex(ValueError, r"^project.st:5:5: instruction version: 9 required"):
+            compile_st(source("motor := run;", "n : INT := 1;"), instruction_limit=8)
+        for limit, label in [({"state_limit": 8}, "state bytes"), ({"instruction_limit": 4}, "instruction version"),
+                             ({"image_limit": 27}, "image bytes")]:
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "^project.st:6:5: " + label):
+                compile_st(source("motor := run;", "n : INT;\n    x : REAL;"), **limit)
+        with self.assertRaisesRegex(ValueError, r"^project.st:8:1: state bytes: 10 required"):
+            compile_st(source("motor := run;\nn := 1 + (2 * 3);", "n : INT;"), state_limit=8)
+        # END takes the 4097th byte. Point to the final assignment, not END_PROGRAM.
+        full = "motor := run;\n" * 1017 + "motor := NOT NOT NOT NOT run;"
+        with self.assertRaisesRegex(ValueError, r"^project.st:1024:1: image bytes: at least 4097"):
+            compile_st(source(full))
+        with self.assertRaisesRegex(ValueError, r"^state bytes: 4 required"):
+            compile_st(source("motor := run;"), state_limit=3)
+        with self.assertRaisesRegex(ValueError, r"^project.st:7:1: missing END_IF"):
+            compile_st(source("IF run THEN\nmotor := run;"))
+        with self.assertRaisesRegex(ValueError, r"^project.st:8:1: unsupported ST statement WHILE"):
+            compile_st(source("motor := run;\nWHILE run DO motor := run; END_WHILE;"))
 
     def test_bistable_allocation(self):
         declarations = " ".join(f"hold{i} : SR;" for i in range(8))
@@ -447,10 +602,10 @@ class CompilerTests(unittest.TestCase):
             ("x := 0.5 + INT#2;", "x : REAL;", "expected REAL"),
             ("x := REAL_TO_INT(n);", "x : INT; n : DINT;", "expected REAL"),
             ("x := TRUNC(2.5);", "x : REAL;", "integer result"),
-            ("motor := run;", " ".join(f"f{i} : REAL;" for i in range(9)), "capacity"),
+            ("motor := run;", " ".join(f"f{i} : REAL;" for i in range(65)), "capacity"),
             ("motor := 2;", "", "expected BOOL"),
             ("cnt := 32768;", "cnt : INT;", "range"),
-            ("motor := run;", " ".join(f"b{i} : BOOL;" for i in range(9)), "capacity"),
+            ("motor := run;", " ".join(f"b{i} : BOOL;" for i in range(129)), "capacity"),
             ("(* TIZI_LD 17 *) motor := bad;", "", "17.*unknown variable"),
             ("latch(S := run, R := run);", "latch : SR;", "SR requires"),
             ("latch(S := run);", "latch : RS;", "RS requires"),
@@ -470,7 +625,7 @@ class CompilerTests(unittest.TestCase):
                 compile_st(source(body, decl))
         with self.assertRaisesRegex(ValueError, "period"):
             compile_st(source("motor := run;", period="T#0ms"))
-        with self.assertRaisesRegex(ValueError, "expected PROGRAM"):
+        with self.assertRaisesRegex(ValueError, r"expected \(, got ;"):
             compile_st(source("motor := run;").replace("PROGRAM inst", "TASK other; PROGRAM inst"))
 
 

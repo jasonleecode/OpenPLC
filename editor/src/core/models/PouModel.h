@@ -28,6 +28,7 @@ public:
     PouType        pouType;
     PouLanguage    language;
     QString        description;
+    int taskPeriodMs = 10, taskPriority = 0; // Native UCODE cyclic PROGRAM binding.
     QString        returnType = "BOOL"; // FUNCTION only; legacy native projects default to BOOL.
     QList<VariableDecl> variables;
     QString        code;          // ST/IL 的文本内容

@@ -232,7 +232,7 @@ END""")
                     "LD BYTE:256", "LD WORD:-1", "LD DWORD:4294967296", "LD B0\nADD B1",
                     "LD UW0\nOR UD0", "LD UD0\nST W0", "LD W0\nAND W1",
                     "LD W0\nCOS", "LD I0\nSQRT", "LD MS0\nEXP", "LD F0\nSIN F1",
-                    "LD REAL:NAN", "LD REAL:1E39", "LD REAL:1E-50", "LD F8", "LD F0\nST D0",
+                    "LD REAL:NAN", "LD REAL:1E39", "LD REAL:1E-50", "LD F64", "LD F0\nST D0",
                     "LD D0\nREAL_TO_INT", "LD F0\nADD TIME:0", "LD F0\nMUX F1 F2",
                     "LD F7\nLD D7\nLD MS7\nLD W7\nLD I0\nTON T7 0",
                     "LD I0\nMUX I0 I1", "LD MS0\nMUX W0 W1", "LD W0\nMUX",
@@ -258,10 +258,74 @@ END""")
             continue
         raise AssertionError(invalid)
 
+    # Check each conversion at the source limits and across the target limits.
+    ranges = {"SINT": (-128, 127), "USINT": (0, 255), "INT": (-32768, 32767),
+              "UINT": (0, 65535), "DINT": (-2147483648, 2147483647), "UDINT": (0, 4294967295)}
+    for src, (low, high) in ranges.items():
+        for dest, (minimum, maximum) in ranges.items():
+            for value in sorted({low, high, 0, minimum - 1, minimum, maximum, maximum + 1}):
+                if not low <= value <= high:
+                    continue
+                expr = f"LD {src}:{value}\n{src}_TO_{dest}\n"
+                if minimum <= value <= maximum:
+                    trace(assemble(expr + f"EQ {dest}:{value}\nST Q0\nEND"), [0], [1])
+                else:
+                    trace(assemble(expr + "END"), [0], [], 3)
+
+    # The accumulator is a signed 32-bit word even for unsigned operands.
+    # Exercise both signs of the high bit across storage, operations and casts.
+    for expr, expected in (
+            ("LD SINT:-128\nST SI7\nLD SI7\nSINT_TO_DINT", "DINT:-128"),
+            ("LD SINT:-127\nABS", "SINT:127"),
+            ("LD SINT:-128\nMOD SINT:-1", "SINT:0"),
+            ("LD SINT:-9\nDIV SINT:2", "SINT:-4"),
+            ("LD USINT:255\nUSINT_TO_UINT\nMUL UINT:257", "UINT:65535"),
+            ("LD UINT:65535\nUINT_TO_UDINT\nMUL UDINT:65537", "UDINT:4294967295"),
+            ("LD UDINT:4294967295\nST UDI7\nLD UDI7\nDIV UDINT:2", "UDINT:2147483647"),
+            ("LD UDINT:4294967295\nMOD UDINT:65536\nUDINT_TO_UINT", "UINT:65535"),
+            ("LD UDINT:4294967295\nMOD UDINT:0", "UDINT:0"),
+            ("LD UDINT:4294967295\nLIMIT UDINT:1 UDINT:3000000000", "UDINT:3000000000"),
+            ("LD UDINT:8\nMAX UDINT:4294967295\nUDINT_TO_DWORD", "DWORD:4294967295"),
+            ("LD DWORD:4294967295\nDWORD_TO_UDINT\nMIN UDINT:2147483648", "UDINT:2147483648"),
+            ("LD INT:1\nMUX UDINT:4 UDINT:4294967295", "UDINT:4294967295"),
+            ("LD REAL:254.5\nREAL_TO_USINT", "USINT:254"),
+            ("LD REAL:-127.5\nREAL_TO_SINT", "SINT:-128"),
+            ("LD REAL:255.9\nTRUNC_USINT", "USINT:255"),
+            ("LD REAL:4294967040\nREAL_TO_UDINT", "UDINT:4294967040"),
+            ("LD UDINT:4294967295\nUDINT_TO_REAL", "REAL:4294967296")):
+        blob = assemble(expr + "\nEQ " + expected + "\nST Q0\nEND")
+        assert blob[5] == 12
+        trace(blob, [0], [1])
+    for expr in ("LD SINT:-128\nABS", "LD SINT:127\nADD SINT:1", "LD SINT:-128\nDIV SINT:-1",
+                 "LD USINT:0\nSUB USINT:1", "LD UINT:65535\nADD UINT:1",
+                 "LD UDINT:4294967295\nADD UDINT:1", "LD UDINT:4294967295\nMUL UDINT:4294967295",
+                 "LD UDINT:123\nDIV UDINT:0", "LD DINT:-1\nDINT_TO_UDINT",
+                 "LD UDINT:2147483648\nUDINT_TO_DINT", "LD UINT:256\nUINT_TO_USINT",
+                 "LD REAL:255.5\nREAL_TO_USINT", "LD REAL:4294967296\nREAL_TO_UDINT"):
+        trace(assemble(expr + "\nEND"), [0], [], 3)
+
     def reject(blob, offset, value):
         body = bytearray(blob[:-4])
         body[offset] = value
         trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
+
+    # At ticks 0 and 6 the high-priority writer runs before the reader.
+    schedule = (ROOT / "runtime/tests/scheduled.st").read_text()
+    image, info = compile_st(schedule)
+    assert image[5] == 13 and info["period_ms"] == 10
+    trace(image, [0] * 12, [3,3,3,0,0,0,2,2,2,1,1,1])
+    reverse = schedule.replace("PRIORITY := 2", "PRIORITY := 0")
+    trace(compile_st(reverse)[0], [0] * 9, [2,2,2,0,0,0,3,3,3])
+    # Test load, store, MUX, bit addressing and corruption at extended limits.
+    trace(assemble("LD I0\nST M127\nLD INT:1\nMUX FALSE M127\nST Q0\nEND"), [1, 0], [1, 0])
+    trace(assemble("LD USINT:255\nST USI63\nLD USI63\nEQ USINT:255\nST Q0\nEND"), [0], [1])
+    trace(assemble("LD REAL:1.25\nST F12\nLD F12\nADD F12\nEQ REAL:2.5\nST Q0\nEND"), [0], [1])
+    wide = assemble("LD W8\nST W8\nLD M8\nST M8\nEND")
+    assert wide[52] == 9 and wide[63] == 9
+    start = 64 + 18 + 1
+    for offset, value in ((5, 12), (52, 8), (52, 65), (63, 129), (start+1, 107), (start+2, 7),
+                          (start+2, 9), (start+5, 255), (start+7, 33), (start+9, 31)):
+        reject(wide, offset, value)
 
     bits = assemble("LD DWORD:4294967295\nAND DWORD:2147483648\nST UD0\nEND")
     assert bits[5] == 8 and bits[20:22] == bytes([0, 1]) and bits[32] == 65
@@ -298,7 +362,15 @@ END""")
         altered = bytearray(assemble("LD DINT:9\nMOD DINT:5\nEND"))
         altered[47] = operand if operand != 136 else 144
         reject(altered, 53, operand)
-    for blob in (real, bits, retained, shifted, mod):
+    integers = assemble("LD SINT:-1\nSINT_TO_INT\nEND")
+    assert integers[52:58] == bytes([32, 192, 255, 85, 0x70, 255])
+    # Version, extended masks/counts, slot references, opcode and conversion signature.
+    for offset, value in ((5, 11), (46, 1), (49, 1), (50, 9), (51, 144), (53, 64),
+                          (53, 193), (55, 86), (56, 0x80), (56, 0x72), (56, 0x7F)):
+        reject(integers, offset, value)
+    reject(assemble("LD USINT:1\nADD USINT:2\nEND"), 55, 65)
+    reject(assemble("LD SINT:1\nADD SINT:2\nEND"), 56, 200)
+    for blob in (real, bits, retained, shifted, mod, integers):
         for length in range(20, len(blob) - 4):
             body = bytearray(blob[:length])
             struct.pack_into("<I", body, 8, length + 4)
@@ -340,7 +412,7 @@ END""")
                     "LD I0\nSEL I0 I0", "LD W0\nSEL I0 W0", "LD W0\nLIMIT W0 W0"):
         blob = assemble(program + "\nEND")
         reject(blob, 5, 3)
-        reject(blob, 5, 12)
+        reject(blob, 5, 13)
     reject(assemble("LD W0\nABS\nEND"), 22, 47)
     reject(assemble("LD D0\nABS\nEND"), 22, 46)
     reject(assemble("LD I0\nSEL I1 I0\nEND"), 23, 2)

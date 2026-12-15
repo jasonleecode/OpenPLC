@@ -350,7 +350,7 @@ static QMap<int, Elem> parseFbd(const QDomElement& bodyEl)
 
         // A disconnected legacy LD contact cannot be distinguished from a cut wire.
         if (ladder && el.kind == Elem::Contact && el.inputs.isEmpty())
-            throw QString("Element %1 (contact): missing input connection. 请接线，或右键选择“设为梯级起点”").arg(el.localId);
+            throw QString("Element %1 (contact): missing input connection. Connect the contact or mark it as a rung start.").arg(el.localId);
         if (el.inputs.isEmpty() && (el.kind == Elem::Coil || el.kind == Elem::OutVar ||
             el.kind == Elem::InOutVar))
             throw QString("Element %1 (%2): missing input connection").arg(el.localId).arg(tag);
@@ -1599,6 +1599,7 @@ static QStringList convertPou(const QDomElement& pouEl)
     QDomElement ilEl = fc(body, "IL");
     if (!ilEl.isNull()) {
         QString code = cdata(ilEl);
+        if (g_graphLocations) out << "  (* TIZI_ST_BODY *)";
         for (const QString& ln : code.split('\n'))
             out << "  " + ln;
         for (const QString& ln : actionResult.lines)
@@ -1878,6 +1879,29 @@ static QStringList prepareTypes(QDomElement root, bool native)
     return result;
 }
 
+// Native projects have no PLCopen resource. In UCODE each PROGRAM has
+// its own cyclic binding. Preserve the historical first binding and names.
+static QStringList defaultConfiguration(const QList<QDomElement>& programs)
+{
+    if (programs.isEmpty()) return {};
+    QStringList tasks, bindings;
+    for (int i = 0; i < programs.size(); ++i) {
+        const auto& program = programs[i];
+        const auto suffix = i ? QString::number(i + 1) : QString();
+        const int period = g_graphLocations ? program.attribute("taskPeriodMs", "10").toInt() : 10;
+        const int priority = g_graphLocations ? program.attribute("taskPriority", "0").toInt() : 0;
+        if (period < 1 || period > 65535 || priority < 0 || priority > 65535)
+            throw QString("POU %1: invalid task period or priority").arg(program.attribute("name"));
+        tasks << QString("    TASK main_task%1(INTERVAL := T#%2ms, PRIORITY := %3);")
+                     .arg(suffix).arg(period).arg(priority);
+        bindings << QString("    PROGRAM main_instance%1 WITH main_task%1 : %2;")
+                        .arg(suffix, program.attribute("name"));
+        if (!g_graphLocations) break;
+    }
+    return QStringList{"CONFIGURATION config", "  RESOURCE resource1 ON PLC"}
+        << tasks << bindings << "  END_RESOURCE" << "END_CONFIGURATION" << "";
+}
+
 static QString doConvertNative(const QDomElement& root)
 {
     QStringList out;
@@ -1886,29 +1910,19 @@ static QString doConvertNative(const QDomElement& root)
 
     out << prepareTypes(root, true);
     QDomNodeList pouNodes = root.elementsByTagName("pou");
-    QDomElement firstProgram;
+    QList<QDomElement> programs;
     for (int i = 0; i < pouNodes.count(); ++i) {
         QDomElement pou = pouNodes.at(i).toElement();
         if (pou.isNull()) continue;
         const QString pouType = nativePouType(pou.attribute("type"));
-        if (firstProgram.isNull() && pouType == "program")
-            firstProgram = pou;
+        if (pouType == "program") programs << pou;
         out << QString("(* %1 : %2 *)")
                .arg(pou.attribute("name"), pouType);
         try { out << convertNativePou(pou); }
         catch (const QString& error) { throw QString("POU %1: %2").arg(pou.attribute("name"), error); }
     }
 
-    if (!firstProgram.isNull()) {
-        const QString progName = firstProgram.attribute("name");
-        out << "CONFIGURATION config";
-        out << "  RESOURCE resource1 ON PLC";
-        out << "    TASK main_task(INTERVAL := T#10ms, PRIORITY := 0);";
-        out << QString("    PROGRAM main_instance WITH main_task : %1;").arg(progName);
-        out << "  END_RESOURCE";
-        out << "END_CONFIGURATION";
-        out << "";
-    }
+    out << defaultConfiguration(programs);
 
     g_lastError.clear();
     return out.join('\n');
@@ -1973,20 +1987,24 @@ static QString doConvert(const QString& xmlContent)
                 emitVarBlock(gv, "VAR_GLOBAL", out, "    ");
             }
 
+            QStringList taskBindings;
             // TASK 声明 + 关联的 PROGRAM 实例
             for (const QDomElement& task : ch(res, "task")) {
+                if (g_graphLocations && task.hasAttribute("single"))
+                    throw QString("Only periodic tasks are supported.");
                 const QString taskName = task.attribute("name");
                 const QString interval = task.attribute("interval", "T#10ms");
                 const QString priority = task.attribute("priority", "0");
                 out << QString("    TASK %1(INTERVAL := %2, PRIORITY := %3);")
                        .arg(taskName, interval, priority);
                 for (const QDomElement& pi : ch(task, "pouInstance")) {
-                    out << QString("    PROGRAM %1 WITH %2 : %3;")
+                    taskBindings << QString("    PROGRAM %1 WITH %2 : %3;")
                            .arg(pi.attribute("name"), taskName,
                                 pi.attribute("typeName"));
                 }
             }
 
+            out << taskBindings;
             // 直接挂在 resource 下的 pouInstance（无 task）
             for (const QDomElement& pi : ch(res, "pouInstance")) {
                 out << QString("    PROGRAM %1 : %2;")
@@ -2002,23 +2020,10 @@ static QString doConvert(const QString& xmlContent)
 
     // ── 没有 CONFIGURATION 但有 PROGRAM POU：生成最小默认配置 ────────────
     if (ch(configs, "configuration").isEmpty()) {
-        QDomElement firstProg;
-        for (const QDomElement& pou : ch(pous, "pou")) {
-            if (pou.attribute("pouType") == "program") {
-                firstProg = pou;
-                break;
-            }
-        }
-        if (!firstProg.isNull()) {
-            const QString progName = firstProg.attribute("name");
-            out << "CONFIGURATION config";
-            out << "  RESOURCE resource1 ON PLC";
-            out << "    TASK main_task(INTERVAL := T#10ms, PRIORITY := 0);";
-            out << QString("    PROGRAM main_instance WITH main_task : %1;").arg(progName);
-            out << "  END_RESOURCE";
-            out << "END_CONFIGURATION";
-            out << "";
-        }
+        QList<QDomElement> programs;
+        for (const auto& pou : ch(pous, "pou"))
+            if (pou.attribute("pouType") == "program") programs << pou;
+        out << defaultConfiguration(programs);
     }
 
     g_lastError.clear();

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Integers_ST" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="Reduce" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="SignedValue" class="Local" type="SINT" init="-128"/>
+      <var name="SmallValue" class="Local" type="USINT" init="255"/>
+      <var name="WideValue" class="Local" type="UDINT" init="4294967295"/>
+      <var name="Result" class="Local" type="UDINT"/>
+      <var name="LowPart" class="Local" type="UINT"/>
+      <var name="SignedWide" class="Local" type="DINT"/>
+    </variables>
+    <code><![CDATA[Result := WideValue - USINT_TO_UDINT(SEL(Reduce, USINT#0, SmallValue));
+LowPart := UDINT_TO_UINT(Result MOD UDINT#65536);
+SignedWide := SINT_TO_DINT(SignedValue);]]></code>
+  </pou>
+</TiZiProject>

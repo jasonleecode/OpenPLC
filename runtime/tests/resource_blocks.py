@@ -54,7 +54,7 @@ if __name__ == "__main__":
     for pt, pv in [(0, 0), (1, 1), (25, 2), (30, 32767)]:
         image, _ = compile_st(program(pt, pv), di=8, do=8)
         subprocess.run([sys.argv[1], str(pt), str(pv)], input=image, check=True, timeout=5)
-    for name in ("bistable", "functions", "mux", "repeated", "real", "math", "bits", "retain", "shifts", "mod"):
+    for name in ("bistable", "functions", "mux", "repeated", "real", "math", "bits", "retain", "shifts", "mod", "integers"):
         source = Path(__file__).with_name(name + ".st").read_text()
         image, _ = compile_st(source, di=8, do=8)
         subprocess.run([sys.argv[1], name], input=image, check=True, timeout=5)

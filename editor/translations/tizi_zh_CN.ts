@@ -1140,6 +1140,10 @@ Runtime is stopped; use Run to start.</source>
 <context>
     <name>MainWindow</name>
     <message>
+        <source>       Error: %1</source>
+        <translation>       错误：%1</translation>
+    </message>
+    <message>
         <source>Function Blocks</source>
         <translation>功能块</translation>
     </message>
@@ -2234,6 +2238,22 @@ Reopen Project Settings to use the new driver.</source>
         <translation>程序已更改。请先保存、构建并下载，再开始调试。</translation>
     </message>
     <message>
+        <source>%1 (unavailable)</source>
+        <translation>%1（不可用）</translation>
+    </message>
+    <message>
+        <source>Cannot safely clean build output for %1.</source>
+        <translation>无法安全清理工程 %1 的构建产物。</translation>
+    </message>
+    <message>
+        <source>[ Clean ] No saved project loaded.</source>
+        <translation>[ 清理 ] 请先打开或保存工程。</translation>
+    </message>
+    <message>
+        <source>Build the current UCODE project before downloading to SmartSim.</source>
+        <translation>请先构建当前 UCODE 工程，再下载到 SmartSim。</translation>
+    </message>
+    <message>
         <source>[ Clean ] Build output cleared.</source>
         <translation>[ 清理 ] 已清除构建产物。</translation>
     </message>
@@ -2452,8 +2472,12 @@ Reopen Project Settings to use the new driver.</source>
         <translation>[ 1/3 ] 正在生成 IEC 61131-3 ST ...</translation>
     </message>
     <message>
-        <source>UCODE currently supports one ST or LD program.</source>
-        <translation>UCODE 目前仅支持单个 ST 或 LD 程序。</translation>
+        <source>Period (ms)</source>
+        <translation>周期（毫秒）</translation>
+    </message>
+    <message>
+        <source>Priority</source>
+        <translation>优先级</translation>
     </message>
     <message>
         <source>[ 2/3 ] Validating ST (iec2iec) ...</source>
@@ -2696,6 +2720,14 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>ProjectManager</name>
+    <message>
+        <source>Driver:</source>
+        <translation>驱动：</translation>
+    </message>
+    <message>
+        <source>Mode:</source>
+        <translation>模式：</translation>
+    </message>
     <message>
         <source>New Project</source>
         <translation>新建项目</translation>
@@ -3188,6 +3220,717 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>Expression:</source>
         <translation>表达式：</translation>
+    </message>
+</context>
+<context>
+    <name>UcodeDiagnostics</name>
+    <message>
+        <source>Initial value has incompatible data type.</source>
+        <translation>初值与变量的数据类型不兼容。</translation>
+    </message>
+    <message>
+        <source>invalid specification in variable declaration.</source>
+        <translation>变量声明的类型或范围无效。</translation>
+    </message>
+    <message>
+        <source>Invalid data type for '%1' condition (should be BOOL).</source>
+        <translation>%1 的条件必须是 BOOL 类型。</translation>
+    </message>
+    <message>
+        <source>invalid expression after ':=' in ST assignment statement.</source>
+        <translation>赋值符号 := 后的表达式无效。</translation>
+    </message>
+    <message>
+        <source>invalid expression after '%1' in ST expression.</source>
+        <translation>ST 表达式中 %1 后的表达式无效。</translation>
+    </message>
+    <message>
+        <source>unsupported ST statement %1</source>
+        <translation>UCODE 尚不支持 ST 语句 %1。</translation>
+    </message>
+    <message>
+        <source>missing input connection. Connect the contact or mark it as a rung start.</source>
+        <translation>触点缺少输入连接。请接线，或在右键菜单中选择“设为梯级起点”。</translation>
+    </message>
+    <message>
+        <source>missing input connection</source>
+        <translation>缺少输入连接。</translation>
+    </message>
+    <message>
+        <source>empty variable expression</source>
+        <translation>变量表达式为空。</translation>
+    </message>
+    <message>
+        <source>unsupported port modifier on %1</source>
+        <translation>端口 %1 使用了不支持的修饰符。</translation>
+    </message>
+    <message>
+        <source>missing or duplicate input port %1</source>
+        <translation>输入端口 %1 缺失或重复。</translation>
+    </message>
+    <message>
+        <source>missing or duplicate output port %1</source>
+        <translation>输出端口 %1 缺失或重复。</translation>
+    </message>
+    <message>
+        <source>invalid or unsupported VAR_IN_OUT port %1</source>
+        <translation>VAR_IN_OUT 端口 %1 无效或不受支持。</translation>
+    </message>
+    <message>
+        <source>source localId %1 not found or unsupported</source>
+        <translation>找不到编号为 %1 的信号源，或不支持该信号源。</translation>
+    </message>
+    <message>
+        <source>source %1 has no output</source>
+        <translation>信号源 %1 没有输出。</translation>
+    </message>
+    <message>
+        <source>unknown output port '%1' on block %2</source>
+        <translation>功能块 %2 没有输出端口 %1。</translation>
+    </message>
+    <message>
+        <source>undeclared instance %1</source>
+        <translation>实例 %1 未声明。</translation>
+    </message>
+    <message>
+        <source>instance %1 declared as %2, expected %3</source>
+        <translation>实例 %1 已声明为 %2，需要 %3。</translation>
+    </message>
+    <message>
+        <source>unknown function/FB type %1</source>
+        <translation>未知函数或功能块类型 %1。</translation>
+    </message>
+    <message>
+        <source>unknown input port %1</source>
+        <translation>未知输入端口 %1。</translation>
+    </message>
+    <message>
+        <source>unknown output port %1</source>
+        <translation>未知输出端口 %1。</translation>
+    </message>
+    <message>
+        <source>cannot infer %1 result type</source>
+        <translation>无法推断 %1 的结果类型。</translation>
+    </message>
+    <message>
+        <source>cannot infer cyclic result type</source>
+        <translation>无法推断循环依赖的结果类型。</translation>
+    </message>
+    <message>
+        <source>missing source %1</source>
+        <translation>缺少信号源 %1。</translation>
+    </message>
+    <message>
+        <source>explicit result type required for %1</source>
+        <translation>请为 %1 明确指定结果类型。</translation>
+    </message>
+    <message>
+        <source>conversion requires one input</source>
+        <translation>类型转换需要一个输入。</translation>
+    </message>
+    <message>
+        <source>Unsupported or invalid AT address for %1: %2 (concrete location required)</source>
+        <translation>%1 的 AT 地址 %2 无效或不受支持，请填写具体地址。</translation>
+    </message>
+    <message>
+        <source>AT address is not supported in %1 (%2)</source>
+        <translation>%1 中的变量 %2 不支持 AT 地址。</translation>
+    </message>
+    <message>
+        <source>Unsupported or conflicting variable qualifiers: %1</source>
+        <translation>变量限定符 %1 不受支持或相互冲突。</translation>
+    </message>
+    <message>
+        <source>Unsupported IEC type: %1</source>
+        <translation>不支持 IEC 类型 %1。</translation>
+    </message>
+    <message>
+        <source>Unsupported IEC type declaration: %1</source>
+        <translation>不支持 IEC 类型声明 %1。</translation>
+    </message>
+    <message>
+        <source>Invalid array dimension: %1</source>
+        <translation>数组维度 %1 无效。</translation>
+    </message>
+    <message>
+        <source>Invalid array range: %1..%2</source>
+        <translation>数组范围 %1..%2 无效。</translation>
+    </message>
+    <message>
+        <source>Invalid string length: %1</source>
+        <translation>字符串长度 %1 无效。</translation>
+    </message>
+    <message>
+        <source>no expression defined after ':=' in ST assignment statement.</source>
+        <translation>赋值符号 := 后缺少表达式。</translation>
+    </message>
+    <message>
+        <source>';' missing at the end of statement in ST statement.</source>
+        <translation>ST 语句末尾缺少分号。</translation>
+    </message>
+    <message>
+        <source>')' missing at the end of expression in ST expression.</source>
+        <translation>ST 表达式末尾缺少右括号。</translation>
+    </message>
+    <message>
+        <source>invalid statement in ST statement.</source>
+        <translation>ST 语句无效。</translation>
+    </message>
+    <message>
+        <source>invalid variable before ':=' in ST assignment statement.</source>
+        <translation>赋值符号 := 前的变量无效。</translation>
+    </message>
+    <message>
+        <source>invalid IL instruction.</source>
+        <translation>IL 指令无效。若正在编写 ST，请检查语句末尾的分号。</translation>
+    </message>
+    <message>
+        <source>invalid located variable declaration.</source>
+        <translation>地址变量声明无效，请检查 AT 地址、类型和变量分组。</translation>
+    </message>
+    <message>
+        <source>invalid variable declaration.</source>
+        <translation>变量声明无效。</translation>
+    </message>
+    <message>
+        <source>no body defined in program declaration.</source>
+        <translation>程序缺少可执行语句。</translation>
+    </message>
+    <message>
+        <source>Ambiguous enumerate value or Variable not declared in this scope.</source>
+        <translation>枚举值有歧义，或当前作用域内未声明此变量。</translation>
+    </message>
+    <message>
+        <source>Incompatible data types for ':=' operation.</source>
+        <translation>赋值符号 := 两侧的数据类型不兼容。</translation>
+    </message>
+    <message>
+        <source>Parsing failed because of too many consecutive syntax errors. Bailing out!</source>
+        <translation>连续语法错误过多，已停止解析。</translation>
+    </message>
+    <message>
+        <source>RETAIN requires an internal scalar variable</source>
+        <translation>只有内部标量变量可以使用 RETAIN。</translation>
+    </message>
+    <message>
+        <source>MUX requires K and 1..255 inputs</source>
+        <translation>MUX 需要索引 K 和 1 到 255 个输入。</translation>
+    </message>
+    <message>
+        <source>SEL requires BOOL for G</source>
+        <translation>SEL 的 G 必须为 BOOL。</translation>
+    </message>
+    <message>
+        <source>MUX requires INT or DINT for K</source>
+        <translation>MUX 的 K 必须为 INT 或 DINT。</translation>
+    </message>
+    <message>
+        <source>ABS requires an integer or REAL</source>
+        <translation>ABS 只支持整数或 REAL。</translation>
+    </message>
+    <message>
+        <source>NOT requires BOOL or a bit string</source>
+        <translation>NOT 只支持 BOOL 或位串。</translation>
+    </message>
+    <message>
+        <source>TRUNC requires an integer result</source>
+        <translation>TRUNC 的结果必须是整数。</translation>
+    </message>
+    <message>
+        <source>MOD requires integer operands</source>
+        <translation>MOD 的操作数必须为整数。</translation>
+    </message>
+    <message>
+        <source>expected identifier</source>
+        <translation>此处需要标识符。</translation>
+    </message>
+    <message>
+        <source>expected integer literal</source>
+        <translation>此处需要整数字面量。</translation>
+    </message>
+    <message>
+        <source>expected a literal whole-millisecond duration</source>
+        <translation>需要以整毫秒表示的时间字面量。</translation>
+    </message>
+    <message>
+        <source>duration exceeds TIME range</source>
+        <translation>时长超出 TIME 范围。</translation>
+    </message>
+    <message>
+        <source>invalid bit string literal</source>
+        <translation>位串字面量无效。</translation>
+    </message>
+    <message>
+        <source>unary sign requires a number</source>
+        <translation>一元正负号后需要数值。</translation>
+    </message>
+    <message>
+        <source>read a function block output such as .Q</source>
+        <translation>请读取功能块的输出端口，例如 .Q。</translation>
+    </message>
+    <message>
+        <source>duplicate block input</source>
+        <translation>功能块的输入重复指定。</translation>
+    </message>
+    <message>
+        <source>PV must be an integer literal in 0..32767</source>
+        <translation>PV 必须是 0 到 32767 之间的整数字面量。</translation>
+    </message>
+    <message>
+        <source>inputs are read-only</source>
+        <translation>输入变量为只读，不能赋值。</translation>
+    </message>
+    <message>
+        <source>scan period must be 1..65535 ms</source>
+        <translation>扫描周期必须为 1 到 65535 毫秒。</translation>
+    </message>
+    <message>
+        <source>empty argument</source>
+        <translation>参数不能为空。</translation>
+    </message>
+    <message>
+        <source>missing closing parenthesis</source>
+        <translation>缺少右括号。</translation>
+    </message>
+    <message>
+        <source>duplicate POU %1</source>
+        <translation>POU %1 重复定义。</translation>
+    </message>
+    <message>
+        <source>duplicate task %1</source>
+        <translation>任务 %1 重复定义。</translation>
+    </message>
+    <message>
+        <source>invalid task period or priority</source>
+        <translation>任务周期或优先级无效。</translation>
+    </message>
+    <message>
+        <source>duplicate program instance %1</source>
+        <translation>程序实例 %1 重复定义。</translation>
+    </message>
+    <message>
+        <source>unknown program %1</source>
+        <translation>未知程序 %1。</translation>
+    </message>
+    <message>
+        <source>unknown task %1</source>
+        <translation>未知任务 %1。</translation>
+    </message>
+    <message>
+        <source>expected PROGRAM instance</source>
+        <translation>缺少 PROGRAM 实例。</translation>
+    </message>
+    <message>
+        <source>expected PROGRAM for task %1</source>
+        <translation>任务 %1 未绑定 PROGRAM。</translation>
+    </message>
+    <message>
+        <source>too many expanded variables</source>
+        <translation>展开后的变量过多。</translation>
+    </message>
+    <message>
+        <source>recursive or excessively deep POU call %1</source>
+        <translation>POU %1 递归调用或嵌套过深。</translation>
+    </message>
+    <message>
+        <source>too many POU instances</source>
+        <translation>POU 实例过多。</translation>
+    </message>
+    <message>
+        <source>function result conflicts with local variable</source>
+        <translation>函数返回值与局部变量重名。</translation>
+    </message>
+    <message>
+        <source>unknown or incompatible external variable %1</source>
+        <translation>外部变量 %1 未声明或类型不匹配。</translation>
+    </message>
+    <message>
+        <source>function block instance requires a local VAR</source>
+        <translation>请使用局部 VAR 声明功能块实例。</translation>
+    </message>
+    <message>
+        <source>FUNCTION cannot own persistent state</source>
+        <translation>FUNCTION 不能拥有持久状态。</translation>
+    </message>
+    <message>
+        <source>unknown or private port %1</source>
+        <translation>端口 %1 不存在或不可从外部访问。</translation>
+    </message>
+    <message>
+        <source>unknown variable %1</source>
+        <translation>未知变量 %1。</translation>
+    </message>
+    <message>
+        <source>%1 is not a FUNCTION</source>
+        <translation>%1 不是 FUNCTION。</translation>
+    </message>
+    <message>
+        <source>constant is read-only</source>
+        <translation>常量不可写入。</translation>
+    </message>
+    <message>
+        <source>cannot mix named and positional inputs</source>
+        <translation>不能混用具名参数和位置参数。</translation>
+    </message>
+    <message>
+        <source>invalid or duplicate argument %1</source>
+        <translation>参数 %1 无效或重复。</translation>
+    </message>
+    <message>
+        <source>%1 requires a writable variable</source>
+        <translation>%1 需要可写变量。</translation>
+    </message>
+    <message>
+        <source>missing argument %1</source>
+        <translation>缺少参数 %1。</translation>
+    </message>
+    <message>
+        <source>expanded program too large</source>
+        <translation>展开后的程序过大。</translation>
+    </message>
+    <message>
+        <source>unexpected conditional delimiter</source>
+        <translation>条件分支标记位置错误。</translation>
+    </message>
+    <message>
+        <source>expected ; after END_IF</source>
+        <translation>END_IF 后缺少分号。</translation>
+    </message>
+    <message>
+        <source>unexpected tokens after function block call</source>
+        <translation>功能块调用后存在多余内容。</translation>
+    </message>
+    <message>
+        <source>empty program</source>
+        <translation>程序为空。</translation>
+    </message>
+    <message>
+        <source>duplicate IL label</source>
+        <translation>IL 标签重复。</translation>
+    </message>
+    <message>
+        <source>IL expansion limit exceeded</source>
+        <translation>IL 展开超出限制。</translation>
+    </message>
+    <message>
+        <source>unknown or backward IL jump %1</source>
+        <translation>IL 跳转目标 %1 未定义或位于前方已执行的代码中。</translation>
+    </message>
+    <message>
+        <source>missing IL accumulator</source>
+        <translation>IL 累加器尚未加载。</translation>
+    </message>
+    <message>
+        <source>unsupported IL operation %1</source>
+        <translation>暂不支持 IL 指令 %1。</translation>
+    </message>
+    <message>
+        <source>duplicate SFC step</source>
+        <translation>SFC 步骤重名。</translation>
+    </message>
+    <message>
+        <source>invalid SFC priority</source>
+        <translation>SFC 转换优先级无效。</translation>
+    </message>
+    <message>
+        <source>duplicate SFC action</source>
+        <translation>SFC 动作重名。</translation>
+    </message>
+    <message>
+        <source>unsupported SFC construct %1</source>
+        <translation>暂不支持 SFC 结构 %1。</translation>
+    </message>
+    <message>
+        <source>unknown SFC step</source>
+        <translation>未知的 SFC 步骤。</translation>
+    </message>
+    <message>
+        <source>missing SFC action duration</source>
+        <translation>缺少 SFC 动作持续时间。</translation>
+    </message>
+    <message>
+        <source>unsupported SFC action qualifier %1</source>
+        <translation>暂不支持 SFC 动作限定符 %1。</translation>
+    </message>
+    <message>
+        <source>unknown SFC action %1</source>
+        <translation>未知 SFC 动作 %1。</translation>
+    </message>
+    <message>
+        <source>RETAIN requires one of the first 8 %1 slots</source>
+        <translation>RETAIN 必须使用 %1 区的前 8 个槽位。</translation>
+    </message>
+    <message>
+        <source>Only periodic tasks are supported.</source>
+        <translation>目前仅支持周期任务。</translation>
+    </message>
+    <message>
+        <source>invalid priority</source>
+        <translation>任务优先级无效。</translation>
+    </message>
+    <message>
+        <source>only one configuration is supported</source>
+        <translation>仅支持一个配置。</translation>
+    </message>
+    <message>
+        <source>unsupported BOOL comparison</source>
+        <translation>不支持此 BOOL 比较操作。</translation>
+    </message>
+    <message>
+        <source>IF nesting exceeds 8</source>
+        <translation>IF 嵌套超过 8 层。</translation>
+    </message>
+    <message>
+        <source>missing END_IF</source>
+        <translation>IF 语句缺少 END_IF。</translation>
+    </message>
+    <message>
+        <source>duplicate ELSE</source>
+        <translation>ELSE 重复出现。</translation>
+    </message>
+    <message>
+        <source>first instruction must be LD or LDN</source>
+        <translation>程序缺少有效的起始指令，应以 LD 或 LDN 开始。</translation>
+    </message>
+    <message>
+        <source>TIME supports addition, subtraction and comparisons</source>
+        <translation>TIME 仅支持加法、减法和比较。</translation>
+    </message>
+    <message>
+        <source>counter CV is read-only</source>
+        <translation>计数器的 CV 只读。</translation>
+    </message>
+    <message>
+        <source>instruction limit must be in 1..255</source>
+        <translation>指令版本上限必须在 1 到 255 之间。</translation>
+    </message>
+    <message>
+        <source>reserved bytes require a larger program partition</source>
+        <translation>程序分区必须大于预留空间。</translation>
+    </message>
+    <message>
+        <source>inconsistent UCODE slot accounting</source>
+        <translation>UCODE 槽位用量与状态区大小不一致。</translation>
+    </message>
+    <message>
+        <source>maximum recursion depth exceeded</source>
+        <translation>表达式嵌套过深。</translation>
+    </message>
+    <message>
+        <source>bit string literal out of range</source>
+        <translation>位串字面量超出范围。</translation>
+    </message>
+    <message>
+        <source>MUX inputs must have the same type</source>
+        <translation>MUX 的各个输入必须具有相同的类型。</translation>
+    </message>
+    <message>
+        <source>MUX requires INT or DINT index</source>
+        <translation>MUX 的索引必须是 INT 或 DINT。</translation>
+    </message>
+    <message>
+        <source>no expression defined after '%1' in ST expression.</source>
+        <translation>ST 表达式中 %1 后缺少操作数。</translation>
+    </message>
+    <message>
+        <source>no statement defined after '%1' in ST '%2' statement.</source>
+        <translation>ST 的 %2 语句在 %1 后缺少可执行语句。</translation>
+    </message>
+    <message>
+        <source>Data type mismatch for '%1' expression.</source>
+        <translation>运算符 %1 的操作数类型不匹配。</translation>
+    </message>
+    <message>
+        <source>Data type incompatibility for value passed in position %1 when invoking function '%2'</source>
+        <translation>函数 %2 的第 %1 个参数类型不兼容。</translation>
+    </message>
+    <message>
+        <source>%1 error(s) found. Bailing out!</source>
+        <translation>发现 %1 个错误，已停止编译。</translation>
+    </message>
+    <message>
+        <source>instruction version: %1 required, target limit %2</source>
+        <translation>需要指令版本 v%1，目标最高支持 v%2。</translation>
+    </message>
+    <message>
+        <source>DI: %1 required, target limit %2</source>
+        <translation>需要 %1 路数字输入（DI），目标上限为 %2 路。</translation>
+    </message>
+    <message>
+        <source>DO: %1 required, target limit %2</source>
+        <translation>需要 %1 路数字输出（DO），目标上限为 %2 路。</translation>
+    </message>
+    <message>
+        <source>image bytes: %1 required, target limit %2 (code %3, initial %4, header + CRC %5, reserved %6)</source>
+        <translation>镜像需要 %1 字节，目标上限为 %2 字节（代码 %3，初值 %4，文件头和 CRC %5，预留 %6）。</translation>
+    </message>
+    <message>
+        <source>image bytes: at least %1 required, format limit %2 (code %3, initial %4, header + CRC %5)</source>
+        <translation>镜像至少需要 %1 字节，格式上限为 %2 字节（代码 %3，初值 %4，文件头和 CRC %5）。</translation>
+    </message>
+    <message>
+        <source>state bytes: %1 required, target limit %2 (fixed %3, variables %4, instances %5, graph %6, scratch %7)</source>
+        <translation>状态区需要 %1 字节，目标上限为 %2 字节（固定开销 %3，变量 %4，实例 %5，图形临时变量 %6，表达式临时变量 %7）。</translation>
+    </message>
+    <message>
+        <source>%1 slot capacity exceeded (%2), need %3 slot (%4)</source>
+        <translation>%1 区的 %2 个槽位已用完，%3还需一个槽位（%4）。</translation>
+    </message>
+    <message>
+        <source>unsupported AT address %1 for %2</source>
+        <translation>%2 不支持 AT 地址 %1。</translation>
+    </message>
+    <message>
+        <source>AT address out of range: %1</source>
+        <translation>AT 地址 %1 超出范围。</translation>
+    </message>
+    <message>
+        <source>duplicate address %1 for %2 conflicts with %3 AT %4 on line %5</source>
+        <translation>%2 的地址 %1 与第 %5 行 %3 的地址 %4 重复。</translation>
+    </message>
+    <message>
+        <source>overlapping address %1 for %2 conflicts with %3 AT %4 on line %5</source>
+        <translation>%2 的地址 %1 与第 %5 行 %3 的地址 %4 重叠。</translation>
+    </message>
+    <message>
+        <source>unsupported type %1</source>
+        <translation>不支持类型 %1。</translation>
+    </message>
+    <message>
+        <source>duplicate variable %1</source>
+        <translation>变量 %1 重复声明。</translation>
+    </message>
+    <message>
+        <source>expected %1 initializer</source>
+        <translation>初值必须为 %1 类型。</translation>
+    </message>
+    <message>
+        <source>%1 initializer out of range</source>
+        <translation>初值超出 %1 范围。</translation>
+    </message>
+    <message>
+        <source>unsupported initializer for %1</source>
+        <translation>不支持变量 %1 的初值。</translation>
+    </message>
+    <message>
+        <source>unknown variable or unsupported port %1</source>
+        <translation>变量未声明或端口不受支持（%1）。</translation>
+    </message>
+    <message>
+        <source>unsupported function %1</source>
+        <translation>不支持函数 %1。</translation>
+    </message>
+    <message>
+        <source>duplicate %1 input %2</source>
+        <translation>%1 的输入 %2 重复指定。</translation>
+    </message>
+    <message>
+        <source>%1 cannot mix named and positional inputs</source>
+        <translation>%1 不允许混用命名参数和位置参数。</translation>
+    </message>
+    <message>
+        <source>%1 requires at least two inputs</source>
+        <translation>%1 至少需要两个输入。</translation>
+    </message>
+    <message>
+        <source>%1 requires BOOL or a bit string for IN</source>
+        <translation>%1 的 IN 必须为 BOOL 或位串。</translation>
+    </message>
+    <message>
+        <source>%1 requires INT or DINT for N</source>
+        <translation>%1 的 N 必须为 INT 或 DINT。</translation>
+    </message>
+    <message>
+        <source>%1 shift count N=%2 must be non-negative</source>
+        <translation>%1 的移位次数 N=%2 不能为负数。</translation>
+    </message>
+    <message>
+        <source>MUX index K=%1 outside 0..%2</source>
+        <translation>MUX 索引 K=%1 超出范围 0..%2。</translation>
+    </message>
+    <message>
+        <source>%1 requires BOOL or bit strings</source>
+        <translation>%1 只支持 BOOL 或位串。</translation>
+    </message>
+    <message>
+        <source>%1 requires IN and literal PT</source>
+        <translation>%1 需要输入 IN 和时间字面量 PT。</translation>
+    </message>
+    <message>
+        <source>%1 expected %2, got %3</source>
+        <translation>%1 需要 %2，实际为 %3。</translation>
+    </message>
+    <message>
+        <source>expected %1, got %2</source>
+        <translation>需要 %1，实际为 %2。</translation>
+    </message>
+    <message>
+        <source>invalid base %1 literal</source>
+        <translation>%1 进制字面量无效。</translation>
+    </message>
+    <message>
+        <source>invalid REAL literal: %1</source>
+        <translation>REAL 字面量 %1 无效。</translation>
+    </message>
+    <message>
+        <source>REAL literal out of range: %1</source>
+        <translation>REAL 字面量 %1 超出范围。</translation>
+    </message>
+    <message>
+        <source>literal out of range: %1</source>
+        <translation>字面量 %1 超出范围。</translation>
+    </message>
+    <message>
+        <source>%1 literal out of range</source>
+        <translation>%1 字面量超出范围。</translation>
+    </message>
+    <message>
+        <source>invalid BOOL operation %1</source>
+        <translation>BOOL 运算 %1 无效。</translation>
+    </message>
+    <message>
+        <source>unmatched %1</source>
+        <translation>%1 缺少配对的 IF。</translation>
+    </message>
+    <message>
+        <source>%1 does not accept %2</source>
+        <translation>%1 不接受 %2 类型。</translation>
+    </message>
+    <message>
+        <source>timer ET slot %1 is read-only</source>
+        <translation>定时器的 ET 槽位 %1 只读。</translation>
+    </message>
+    <message>
+        <source>conflicting instance %1</source>
+        <translation>实例 %1 的绑定冲突。</translation>
+    </message>
+    <message>
+        <source>%1 requires %2</source>
+        <translation>%1 需要参数 %2。</translation>
+    </message>
+    <message>
+        <source>error: </source>
+        <translation>错误：</translation>
+    </message>
+    <message>
+        <source>warning: </source>
+        <translation>警告：</translation>
+    </message>
+    <message>
+        <source>variables</source>
+        <translation>变量</translation>
+    </message>
+    <message>
+        <source>instances</source>
+        <translation>实例</translation>
+    </message>
+    <message>
+        <source>graph</source>
+        <translation>图形临时变量</translation>
+    </message>
+    <message>
+        <source>scratch</source>
+        <translation>表达式临时变量</translation>
     </message>
 </context>
 </TS>

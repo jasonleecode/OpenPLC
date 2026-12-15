@@ -139,6 +139,10 @@ bool ProjectModel::saveTiZiNative(const QString& path) {
         pouElem.setAttribute("name",     pou->name);
         pouElem.setAttribute("type",     PouModel::typeToString(pou->pouType));
         pouElem.setAttribute("language", PouModel::langToString(pou->language));
+        if (pou->pouType == PouType::Program) {
+            if (pou->taskPeriodMs != 10) pouElem.setAttribute("taskPeriodMs", pou->taskPeriodMs);
+            if (pou->taskPriority) pouElem.setAttribute("taskPriority", pou->taskPriority);
+        }
 
         if (pou->pouType == PouType::Function)
             pouElem.setAttribute("returnType", IecType::normalized(pou->returnType));
@@ -481,6 +485,8 @@ bool ProjectModel::loadFromFile(const QString& path) {
 
         PouModel* pou  = new PouModel(name, type, lang);
         pou->description = pe.firstChildElement("description").text();
+        pou->taskPeriodMs = pe.attribute("taskPeriodMs", "10").toInt();
+        pou->taskPriority = pe.attribute("taskPriority", "0").toInt();
         pou->returnType = pe.attribute("returnType", "BOOL");
         pou->code        = pe.firstChildElement("code").text();
         // 图形内容（LD/FBD/SFC），存在 <graphical> 元素中

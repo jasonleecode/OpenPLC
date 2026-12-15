@@ -43,6 +43,8 @@ extern "C" {
 #include "../src/app/MainWindow.h"
 #include "../src/app/LibraryPanel.h"
 #include "../src/app/ProjectManager.h"
+#include "../src/app/DriverModes.h"
+#include "../src/app/UcodeDiagnostics.h"
 #include "../src/editor/scene/PlcOpenViewer.h"
 #include "../src/editor/scene/LadderView.h"
 #include "../src/editor/scene/WireGeometry.h"
@@ -156,8 +158,11 @@ private slots:
     void sfcEditing();
     void xcodeBuild();
     void runtimeBuild();
+    void projectBuildModes();
+    void cleanAndRebuild();
     void ucodeBuild();
     void ucodeDiagnostics();
+    void ucodeDiagnosticLanguages();
     void ucodeBlocks();
     void ucodeBistable();
     void ucodeFunctions();
@@ -165,6 +170,8 @@ private slots:
     void ucodeBits();
     void ucodeShifts();
     void ucodeMod();
+    void ucodeProjects();
+    void ucodeIntegers();
     void ucodeRetain();
     void ucodeMath();
     void ucodeMux();
@@ -1708,8 +1715,16 @@ void EditorPersistenceTest::xcodeBuild()
             QVERIFY2(!window.m_lastBuildOutput.isEmpty(),qPrintable(window.m_consoleEdit->toPlainText()));
         }
         if(name=="ST") {
+            const auto previousImage = window.m_lastBuildOutput;
             window.m_project->driver="lpc824";window.m_project->targetType="Embedded";window.m_project->markDirty();window.buildProject();
             QVERIFY(window.m_lastBuildOutput.isEmpty());QVERIFY(window.m_consoleEdit->toPlainText().contains("does not support XCODE"));
+            QVERIFY(!QFileInfo::exists(previousImage));
+            // Export a fresh image for the external pipeline after the negative test.
+            window.m_project->driver = "linux";
+            window.m_project->targetType = "Linux";
+            window.m_project->markDirty();
+            window.buildProject();
+            QCOMPARE(window.m_lastBuildOutput, previousImage);
         }
     }
     if(!QStandardPaths::findExecutable("arm-none-eabi-gcc").isEmpty()) {
@@ -2506,11 +2521,185 @@ static void checkUcodeMemory(const QByteArray& image, const QJsonObject& map)
     QCOMPARE(ram["used_bytes"].toInt(), int(vm.state_size));
     QCOMPARE(ram["free_bytes"].toInt(), int(TZ_RESOURCE_MAX_STATE - vm.state_size));
     const auto layout = ram["layout"].toObject();
-    const QStringList banks{"W", "D", "MS", "F", "B", "UW", "UD"};
-    for (int i = 0; i < banks.size(); ++i)
+    const QStringList banks{"W", "D", "MS", "F", "B", "UW", "UD", "SI", "USI", "UI", "UDI"};
+    for (int i = 0; i < banks.size(); ++i) {
+        if (bytes[5] < 12 && i >= 7) {
+            QVERIFY(!layout.contains(banks[i]));
+            continue;
+        }
         QCOMPARE(layout[banks[i]]["offset"].toInt(-1), int(vm.offsets[i]));
+    }
     QCOMPARE(layout["C"]["offset"].toInt(-1), int(vm.offsets[0]) - 2 * vm.counters);
     QCOMPARE(layout["T"]["bytes"].toInt(-1), 4 * vm.timers);
+}
+
+void EditorPersistenceTest::projectBuildModes()
+{
+    auto driver = DriverModes::read(DriverModes::directory({}, "Linux"));
+    driver["mode"] = QJsonArray{"NCC", "UCODE", "XCODE", "UCODE"};
+    QCOMPARE(DriverModes::supported(driver), QStringList({"UCODE", "NCC", "XCODE"}));
+    QCOMPARE(DriverModes::preferred(driver), QString("UCODE"));
+    auto config = DriverModes::compiler(driver, "UCODE");
+    config["max_instruction_version"] = 6;
+    driver["compiler"] = QJsonObject{{"ucode", config}};
+    QCOMPARE(DriverModes::supported(driver).first(), QString("UCODE"));
+    QCOMPARE(DriverModes::preferred(driver), QString("NCC"));
+    config["max_image_bytes"] = 0;
+    driver["compiler"] = QJsonObject{{"ucode", config}};
+    QVERIFY(!DriverModes::supported(driver).contains("UCODE"));
+
+    MainWindow w;
+    QTimer::singleShot(0, [] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) qFatal("Expected new project dialog");
+        auto guard = qScopeGuard([&] { dialog->reject(); });
+        auto* drivers = dialog->findChild<QComboBox*>("newProjectDriver");
+        auto* modes = dialog->findChild<QComboBox*>("newProjectMode");
+        QVERIFY(drivers && modes);
+        QCOMPARE(drivers->currentData().toString(), QString("linux"));
+        QCOMPARE(modes->currentText(), QString("UCODE"));
+        drivers->setCurrentIndex(drivers->findData("lpc824"));
+        QCOMPARE(modes->count(), 1);
+        QCOMPARE(modes->currentText(), QString("NCC"));
+        QVERIFY(!modes->isEnabled());
+        drivers->setCurrentIndex(drivers->findData("macos"));
+        QCOMPARE(modes->findText("UCODE"), -1);
+        drivers->setCurrentIndex(drivers->findData("linux"));
+        QCOMPARE(modes->currentText(), QString("UCODE"));
+        guard.dismiss();
+        dialog->accept();
+    });
+    w.newProject();
+    QCOMPARE(w.m_project->mode, QString("UCODE"));
+    QCOMPARE(w.m_project->targetType, QString("Linux"));
+    QCOMPARE(w.m_project->pous.size(), 1);
+
+    QTemporaryDir tmp;
+    const auto fixture = read(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_latch_st.tizi");
+    for (const QString& saved : QStringList{"NCC", "XCODE", ""}) {
+        MainWindow old;
+        const auto path = tmp.filePath("old" + saved + ".tizi");
+        auto xml = fixture;
+        if (saved.isEmpty()) xml.replace(" mode=\"UCODE\"", "");
+        else xml.replace("mode=\"UCODE\"", "mode=\"" + saved.toUtf8() + "\"");
+        write(path, xml);
+        QVERIFY(old.m_projectManager->openProject(path));
+        QScopedPointer<QWidget> props(old.createProjectPropertiesWidget());
+        auto* modes = props->findChild<QComboBox*>("projectBuildMode");
+        auto* drivers = props->findChild<QComboBox*>("projectDriver");
+        QVERIFY(modes && drivers);
+        QCOMPARE(modes->itemText(0), QString("UCODE"));
+        QCOMPARE(modes->currentText(), saved.isEmpty() ? QString("NCC") : saved);
+        QCOMPARE(modes->currentText(), old.m_project->mode);
+        QVERIFY(!old.m_project->isDirty());
+        QCOMPARE(read(path), xml);
+        modes->setCurrentText("UCODE");
+        drivers->setCurrentIndex(drivers->findData("lpc824"));
+        QCOMPARE(modes->currentText(), QString("NCC"));
+        QCOMPARE(old.m_project->mode, QString("NCC"));
+    }
+}
+
+void EditorPersistenceTest::cleanAndRebuild()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const auto path = tmp.filePath("latch.tizi");
+    const auto fixture = QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_latch_st.tizi";
+    QVERIFY(QFile::copy(fixture, path));
+    MainWindow w;
+    auto* clean = w.findChild<QAction*>("cleanBuildAction");
+    auto* rebuild = w.findChild<QAction*>("rebuildAction");
+    QVERIFY(clean && rebuild);
+    QVERIFY(w.m_projectManager->openProject(path));
+    w.buildProject();
+    const auto image = w.m_lastBuildOutput;
+    const auto data = w.currentUcodeImage();
+    QVERIFY2(!data.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    const auto dir = QFileInfo(image).absolutePath();
+    const auto map = dir + "/plc_program.map.json";
+    const auto st = dir + "/project.st";
+    const auto note = dir + "/notes.txt";
+    const auto source = read(path);
+    write(note, "keep");
+    QVERIFY(QFileInfo::exists(map) && QFileInfo::exists(st));
+
+    // Same display name and filename in another folder must be independent.
+    QTemporaryDir other;
+    const auto second = other.filePath("latch.tizi");
+    QVERIFY(QFile::copy(path, second));
+    MainWindow peer;
+    QVERIFY(peer.m_projectManager->openProject(second));
+    peer.buildProject();
+    QVERIFY2(!peer.m_lastBuildOutput.isEmpty(), qPrintable(peer.m_consoleEdit->toPlainText()));
+    QVERIFY(peer.m_lastBuildOutput != image);
+    w.openSmartSim();
+    w.downloadProject();
+    QVERIFY(w.m_smartSimWindow && w.m_smartSimWindow->programReady());
+    clean->trigger();
+    QVERIFY(w.m_lastBuildOutput.isEmpty() && w.m_lastBuildIdentity.isEmpty());
+    QVERIFY(w.m_lastUcodeMap.isEmpty() && w.currentUcodeImage().isEmpty());
+    QVERIFY(w.m_ucodeSourceHash.isEmpty() && w.m_ucodeBuildLines.isEmpty());
+    QVERIFY(!QFileInfo::exists(image) && !QFileInfo::exists(map) && !QFileInfo::exists(st));
+    QCOMPARE(read(note), QByteArray("keep"));
+    QCOMPARE(read(path), source);
+    QCOMPARE(peer.currentUcodeImage(), data);
+    w.downloadProject();
+    QVERIFY(w.m_smartSimWindow->programReady());
+    QVERIFY(w.m_smartSimWindow->stepProgram());
+    QVERIFY(w.cleanBuild());
+    rebuild->trigger();
+    QCOMPARE(w.currentUcodeImage(), data);
+    write(image, "damaged");
+    QVERIFY(w.currentUcodeImage().isEmpty());
+    rebuild->trigger();
+    QCOMPARE(read(image), data);
+
+    // An unsafe output must stop Rebuild before it saves edits or invokes tools.
+    QVERIFY(QFile::remove(map));
+    QVERIFY(QDir().mkdir(map));
+    w.closeAllPouTabs();
+    w.m_project->pous.first()->code = "Motor := ;";
+    w.m_project->markDirty();
+    rebuild->trigger();
+    QVERIFY(w.m_consoleEdit->toPlainText().contains("Cannot safely clean"));
+    QVERIFY(w.m_lastBuildOutput.isEmpty() && w.m_project->isDirty());
+    QCOMPARE(read(path), source);
+    QVERIFY(QDir().rmdir(map));
+#ifdef Q_OS_UNIX
+    QVERIFY(QFile::link(path, map));
+    QVERIFY(!w.cleanBuild());
+    QCOMPARE(read(path), source);
+    QVERIFY(QFile::remove(map));
+#endif
+    rebuild->trigger();
+    QVERIFY(w.m_lastBuildOutput.isEmpty() && w.currentUcodeImage().isEmpty());
+    QVERIFY(!QFileInfo::exists(image) && !QFileInfo::exists(map));
+    QVERIFY2(w.m_consoleEdit->toPlainText().contains("project.st:"), qPrintable(w.m_consoleEdit->toPlainText()));
+    QVERIFY(!w.m_ucodeBuildLines.isEmpty());
+    QCOMPARE(read(note), QByteArray("keep"));
+    QVERIFY(QFile::remove(note));
+
+    // The inventory survives closing an editor, and a mode change isolates native artifacts.
+    const auto peerImage = peer.m_lastBuildOutput;
+    peer.closeAllPouTabs();
+    peer.m_project->mode = "NCC";
+    peer.m_project->markDirty();
+    peer.buildProject();
+    QVERIFY2(!peer.m_lastBuildOutput.isEmpty(), qPrintable(peer.m_consoleEdit->toPlainText()));
+    const auto nativeDir = QFileInfo(peer.m_lastBuildOutput).absolutePath();
+    const auto nativeImage = peer.m_lastBuildOutput;
+    QVERIFY(QFileInfo::exists(nativeDir + "/plc_debug.c.json"));
+    QVERIFY(QFileInfo::exists(peerImage));
+    MainWindow reopened;
+    QVERIFY(reopened.m_projectManager->openProject(second));
+    QVERIFY(reopened.cleanBuild());
+    QVERIFY(!QFileInfo::exists(nativeImage) && !QFileInfo::exists(nativeDir + "/out_c"));
+    QVERIFY(!QFileInfo::exists(nativeDir + "/plc_debug.c.json"));
+    QVERIFY(QFileInfo::exists(peerImage));
+    reopened.m_project->mode = "UCODE";
+    QVERIFY(reopened.cleanBuild());
+    QVERIFY(!QFileInfo::exists(peerImage));
 }
 
 void EditorPersistenceTest::ucodeBuild()
@@ -2705,6 +2894,93 @@ void EditorPersistenceTest::ucodeDiagnostics()
     QVERIFY(scene);
     QCOMPARE(scene->selectedItems().size(), 1);
     QCOMPARE(scene->selectedItems().first()->data(0).toInt(), 8);
+}
+
+void EditorPersistenceTest::ucodeDiagnosticLanguages()
+{
+    auto& language = UiLanguage::instance();
+    const auto restore = qScopeGuard([&] { language.select("en"); });
+    QTemporaryDir tmp;
+    const auto path = tmp.filePath("diagnostics.tizi");
+    auto original = read(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_latch_st.tizi");
+    write(path, original.replace("Motor := Hold;", "(* 中文 😀 *) Motor := Missing;"));
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(path));
+    w.show();
+    w.buildProject();
+    auto* console = w.m_consoleEdit;
+    const auto output = [&] { return console->toPlainText(); };
+    QVERIFY2(output().contains("not declared in this scope"), qPrintable(output()));
+    QVERIFY(language.select("zh_CN"));
+    QVERIFY2(output().contains("当前作用域内未声明此变量"), qPrintable(output()));
+    QVERIFY(output().contains("发现 1 个错误"));
+    QVERIFY(w.jumpToUcodeDiagnostic(output()));
+    auto* editor = w.findChild<QPlainTextEdit*>("stEditor");
+    QVERIFY(editor);
+    QCOMPARE(editor->textCursor().selectedText(), QString("Missing"));
+    QVERIFY(language.select("en"));
+    QVERIFY2(output().contains("not declared in this scope"), qPrintable(output()));
+
+    editor->setPlainText("(* 😀 *) WHILE Start DO Motor := TRUE; END_WHILE;");
+    w.buildProject();
+    QVERIFY2(output().contains("unsupported ST statement WHILE"), qPrintable(output()));
+    QVERIFY(language.select("zh_CN"));
+    QVERIFY2(output().contains("UCODE 编译失败") && output().contains("尚不支持 ST 语句 WHILE"), qPrintable(output()));
+    QVERIFY(w.jumpToUcodeDiagnostic(output()));
+    QCOMPARE(editor->textCursor().selectedText(), QString("WHILE"));
+    editor->setPlainText("Motor := ;");
+    w.buildProject();
+    QVERIFY2(output().contains("赋值符号 := 后缺少表达式"), qPrintable(output()));
+    QVERIFY(w.jumpToUcodeDiagnostic(output()));
+    QCOMPARE(editor->textCursor().selectedText(), QString("Motor := ;"));
+
+    const auto diagnostic = UcodeDiagnostics::format("POU main: Variable Start: Unsupported or invalid AT address for Start: %IX4 (concrete location required)");
+    QVERIFY(diagnostic.contains("VAR Start:") && diagnostic.contains("AT 地址 %IX4"));
+    QVERIFY(!w.m_project->isDirty());
+    QVERIFY(w.jumpToUcodeDiagnostic(diagnostic));
+    auto* window = w.m_subWinPouMap.key(w.m_project->pous.first());
+    QVERIFY(window);
+    auto* table = window->findChild<QTableWidget*>("varTable");
+    QVERIFY(table);
+    QCOMPARE(table->currentColumn(), 6);
+    QCOMPARE(table->currentRow(), 0);
+    editor->setPlainText("Motor := Start;");
+    auto* pou = w.m_project->pous.first();
+    auto* add = window->findChild<QPushButton*>("btnVarAdd");
+    QVERIFY(add);
+    add->click();
+    const auto last = table->rowCount() - 1;
+    table->item(last, 3)->setText("INT");
+    table->item(last, 4)->setText("32768");
+    w.buildProject();
+    QVERIFY2(output().contains("初值与变量的数据类型不兼容"), qPrintable(output()));
+    QVERIFY(w.jumpToUcodeDiagnostic(output()));
+    QCOMPARE(table->currentColumn(), 4);
+    QCOMPARE(table->currentRow(), pou->variables.size() - 1);
+    QVERIFY(!w.jumpToUcodeDiagnostic("state bytes: 4 required, target limit 3"));
+    QCOMPARE(UcodeDiagnostics::format("unknown diagnostic X42"), QString("unknown diagnostic X42"));
+    const auto image = UcodeDiagnostics::format("project.st:11:3 LD #8: image bytes: 38 required, target limit 29 (code 14, initial 0, header + CRC 24, reserved 3)");
+    QVERIFY2(image.startsWith("project.st:11:3 LD #8: 镜像需要 38 字节") && image.contains("预留 3"), qPrintable(image));
+    const auto slotError = UcodeDiagnostics::format("M slot capacity exceeded (8), need graph slot (instances 2, variables 6)");
+    QVERIFY2(slotError.contains("图形临时变量") && slotError.contains("实例 2, 变量 6"), qPrintable(slotError));
+    const auto address = UcodeDiagnostics::format("duplicate address %QX0.0 for RUN conflicts with OUT AT %QX0.0 on line 5");
+    QVERIFY2(address.contains("RUN 的地址 %QX0.0 与第 5 行 OUT 的地址 %QX0.0 重复"), qPrintable(address));
+
+    const auto ld = tmp.filePath("diagnostics-ld.tizi");
+    auto xml = read(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_latch_ld.tizi");
+    write(ld, xml.replace("T#20ms", "T#20ms + T#1ms"));
+    QVERIFY(w.m_projectManager->openProject(ld));
+    w.buildProject();
+    QVERIFY2(output().contains("LD #8") && output().contains("时间字面量"), qPrintable(output()));
+    QVERIFY(w.jumpToUcodeDiagnostic(output()));
+    auto* scene = w.m_sceneMap.value(w.m_project->pous.first());
+    QVERIFY(scene);
+    QCOMPARE(scene->selectedItems().size(), 1);
+    QCOMPARE(scene->selectedItems().first()->data(0).toInt(), 8);
+    const auto graph = UcodeDiagnostics::format("POU main: Element 2 (contact): missing input connection. Connect the contact or mark it as a rung start.");
+    QVERIFY2(graph.contains("LD #2") && graph.contains("触点缺少输入连接"), qPrintable(graph));
+    QVERIFY(w.jumpToUcodeDiagnostic(graph));
+    QCOMPARE(scene->selectedItems().first()->data(0).toInt(), 2);
 }
 
 void EditorPersistenceTest::ucodeBlocks()
@@ -2903,6 +3179,124 @@ void EditorPersistenceTest::ucodeRetain()
     check(7, false, -3, false);
     w.downloadProject();
     check(7, false, -3, false);
+}
+
+void EditorPersistenceTest::ucodeProjects()
+{
+    QTemporaryDir tmp;
+    for (const QString name : {"plcc", "traffic", "ucode_tasks", "traffic_cycle"}) {
+        const bool tasks = name == "ucode_tasks";
+        const bool cycle = name == "traffic_cycle";
+        const auto path = tmp.filePath(name + ".tizi");
+        const QString files = QString(TIZI_TEST_SOURCE_DIR) + (tasks ? "/tests/fixtures/" : "/tests/first_steps/");
+        auto xml = read(files + (cycle ? QString("traffic") : name) + ".tizi");
+        QVERIFY(!xml.isEmpty());
+        xml.replace("mode=\"XCODE\"", "mode=\"UCODE\"");
+        xml.replace("mode=\"NCC\"", "mode=\"UCODE\"");
+        if (cycle) xml.replace("<variable name=\"SwitchButton\">", "<variable name=\"SwitchButton\" address=\"%IX0.0\">");
+        write(path, xml);
+        MainWindow w;
+        QVERIFY(w.m_projectManager->openProject(path));
+        w.openPouTab(w.m_project->pous.first());
+        if (tasks) {
+            auto* spin = w.findChild<QSpinBox*>("taskPeriodMs");
+            QVERIFY(spin);
+            QCOMPARE(spin->value(), 30);
+            spin->setValue(40);
+            QVERIFY(w.m_project->isDirty());
+            QVERIFY(w.m_project->saveToFile(path));
+            ProjectModel saved;
+            QVERIFY(saved.loadFromFile(path));
+            QCOMPARE(saved.pous.first()->taskPeriodMs, 40);
+            QCOMPARE(saved.pous.first()->taskPriority, 2);
+            spin->setValue(30);
+            QVERIFY(w.m_project->saveToFile(path));
+        }
+        w.m_monitorEnabled = true;
+        w.buildProject();
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+        const auto image = read(w.m_lastBuildOutput);
+        checkUcodeMemory(image, w.m_lastUcodeMap);
+        if (!tasks) QCOMPARE(image.at(5), char(13));
+        QCOMPARE(w.m_lastUcodeMap["tasks"].toArray().size(), tasks ? 2 : 1);
+        QCOMPARE(w.m_lastUcodeMap["period_ms"].toInt(), tasks ? 10 : 100);
+        const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+        if (!dir.isEmpty()) {
+            write(dir + "/" + name + ".tzr", image);
+            write(dir + "/" + name + ".map.json", QJsonDocument(w.m_lastUcodeMap).toJson());
+        }
+        w.openSmartSim();
+        w.downloadProject();
+        auto* sim = w.m_smartSimWindow;
+        QVERIFY(sim && sim->programReady());
+        QVERIFY(sim->debugSymbols()["instances"].toArray().size() >= 2);
+        if (cycle) toggleUcodeInput(sim, 0);
+        for (int i = 0; i < (cycle ? 180 : 12); ++i) {
+            QVERIFY(sim->stepProgram());
+            QMap<QString, QVariant> values;
+            for (const auto& v : w.m_lastDebugValues) values[v.name] = v.value;
+            if (name == "plcc") {
+                for (int n = 1; n <= 5; ++n)
+                    QCOMPARE(values.value(QString("PLC_TASK_INSTANCE.CNT%1").arg(n)).toInt(), i+1);
+                QCOMPARE(values.value("PLC_TASK_INSTANCE.AVCNT").toFloat(), float(i+1));
+                QCOMPARE(values.value("PLC_TASK_INSTANCE.COUNTERIL0.CNT").toInt(), i+1);
+            } else if (tasks) {
+                const int fast = i / 2 + 1;
+                QCOMPARE(values.value("MAIN_INSTANCE.COUNTSLOW").toInt(), i / 3 + 1);
+                QCOMPARE(values.value("MAIN_INSTANCE2.LEFTCOUNTER.TOTAL").toInt(), fast);
+                QCOMPARE(values.value("MAIN_INSTANCE2.RIGHTCOUNTER.TOTAL").toInt(), 3*fast);
+                QCOMPARE(values.value("MAIN_INSTANCE2.SUMVALUE").toInt(), 4*fast);
+            } else if (cycle) {
+                if (i == 1) QVERIFY(values.value("MAIN_INSTANCE.ORANGELIGHT").toBool());
+                if (i == 25) QVERIFY(values.value("MAIN_INSTANCE.REDLIGHT").toBool());
+                if (i == 50) QVERIFY(values.value("MAIN_INSTANCE.PEDESTRIANGREENLIGHT").toBool());
+                if (i == 175) QVERIFY(values.value("MAIN_INSTANCE.GREENLIGHT").toBool());
+            } else {
+                QCOMPARE(values.value("MAIN_INSTANCE.ORANGELIGHT").toBool(), i < 5 || i >= 11);
+            }
+        }
+    }
+}
+
+void EditorPersistenceTest::ucodeIntegers()
+{
+    QTemporaryDir tmp;
+    for (const auto& lang : QStringList{"st", "ld"}) {
+        const auto path = tmp.filePath(lang + ".tizi");
+        QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_integers_" +
+                            lang + ".tizi", path));
+        MainWindow w;
+        QVERIFY(w.m_projectManager->openProject(path));
+        w.openPouTab(w.m_project->pous.first());
+        w.m_monitorEnabled = true;
+        w.buildProject();
+        QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+        const auto image = read(w.m_lastBuildOutput);
+        QCOMPARE(image.at(5), char(12));
+        checkUcodeMemory(image, w.m_lastUcodeMap);
+        const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+        if (!dir.isEmpty()) {
+            const QString base = dir + "/integers_" + lang;
+            write(base + ".tzr", image);
+            write(base + ".map.json", QJsonDocument(w.m_lastUcodeMap).toJson());
+        }
+        w.openSmartSim();
+        w.downloadProject();
+        auto* sim = w.m_smartSimWindow;
+        QVERIFY(sim && sim->programReady());
+        for (uint expected : {0xffffffffu, 0xffffff00u, 0xffffffffu}) {
+            QVERIFY(sim->stepProgram());
+            QMap<QString, QVariant> values;
+            for (const auto& v : w.m_lastDebugValues) values[v.name.section('.', 1)] = v.value;
+            QCOMPARE(values.value("SIGNEDVALUE").toInt(), -128);
+            QCOMPARE(values.value("SMALLVALUE").toUInt(), 255u);
+            QCOMPARE(values.value("WIDEVALUE").toLongLong(), 4294967295LL);
+            QCOMPARE(values.value("RESULT").toLongLong(), qint64(expected));
+            QCOMPARE(values.value("LOWPART").toUInt(), expected & 0xffffu);
+            QCOMPARE(values.value("SIGNEDWIDE").toInt(), -128);
+            toggleUcodeInput(sim, 0);
+        }
+    }
 }
 
 void EditorPersistenceTest::ucodeMod()

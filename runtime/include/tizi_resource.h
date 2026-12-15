@@ -11,11 +11,14 @@
 #define TZ_RESOURCE_MAX_IMAGE 4096u
 #define TZ_RESOURCE_MAX_TIMERS 8u
 /* Q/M, timer flags and timestamps, edge and counter flags, then up to
- * eight slots each for counters, INT, DINT and TIME. REAL and bit strings share this budget. */
+ * eight slots each for counters, INT, DINT and TIME. REAL, bit strings and
+ * v12 integer banks share the same 134-byte state budget. */
 #define TZ_RESOURCE_MAX_STATE (6u + 4u * TZ_RESOURCE_MAX_TIMERS + 8u * (2u + 2u + 4u + 4u))
 
 #define TZ_RETAIN_DESCRIPTOR 24u
-#define TZ_RETAIN_MAX (32u + TZ_RESOURCE_MAX_STATE)
+#define TZ_RESOURCE_BANKS 11u
+#define TZ_RETAIN_EXTENDED (TZ_RETAIN_DESCRIPTOR + 4u)
+#define TZ_RETAIN_MAX (8u + TZ_RETAIN_EXTENDED + TZ_RESOURCE_MAX_STATE)
 
 enum { TZ_VM_OK, TZ_VM_DIV_ZERO, TZ_VM_OVERFLOW, TZ_VM_MUX_RANGE, TZ_VM_SQRT_DOMAIN, TZ_VM_SHIFT_RANGE };
 
@@ -33,7 +36,8 @@ typedef struct {
     int32_t fault_index;
     uint8_t fault, fault_count;
     uint8_t initial_memory, inputs, outputs, timers;
-    uint8_t initial_offset, counters, slot_counts[7], offsets[7];
+    uint8_t initial_offset, counters, retain_size, memory_bits;
+    uint8_t slot_counts[TZ_RESOURCE_BANKS], offsets[TZ_RESOURCE_BANKS];
 } TzResource;
 
 typedef enum {

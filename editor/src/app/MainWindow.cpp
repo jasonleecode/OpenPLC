@@ -7,7 +7,12 @@
 #include <QCloseEvent>
 #include "MainWindow.h"
 #include "../core/compiler/DebugSymbols.h"
+#include "../core/compiler/BuildOutput.h"
+#include <QTemporaryDir>
 #include "ProjectManager.h"
+#include "DriverModes.h"
+#include "UcodeDiagnostics.h"
+#include <QStandardItemModel>
 #include "../core/compiler/XcodeIo.h"
 
 #include <QApplication>
@@ -235,9 +240,11 @@ MainWindow::MainWindow(QWidget *parent)
             refreshDebugInstances(m_deviceDebug->ucodeManifest());
             if (m_deviceDebug->programMismatch()) m_plcControls->setEnabled(false);
         } else if(online && m_project) {
-            QString safe;for(QChar c:m_project->projectName)safe+=c.isLetterOrNumber()?c:QChar('_');
-            QFile metadata(QCoreApplication::applicationDirPath()+"/output/"+safe+"/plc_debug.c.json");
-            QJsonObject manifest;if(metadata.open(QIODevice::ReadOnly))manifest=QJsonDocument::fromJson(metadata.readAll()).object();
+            const QString dir = BuildOutput::directory(*m_project);
+            QFile metadata(dir + "/plc_debug.c.json");
+            QJsonObject manifest;
+            if (!dir.isEmpty() && metadata.open(QIODevice::ReadOnly))
+                manifest = QJsonDocument::fromJson(metadata.readAll()).object();
             if(QByteArray::fromHex(manifest["buildId"].toString().toLatin1())!=m_deviceFingerprint)manifest={};
             refreshDebugInstances(manifest);
         }
@@ -356,9 +363,9 @@ void MainWindow::setupMenuBar()
 
     auto* aRebuild = plcMenu->addAction(
         QIcon(":/images/Clean.png"), QT_TR_NOOP("Rebuild Active Resource"));
+    aRebuild->setObjectName("rebuildAction");
     connect(aRebuild, &QAction::triggered, this, [this]{
-        m_consoleEdit->clear();
-        buildProject();
+        if (cleanBuild()) buildProject();
     });
 
     plcMenu->addSeparator();
@@ -869,13 +876,8 @@ void MainWindow::setupToolBar()
     auto* aBuild = tb->addAction(makeLdIcon("build"), QT_TR_NOOP("Build / Compile  [Ctrl+B]"));
     auto* aClean = tb->addAction(makeLdIcon("clean"), QT_TR_NOOP("Clean Build"));
     connect(aBuild, &QAction::triggered, this, &MainWindow::buildProject);
-    connect(aClean, &QAction::triggered, this, [this]{
-        m_consoleEdit->clear();
-        m_consoleEdit->appendPlainText(tr("[ Clean ] Build output cleared."));
-        m_consoleTabs->setCurrentWidget(m_consoleEdit);
-        statusBar()->showMessage(tr("Cleaned."), 2000);
-    });
-    aBuild->setShortcut(QKeySequence("Ctrl+B"));
+    aClean->setObjectName("cleanBuildAction");
+    connect(aClean, &QAction::triggered, this, &MainWindow::cleanBuild);
     tb->addSeparator();
 
     // ══════════════════════════════════════════════════════════
@@ -1224,6 +1226,7 @@ void MainWindow::setupConsolePanel()
     m_consoleEdit->setReadOnly(true);
     m_consoleEdit->viewport()->installEventFilter(this);
     UiLanguage::bind(m_consoleEdit, [this] {
+        UcodeDiagnostics::retranslate(m_consoleEdit);
         m_consoleEdit->setToolTip(tr("Double-click a UCODE diagnostic to locate its source."));
     });
     m_consoleEdit->setFont(QFont("Courier New", 9));
@@ -1482,9 +1485,8 @@ void MainWindow::openPouTab(PouModel* pou)
 void MainWindow::closeAllPouTabs()
 {
     if(m_deviceDebug)m_deviceDebug->disconnectDevice();
-    m_debugManifest={};m_deviceHistory={};m_lastBuildOutput.clear();m_lastBuildIdentity.clear();m_lastUcodeMap = {};
-    m_ucodeSourceHash.clear();
-    m_ucodeBuildLines.clear();
+    m_debugManifest={};m_deviceHistory={};
+    invalidateBuild();
     // 先断开 destroyed 信号，避免在 closeAllSubWindows 过程中迭代器失效
     for (QMdiSubWindow* sw : m_mdiArea->subWindowList())
         sw->disconnect(this);
@@ -1934,98 +1936,38 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     auto* driverCombo = new QComboBox();
     driverCombo->addItem(QString(), QString());
     UiLanguage::bind(driverCombo, [driverCombo] { driverCombo->setItemText(0, tr("(auto — by Target Type)")); });  // 空 = 自动
-    {
-        QStringList driverRoots = {
-            QCoreApplication::applicationDirPath() + "/drivers",
-            QString(DRIVERS_DIR),
-        };
-        QSet<QString> seen;
-        for (const QString& root : driverRoots) {
-            for (const QFileInfo& fi : QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                if (seen.contains(fi.fileName())) continue;
-                const QString driverJson = fi.absoluteFilePath() + "/driver.json";
-                if (!QFileInfo::exists(driverJson)) continue;
-                seen.insert(fi.fileName());
-                // 读取 name 和 mode
-                QFile f(driverJson);
-                QString label = fi.fileName();
-                if (f.open(QFile::ReadOnly)) {
-                    QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-                    QString dName = obj["name"].toString();
-                    QStringList names;
-                    for (const auto& entry : obj["mode"].toArray()) names << entry.toString();
-                    QString dMode = names.isEmpty() ? obj["mode"].toString("NCC") : names.join(", ");
-                    if (!dName.isEmpty())
-                        label = QString("%1  [%2]").arg(dName, dMode);
-                }
-                driverCombo->addItem(label, fi.fileName());
-            }
-        }
-    }
-    // 设置当前选项
-    if (m_project->driver.isEmpty()) {
-        driverCombo->setCurrentIndex(0);
-    } else {
-        int idx = driverCombo->findData(m_project->driver);
-        if (idx >= 0) driverCombo->setCurrentIndex(idx);
-    }
+    driverCombo->setObjectName("projectDriver");
+    DriverModes::addDrivers(*driverCombo);
+    if (driverCombo->findData(m_project->driver) < 0)
+        driverCombo->addItem(tr("%1 (unavailable)").arg(m_project->driver), m_project->driver);
+    driverCombo->setCurrentIndex(driverCombo->findData(m_project->driver));
 
-    // ── Mode 下拉（根据所选 driver 支持的模式动态更新）────────
     auto* modeCombo = new QComboBox();
     modeCombo->setObjectName("projectBuildMode");
-    modeCombo->setEnabled(false);  // 默认禁用，由 driver 决定
-
-    // 工具函数：从 driver.json 解析支持的 mode 列表
-    auto loadDriverModes = [](const QString& driverName) -> QStringList {
-        QStringList modes;
-        QStringList roots = {
-            QCoreApplication::applicationDirPath() + "/drivers",
-            QString(DRIVERS_DIR),
-        };
-        for (const QString& root : roots) {
-            const QString djPath = root + "/" + driverName + "/driver.json";
-            if (!QFileInfo::exists(djPath)) continue;
-            QFile f(djPath);
-            if (!f.open(QFile::ReadOnly)) continue;
-            QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-            QJsonValue mv = obj["mode"];
-            if (mv.isString()) {
-                modes << mv.toString();
-            } else if (mv.isArray()) {
-                for (const QJsonValue& v : mv.toArray())
-                    modes << v.toString();
-            }
-            break;
-        }
-        return modes;
-    };
-
-    // 刷新 modeCombo 的工具函数
-    auto refreshModeCombo = [this, modeCombo, loadDriverModes](const QString& driverName, bool changed = false) {
+    auto refreshModeCombo = [this, modeCombo](const QString& driverName, bool changed = false) {
         const QSignalBlocker blocker(modeCombo);
-        const QString target = m_project->targetType;
-        const QString fallback = target == "Embedded" ? "lpc824" : target == "Mac" ? "macos" : target.toLower();
+        const auto driver = DriverModes::read(DriverModes::directory(driverName, m_project->targetType));
+        const auto modes = DriverModes::supported(driver);
         modeCombo->clear();
-        QStringList modes = loadDriverModes(driverName.isEmpty() ? fallback : driverName);
-        if (modes.isEmpty()) {
-            modeCombo->addItem("NCC");
-            modeCombo->setEnabled(false);
-        } else if (modes.size() == 1) {
-            modeCombo->addItem(modes.first());
-            modeCombo->setEnabled(false);  // 硬件只支持一种，不可选
+        modeCombo->addItems(modes);
+        if (changed && !modes.isEmpty() && !modes.contains(m_project->mode))
+            m_project->mode = DriverModes::preferred(driver);
+        if (modes.contains(m_project->mode)) {
+            modeCombo->setCurrentText(m_project->mode);
+            modeCombo->setEnabled(modes.size() > 1);
         } else {
-            modeCombo->addItems(modes);
-            modeCombo->setEnabled(true);
+            // Opening old settings must never silently replace an unavailable saved mode.
+            modeCombo->addItem(tr("%1 (unavailable)").arg(m_project->mode));
+            modeCombo->setCurrentIndex(modes.size());
+            auto* model = qobject_cast<QStandardItemModel*>(modeCombo->model());
+            if (model) model->item(modes.size())->setEnabled(false);
+            modeCombo->setEnabled(!modes.isEmpty());
         }
-        int mi = modeCombo->findText(m_project->mode);
-        if (mi >= 0) modeCombo->setCurrentIndex(mi);
-        else if (changed) m_project->mode = modeCombo->currentText();
     };
-
-    // 初始化 modeCombo
     refreshModeCombo(m_project->driver);
 
     auto* targetCombo  = new QComboBox();
+    targetCombo->setObjectName("projectTarget");
     targetCombo->addItems({"Linux", "Mac", "Windows", "Embedded"});
     targetCombo->setCurrentText(m_project->targetType);
     auto* compilerEdit = new QLineEdit(m_project->compiler);
@@ -2216,6 +2158,22 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
         project->markDirty();
     });
     hlay->addWidget(descEdit, 1);
+    if (pou->pouType == PouType::Program && m_project->mode == "UCODE" && !m_project->isPlcOpenSource()) {
+        auto addTaskField = [&](const char* title, const char* key, int minimum, int* value) {
+            hlay->addWidget(caption<QLabel>(title));
+            auto* spin = new QSpinBox();
+            spin->setObjectName(key);
+            spin->setRange(minimum, 65535);
+            spin->setValue(*value);
+            connect(spin, &QSpinBox::valueChanged, m_project, [project = m_project, value](int v) {
+                *value = v;
+                project->markDirty();
+            });
+            hlay->addWidget(spin);
+        };
+        addTaskField(QT_TR_NOOP("Period (ms)"), "taskPeriodMs", 1, &pou->taskPeriodMs);
+        addTaskField(QT_TR_NOOP("Priority"), "taskPriority", 0, &pou->taskPriority);
+    }
     if (pou->pouType == PouType::Function) {
         hlay->addWidget(caption<QLabel>(QT_TR_NOOP("Return Type:")));
         auto* resultType = new QLineEdit(pou->returnType);
@@ -2520,14 +2478,49 @@ static QStringList ucodeMemoryLines(const QJsonObject& memory)
                  .arg(retain["data_bytes"].toInt()).arg(retain["record_bytes"].toInt())
                  .arg(retain["layout_id"].toString());
     QStringList counts;
-    for (const auto& key : QStringList{"M", "T", "C", "E", "W", "D", "MS", "F", "B", "UW", "UD"}) {
+    for (const auto& key : QStringList{"M", "T", "C", "E", "W", "D", "MS", "F", "B", "UW", "UD", "SI", "USI", "UI", "UDI"}) {
         const auto bank = banks[key].toObject();
+        if (bank.isEmpty()) continue;
         counts << QString("%1 %2/%3").arg(key).arg(bank["used"].toInt()).arg(bank["capacity"].toInt());
     }
     lines << MainWindow::tr("Slots used — %1").arg(counts.join(", "));
     lines << MainWindow::tr("Operand stack %1 B. Native stack usage depends on the firmware.")
              .arg(memory["operand_stack_bytes"].toInt());
     return lines;
+}
+
+void MainWindow::invalidateBuild()
+{
+    m_lastBuildOutput.clear();
+    m_lastBuildIdentity.clear();
+    m_lastUcodeMap = {};
+    m_ucodeSourceHash.clear();
+    m_ucodeBuildLines.clear();
+}
+
+bool MainWindow::clearBuildFiles(const QString& dir)
+{
+    if (BuildOutput::clean(dir)) return true;
+    const auto error = tr("Cannot safely clean build output for %1.").arg(m_project->filePath);
+    m_consoleEdit->appendPlainText(error);
+    statusBar()->showMessage(error, 5000);
+    return false;
+}
+
+bool MainWindow::cleanBuild()
+{
+    invalidateBuild();
+    m_consoleEdit->clear();
+    m_consoleTabs->setCurrentWidget(m_consoleEdit);
+    if (!m_project || m_project->filePath.isEmpty()) {
+        m_consoleEdit->appendPlainText(tr("[ Clean ] No saved project loaded."));
+        return false;
+    }
+    if (!clearBuildFiles(BuildOutput::directory(*m_project))) return false;
+    if (!m_smartSimWindow && !m_deviceDebug->isConnected()) refreshDebugInstances({});
+    m_consoleEdit->appendPlainText(tr("[ Clean ] Build output cleared."));
+    statusBar()->showMessage(tr("Cleaned."), 2000);
+    return true;
 }
 
 void MainWindow::buildProject()
@@ -2538,9 +2531,7 @@ void MainWindow::buildProject()
         return;
     }
 
-    m_lastBuildOutput.clear();m_lastBuildIdentity.clear();m_lastUcodeMap = {};
-    m_ucodeSourceHash.clear();
-    m_ucodeBuildLines.clear();
+    invalidateBuild();
     m_consoleEdit->clear();
     m_consoleTabs->setCurrentWidget(m_consoleEdit);
 
@@ -2563,6 +2554,8 @@ void MainWindow::buildProject()
 
     // ── Step 1/3: 生成 IEC 61131-3 ST ──────────────────────────────
     const bool ucode = m_project->mode == "UCODE";
+    const QString outputDir = BuildOutput::directory(*m_project);
+    if (!clearBuildFiles(outputDir)) return;
     m_consoleEdit->appendPlainText(ucode ? tr("[ 1/3 ] Generating IEC 61131-3 ST ...")
                                         : tr("[ 1/5 ] Generating IEC 61131-3 ST ..."));
 
@@ -2578,21 +2571,14 @@ void MainWindow::buildProject()
         return;
     }
 
-    if (ucode) {
-        if (m_project->pous.size() != 1 || m_project->pous.first()->pouType != PouType::Program ||
-            (m_project->pous.first()->language != PouLanguage::ST && m_project->pous.first()->language != PouLanguage::LD)) {
-            m_consoleEdit->appendPlainText(tr("UCODE currently supports one ST or LD program."));
-            statusBar()->showMessage(tr("Build failed."), 4000);
-            return;
-        }
-    }
     QString stCode = StGenerator::fromXml(xmlContent, !ucode, ucode);
     if (ucode) {
         m_ucodeSourceHash = QCryptographicHash::hash(xmlContent.toUtf8(), QCryptographicHash::Sha256);
         m_ucodeBuildLines = stCode.split('\n');
     }
     if (stCode.isEmpty()) {
-        m_consoleEdit->appendPlainText(tr("       Error: ") + StGenerator::lastError());
+        if (ucode) UcodeDiagnostics::append(m_consoleEdit, StGenerator::lastError(), QT_TR_NOOP("       Error: %1"));
+        else m_consoleEdit->appendPlainText(tr("       Error: ") + StGenerator::lastError());
         statusBar()->showMessage(tr("Build failed."), 4000);
         return;
     }
@@ -2640,17 +2626,32 @@ void MainWindow::buildProject()
     const QString libDir = matiecDir + "/lib";
 
     // ── 准备临时构建目录 ────────────────────────────────────────────
-    // 安全化项目名（仅保留字母/数字/下划线）
-    QString safeProj;
-    for (QChar c : m_project->projectName)
-        safeProj += (c.isLetterOrNumber() ? c : QChar('_'));
-
-    const QString buildDir = QCoreApplication::applicationDirPath() + "/output/" + safeProj;
-    const QString outDir   = buildDir + "/out_c";
-    if (!QDir().mkpath(buildDir)) {
-        m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + buildDir);
+    if (!QDir().mkpath(outputDir)) {
+        m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + outputDir);
         return;
     }
+    QTemporaryDir staging(outputDir + "/.build-XXXXXX");
+    if (!staging.isValid()) {
+        m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + outputDir);
+        return;
+    }
+    const QString buildDir = staging.path();
+    const QString outDir = buildDir + "/out_c";
+    QJsonObject debugManifest;
+    const auto publish = [&](const QString& path) {
+        const auto name = QFileInfo(path).fileName();
+        const auto identity = DebugSymbols::fingerprint(m_project);
+        if (identity.isEmpty() || BuildOutput::directory(*m_project) != outputDir ||
+            !BuildOutput::publish(outputDir, buildDir, name)) {
+            m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + outputDir);
+            statusBar()->showMessage(tr("Build failed."), 4000);
+            return false;
+        }
+        m_lastBuildOutput = outputDir + "/" + name;
+        m_lastBuildIdentity = identity;
+        if (!ucode) refreshDebugInstances(debugManifest);
+        return true;
+    };
 
     // 写入临时 ST 文件
     const QString stFile = buildDir + "/project.st";
@@ -2682,8 +2683,10 @@ void MainWindow::buildProject()
             return;
         }
         const QString errOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
-        if (!errOut.isEmpty())
-            m_consoleEdit->appendPlainText(errOut);
+        if (!errOut.isEmpty()) {
+            if (ucode) UcodeDiagnostics::append(m_consoleEdit, errOut);
+            else m_consoleEdit->appendPlainText(errOut);
+        }
         if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
             m_consoleEdit->appendPlainText(tr("       Validation FAILED."));
             statusBar()->showMessage(tr("Build failed."), 4000);
@@ -2693,29 +2696,6 @@ void MainWindow::buildProject()
     }
 
     const QString target = m_project->targetType;  // "Linux" / "Mac" / "Embedded"
-    // 查找 driver 目录：
-    //   1. 优先使用 m_project->driver（用户在 Project Settings 中明确选择的 driver 名）
-    //   2. 回退到 targetType 的默认映射（向后兼容）
-    auto findDriverDir = [&](const QString& explicitDriver, const QString& targetType) -> QString {
-        static const QMap<QString, QString> kTargetToDriver = {
-            {"Mac",      "macos"},
-            {"Linux",    "linux"},
-            {"Embedded", "lpc824"},
-        };
-        QString driverName = explicitDriver.isEmpty()
-            ? kTargetToDriver.value(targetType, targetType.toLower())
-            : explicitDriver;
-        QStringList searchPaths = {
-            QCoreApplication::applicationDirPath() + "/drivers/" + driverName,
-            QDir::cleanPath(QString(DRIVERS_DIR) + "/" + driverName),
-        };
-        for (const QString& p : searchPaths) {
-            if (QFileInfo(p + "/driver.json").exists())
-                return p;
-        }
-        return {};
-    };
-
     // 查找 WASI-SDK 目录（XCODE 模式使用）
     auto findWasiSdkDir = []() -> QString {
         QStringList candidates = {
@@ -2730,7 +2710,7 @@ void MainWindow::buildProject()
         return {};
     };
 
-    const QString driverDir = findDriverDir(m_project->driver, target);
+    const QString driverDir = DriverModes::directory(m_project->driver, target);
     if (driverDir.isEmpty()) {
         m_consoleEdit->appendPlainText(
             tr("       Error: no driver found for target \"%1\".\n"
@@ -2762,13 +2742,7 @@ void MainWindow::buildProject()
             m_consoleEdit->appendPlainText(tr("Error: target %1 does not support %2").arg(driver["name"].toString(),m_project->mode));
             statusBar()->showMessage(tr("Build failed: unsupported target mode."),4000); return;
         }
-        // 根据项目编译模式（UCODE/NCC/XCODE）读取对应的 compiler 子节
-        const QString modeKey = m_project->mode.toLower(); // "ucode", "ncc" or "xcode"
-        compObj = driver["compiler"][modeKey].toObject();
-        if (compObj.isEmpty()) {
-            // 回退：driver 可能仍用旧的扁平 compiler 结构
-            compObj = driver["compiler"].toObject();
-        }
+        compObj = DriverModes::compiler(driver, m_project->mode);
     }
 
     if (ucode) {
@@ -2796,8 +2770,8 @@ void MainWindow::buildProject()
         if (!compiler.waitForStarted() || !compiler.waitForFinished(30000) ||
             compiler.exitStatus() != QProcess::NormalExit || compiler.exitCode() != 0) {
             const auto detail = QString::fromUtf8(compiler.readAllStandardError()).trimmed();
-            m_consoleEdit->appendPlainText(tr("UCODE compilation failed: %1")
-                .arg(detail.isEmpty() ? compiler.errorString() : detail));
+            UcodeDiagnostics::append(m_consoleEdit, detail.isEmpty() ? compiler.errorString() : detail,
+                                     QT_TR_NOOP("UCODE compilation failed: %1"));
             statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
@@ -2817,22 +2791,29 @@ void MainWindow::buildProject()
             statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
-        m_lastBuildIdentity = DebugSymbols::fingerprint(m_project);
-        m_lastBuildOutput = image;
+        file.close();
+        mapping.close();
+        if (!publish(image)) return;
         m_lastUcodeMap = map;
         m_consoleEdit->appendPlainText(tr("UCODE v%1 image: %2/%3 bytes, state: %4/%5 bytes, cycle: %6 ms")
             .arg(quint8(data[5])).arg(data.size()).arg(maxImage).arg(qFromLittleEndian<quint16>(data.constData()+16))
             .arg(maxState).arg(qFromLittleEndian<quint16>(data.constData()+6)));
         m_consoleEdit->appendPlainText(ucodeMemoryLines(memory).join('\n'));
-        m_consoleEdit->appendPlainText(tr("[ Build ] SUCCESS  -->  %1").arg(image));
+        m_consoleEdit->appendPlainText(tr("[ Build ] SUCCESS  -->  %1").arg(m_lastBuildOutput));
         statusBar()->showMessage(tr("Build complete -- %1 (%2 bytes)")
                                  .arg(QFileInfo(image).fileName()).arg(data.size()), 5000);
         return;
     }
 
-    QDir().mkpath(outDir);
-    try {DebugSymbols::cleanGenerated(outDir);}catch(const QString& error){m_consoleEdit->appendPlainText(error);return;}
-    // ── Step 3/5: iec2c — 编译 ST → C ──────────────────────────────
+    const QString outputName = compObj["output_name"].toString("plc_program");
+    const QString outputSuffix = compObj["output_suffix"].toString(m_project->mode == "XCODE" ? ".wasm" : "");
+    const auto postBuild = compObj.value("post_build").toObject(driver.value("post_build").toObject());
+    const QString binSuffix = postBuild["output_suffix"].toString(".bin");
+    if (!BuildOutput::localName(outputName) || !BuildOutput::localName(outputName + outputSuffix) ||
+        !BuildOutput::localName(outputName + binSuffix) || !QDir().mkpath(outDir)) {
+        m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + outputDir);
+        return;
+    }
     m_consoleEdit->appendPlainText(tr("[ 3/5 ] Compiling to C (iec2c) ..."));
     {
         QProcess proc;
@@ -2868,9 +2849,8 @@ void MainWindow::buildProject()
     try {
         iecSources=DebugSymbols::prepareSources(outDir);
         const QString symbols=buildDir+"/plc_debug.c";
-        m_debugManifest=DebugSymbols::generate(outDir,symbols,m_project,DebugSymbols::fingerprint(m_project));
-        iecSources<<symbols;
-        refreshDebugInstances(m_debugManifest);
+        debugManifest = DebugSymbols::generate(outDir, symbols, m_project, DebugSymbols::fingerprint(m_project));
+        iecSources << symbols;
     }catch(const QString& error){m_consoleEdit->appendPlainText(error);return;}
 
     // ─────────────────────────────────────────────────────────────────
@@ -2907,8 +2887,6 @@ void MainWindow::buildProject()
         wrapperContent.replace("TIZI_GENERATED_SCAN_MS",QString::number(scanNs/1000000));
         }
 
-    const QString outputName   = compObj["output_name"].toString("plc_program");
-        const QString outputSuffix = compObj["output_suffix"].toString(".wasm");
         const QString wrapperFile  = buildDir + "/" + outputName + "_main.c";
         const QString wasmFile     = buildDir + "/" + outputName + outputSuffix;
         {
@@ -3030,11 +3008,11 @@ void MainWindow::buildProject()
             return;
         }
 
-        m_lastBuildOutput = imageFile;m_lastBuildIdentity=DebugSymbols::fingerprint(m_project);
+        if (!publish(imageFile)) return;
         m_consoleEdit->appendPlainText("─────────────────────────────────────────");
         m_consoleEdit->appendPlainText(
             tr("[ Build ] SUCCESS  -->  %1  (%2 bytes, wasm %3 bytes)")
-            .arg(QFileInfo(imageFile).fileName()).arg(imageSize).arg(wasmSize));
+            .arg(m_lastBuildOutput).arg(imageSize).arg(wasmSize));
         statusBar()->showMessage(
             tr("Build complete -- %1 (%2 bytes)")
             .arg(QFileInfo(imageFile).fileName()).arg(imageSize), 5000);
@@ -3073,8 +3051,6 @@ void MainWindow::buildProject()
             iecSources << ioPath;
         } catch (const QString& e) { m_consoleEdit->appendPlainText(e); return; }
     }
-    const QString outputName   = compObj["output_name"].toString("plc_program");
-    const QString outputSuffix = compObj["output_suffix"].toString();
     const QString wrapperFile  = buildDir + "/" + outputName + "_main.c";
     {
         QFile f(wrapperFile);
@@ -3151,13 +3127,9 @@ void MainWindow::buildProject()
     // 在新的嵌套 compiler 结构中，post_build 在 compiler.ncc 内；
     // 旧扁平结构中在顶层 driver。两处都检查，优先 compObj。
     QString finalOutput = elfFile;
-    if (compObj.contains("post_build") || driver.contains("post_build")) {
-        QJsonObject pb = compObj.contains("post_build")
-            ? compObj["post_build"].toObject()
-            : driver["post_build"].toObject();
-        const QString objcopy   = pb["objcopy"].toString();
-        const QString format    = pb["format"].toString("binary");
-        const QString binSuffix = pb["output_suffix"].toString(".bin");
+    if (!postBuild.isEmpty()) {
+        const QString objcopy = postBuild["objcopy"].toString();
+        const QString format = postBuild["format"].toString("binary");
         const QString binFile   = buildDir + "/" + outputName + binSuffix;
 
         m_consoleEdit->appendPlainText(
@@ -3181,7 +3153,7 @@ void MainWindow::buildProject()
 
         // 显示 .bin 大小与容量限制
         qint64 sz    = QFileInfo(binFile).size();
-        qint64 maxSz = pb["max_size_bytes"].toInteger(0);
+        qint64 maxSz = postBuild["max_size_bytes"].toInteger(0);
         if (maxSz > 0 && sz > maxSz) {
             m_consoleEdit->appendPlainText(
                 tr("       Error: output too large: %1 bytes / %2 max")
@@ -3197,9 +3169,9 @@ void MainWindow::buildProject()
     }
 
     m_consoleEdit->appendPlainText("─────────────────────────────────────────");
+    if (!publish(finalOutput)) return;
     m_consoleEdit->appendPlainText(
-        tr("[ Build ] SUCCESS  -->  %1").arg(finalOutput));
-    m_lastBuildOutput = finalOutput;m_lastBuildIdentity=DebugSymbols::fingerprint(m_project);
+        tr("[ Build ] SUCCESS  -->  %1").arg(m_lastBuildOutput));
     statusBar()->showMessage(
         tr("Build complete -- %1").arg(QFileInfo(finalOutput).fileName()), 5000);
 }
@@ -3242,13 +3214,20 @@ void MainWindow::downloadProject()
             return;
         }
 
+        const auto image = currentUcodeImage();
+        if (m_project->mode == "UCODE" && image.isEmpty()) {
+            const auto message = tr("Build the current UCODE project before downloading to SmartSim.");
+            appendPlcLog(message);
+            statusBar()->showMessage(message, 5000);
+            return;
+        }
         if (!m_smartSimWindow)
             openSmartSim();
         if (!m_smartSimWindow)
             return;
 
         statusBar()->showMessage(tr("Downloading program to SmartSim..."), 3000);
-        if (m_smartSimWindow->downloadProgram(currentUcodeImage(), m_lastUcodeMap)) {
+        if (m_smartSimWindow->downloadProgram(image, m_lastUcodeMap)) {
             setPlcConnState(PlcConnState::Connected);
             setPlcRunState(PlcRunState::Stopped);
             statusBar()->showMessage(tr("Program downloaded to SmartSim."), 3000);
@@ -3263,24 +3242,15 @@ void MainWindow::downloadProject()
     if(m_deviceDebug)m_deviceDebug->disconnectDevice();
     { DownloadDialog dlg(this);dlg.setTargetUri(targetUri);
     if(m_project) {
-        const QString driverName = m_project->driver.isEmpty() ? (m_project->targetType=="Embedded" ? "lpc824" : m_project->targetType=="Mac" ? "macos" : "linux") : m_project->driver;
-        for(const auto& root : {QCoreApplication::applicationDirPath()+"/drivers",QString(DRIVERS_DIR)}) {
-            QFile file(root+"/"+driverName+"/driver.json");
-            if(!file.open(QIODevice::ReadOnly)) continue;
-            const auto driver=QJsonDocument::fromJson(file.readAll()).object();
-            const auto modes=driver["mode"];
-            const auto supports=[&](const QString& mode) {return modes.isArray() ? modes.toArray().contains(mode) : modes.toString()==mode;};
-            dlg.setAllowedModes((supports("UCODE") ? TZ_MODE_UCODE : 0) | (supports("NCC") ? 1 : 0) | (supports("XCODE") ? 2 : 0));
-            const auto compilers = driver["compiler"].toObject();
-            if (supports("UCODE")) {
-                const auto config = compilers["ucode"].toObject();
-                dlg.setUcodeTarget(UcodeTarget::fromDriver(config.isEmpty() ? compilers : config));
-            }
-            const auto compiler=compilers[m_project->mode.toLower()].toObject();
-            const auto limit=compiler["max_image_bytes"].toInteger(driver["memory_map"].toObject()["user_flash_size_kb"].toInteger()*1024);
-            if(limit>0) dlg.setImageLimit(limit);
-            break;
-        }
+        const auto driver = DriverModes::read(DriverModes::directory(m_project->driver, m_project->targetType));
+        const auto modes = DriverModes::supported(driver);
+        dlg.setAllowedModes((modes.contains("UCODE") ? TZ_MODE_UCODE : 0)
+                            | (modes.contains("NCC") ? 1 : 0) | (modes.contains("XCODE") ? 2 : 0));
+        if (modes.contains("UCODE"))
+            dlg.setUcodeTarget(UcodeTarget::fromDriver(DriverModes::compiler(driver, "UCODE")));
+        const auto compiler = DriverModes::compiler(driver, m_project->mode);
+        const auto limit = compiler["max_image_bytes"].toInteger(driver["memory_map"].toObject()["user_flash_size_kb"].toInteger()*1024);
+        if (limit > 0) dlg.setImageLimit(limit);
     }
     if (m_project && !m_project->isDirty() && m_lastBuildIdentity==DebugSymbols::fingerprint(m_project) && !m_lastBuildOutput.isEmpty() && QFileInfo::exists(m_lastBuildOutput)
         && (m_project->mode != "UCODE" || !currentUcodeImage().isEmpty())) {
@@ -3620,11 +3590,13 @@ void MainWindow::setPlcRunState(PlcRunState state)
 // ── 过滤事件：点击连接区域 → 打开连接对话框 ──────────────────
 bool MainWindow::jumpToUcodeDiagnostic(const QString& message)
 {
-    if (!m_project || m_project->mode != "UCODE" || m_project->pous.size() != 1 ||
+    if (!m_project || m_project->mode != "UCODE" || m_project->pous.isEmpty() ||
         m_ucodeSourceHash.isEmpty()) return false;
-    const auto location = QRegularExpression(R"(project\.st:(\d+)(?::(\d+))?)").match(message);
+    static const QRegularExpression position(R"(project\.st:(\d+)(?::(\d+)|-(\d+)\.\.(\d+)-(\d+))?)");
+    const auto location = position.match(message);
     const auto element = QRegularExpression(R"(\b(?:Element |localId |LD #)(\d+)\b)").match(message);
-    if (!location.hasMatch() && !element.hasMatch()) return false;
+    const auto variable = QRegularExpression(R"(\bVAR (\w+): )").match(message);
+    if (!location.hasMatch() && !element.hasMatch() && !variable.hasMatch()) return false;
 
     QFile original(m_project->filePath);
     if (m_project->isDirty() || !original.open(QIODevice::ReadOnly | QIODevice::Text) ||
@@ -3635,11 +3607,42 @@ bool MainWindow::jumpToUcodeDiagnostic(const QString& message)
     auto* pou = m_project->pous.first();
     const int line = location.captured(1).toInt() - 1;
     const bool inFile = line >= 0 && line < m_ucodeBuildLines.size();
-    if (pou->language == PouLanguage::LD) {
+    int unitStart = 0;
+    if (m_project->pous.size() > 1) {
+        static const QRegularExpression header(R"(^(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+))");
+        QString name;
+        for (int i = inFile ? line : -1; i >= 0; --i) {
+            const auto match = header.match(m_ucodeBuildLines[i]);
+            if (!match.hasMatch()) continue;
+            unitStart = i;
+            name = match.captured(1);
+            break;
+        }
+        if (name.isEmpty()) name = QRegularExpression(R"(POU (\w+):)").match(message).captured(1);
+        pou = m_project->findPou(name);
+        if (!pou) return false;
+    }
+    if (pou->language == PouLanguage::LD || pou->language == PouLanguage::FBD) {
         int id = element.hasMatch() ? element.captured(1).toInt() : -1;
-        // matiec reports a generated line, while the backend also gives the localId.
+        // A generated temporary has no row in the user's variable table.
+        // Follow its assignment to the node instead of guessing from its name.
+        int generatedLine = inFile ? line : -1;
+        if (inFile && id < 0) {
+            static const QRegularExpression temp(R"(^\s*\(\* TIZI_TEMP \*\)\s+(\w+)\s*:)");
+            const auto match = temp.match(m_ucodeBuildLines[line]);
+            if (match.hasMatch()) {
+                const QRegularExpression assignment("^\\s*" + match.captured(1) + "\\s*:=");
+                generatedLine = -1;
+                for (int i = line + 1; i < m_ucodeBuildLines.size(); ++i) {
+                    if (m_ucodeBuildLines[i].startsWith("END_") && m_ucodeBuildLines[i] != "END_VAR") break;
+                    if (!assignment.match(m_ucodeBuildLines[i]).hasMatch()) continue;
+                    if (generatedLine >= 0) return false; // Multiple writers are ambiguous.
+                    generatedLine = i;
+                }
+            }
+        }
         static const QRegularExpression marker(R"(^\s*\(\* TIZI_LD (\d+) \*\)$)");
-        for (int i = inFile ? line : -1; id < 0 && i >= 0; --i) {
+        for (int i = generatedLine; id < 0 && i >= unitStart; --i) {
             if (m_ucodeBuildLines[i] == "END_PROGRAM") break;
             const auto match = marker.match(m_ucodeBuildLines[i]);
             if (match.hasMatch()) id = match.captured(1).toInt();
@@ -3650,9 +3653,9 @@ bool MainWindow::jumpToUcodeDiagnostic(const QString& message)
             return scene && scene->selectElement(id);
         }
     }
-    if (!inFile) return false;
-    const int marker = m_ucodeBuildLines.indexOf("  (* TIZI_ST_BODY *)");
-    if (pou->language == PouLanguage::ST && marker >= 0 && line > marker) {
+    if (!inFile && !variable.hasMatch()) return false;
+    const int marker = m_ucodeBuildLines.indexOf("  (* TIZI_ST_BODY *)", unitStart);
+    if ((pou->language == PouLanguage::ST || pou->language == PouLanguage::IL) && marker >= 0 && line > marker) {
         const int row = line - marker - 1;
         if (row > pou->code.count('\n')) return false;
         openPouTab(pou);
@@ -3663,26 +3666,58 @@ bool MainWindow::jumpToUcodeDiagnostic(const QString& message)
         const auto block = editor->document()->findBlockByNumber(row);
         if (!block.isValid()) return false;
         QTextCursor cursor(block);
-        // StGenerator indents the source by two spaces. Columns are one-based.
-        const int column = qBound(0, location.captured(2).toInt() - 3, block.length() - 1);
-        cursor.setPosition(block.position() + column);
-        if (location.captured(2).isEmpty()) cursor.select(QTextCursor::LineUnderCursor);
-        else cursor.select(QTextCursor::WordUnderCursor);
+        // ST generation adds two leading spaces. Python counts Unicode
+        // code points, matiec uses inclusive UTF-8 byte ranges, Qt uses UTF-16.
+        const auto text = block.text();
+        if (!location.captured(2).isEmpty()) {
+            const auto points = text.toUcs4();
+            const auto offset = qBound(0, location.captured(2).toInt() - 3, int(points.size()));
+            const auto column = QString::fromUcs4(points.constData(), offset).size();
+            cursor.setPosition(block.position() + column);
+            cursor.select(QTextCursor::WordUnderCursor);
+        } else if (!location.captured(3).isEmpty() && location.captured(4).toInt() == line + 1) {
+            const auto bytes = text.toUtf8();
+            int start = location.captured(3).toInt() - 3;
+            int end = location.captured(5).toInt() - 2;
+            // matiec can count the first token of a program twice. Only
+            // correct a shifted span when both identifier boundaries agree.
+            const auto identifier = [&](int i) {
+                if (i < 0 || i >= bytes.size()) return false;
+                const char c = bytes[i];
+                return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            };
+            if (start > 0 && !identifier(start-2) && identifier(start-1) &&
+                identifier(end-2) && !identifier(end-1)) {
+                --start;
+                --end;
+            }
+            if (start >= 0 && start < end && end <= bytes.size()) {
+                cursor.setPosition(block.position() + QString::fromUtf8(bytes.first(start)).size());
+                cursor.setPosition(block.position() + QString::fromUtf8(bytes.first(end)).size(), QTextCursor::KeepAnchor);
+            } else cursor.select(QTextCursor::LineUnderCursor);
+        } else cursor.select(QTextCursor::LineUnderCursor);
         editor->setTextCursor(cursor);
         editor->centerCursor();
         editor->setFocus();
         return true;
     }
-    const auto declaration = QRegularExpression(R"(^\s*(\w+)\s+(?:AT\s+\S+\s+)?:)").match(m_ucodeBuildLines[line]);
-    if (!declaration.hasMatch()) return false;
+    const auto decl = m_ucodeBuildLines.value(line);
+    const auto declaration = QRegularExpression(R"(^\s*(\w+)\s+(?:AT\s+\S+\s+)?:)").match(decl);
+    const auto name = inFile ? declaration.captured(1) : variable.captured(1);
+    if (name.isEmpty()) return false;
     for (int i = 0; i < pou->variables.size(); ++i) {
-        if (pou->variables[i].name.compare(declaration.captured(1), Qt::CaseInsensitive)) continue;
+        if (pou->variables[i].name.compare(name, Qt::CaseInsensitive)) continue;
         openPouTab(pou);
         auto* window = m_subWinPouMap.key(pou);
         if (!window) return false;
         auto* table = window->findChild<QTableWidget*>("varTable");
         if (!table) return false;
-        table->setCurrentCell(i, m_ucodeBuildLines[line].contains(" AT ") ? 6 : 3);
+        const int initial = decl.indexOf(":=");
+        const int column = location.captured(location.captured(3).isEmpty() ? 2 : 3).toInt() - 1;
+        int field = (decl.contains(" AT ") || (!inFile && message.contains("AT "))) ? 6 : 3;
+        if (initial >= 0 && column > initial) field = 4;
+        if (message.contains("RETAIN") && !pou->variables[i].qualifier.isEmpty()) field = 7;
+        table->setCurrentCell(i, field);
         table->scrollToItem(table->currentItem());
         table->setFocus();
         return true;
