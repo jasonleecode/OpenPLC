@@ -118,8 +118,14 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
         size_t length = fread(resource, 1, sizeof resource, file);
         bool complete = feof(file) && !ferror(file);
         fclose(file);
-        if (!complete || tz_resource_load(&vm, resource, length, 4, 4, state, sizeof state) != TZ_RES_OK)
-            goto done;
+        if (!complete) goto done;
+        TzFirmwareError missing;
+        TzResourceResult result = tz_resource_load_bound(&vm, resource, length, 4, 4, state, sizeof state,
+                                                         tz_firmware_default(), &missing);
+        if (result == TZ_RES_FIRMWARE)
+            fprintf(stderr, "UCODE requires %s (0x%04x) ABI v%u with matching signature and state size\n",
+                    missing.name ? missing.name : "unknown firmware block", missing.id, missing.version);
+        if (result != TZ_RES_OK) goto done;
         if (!SHA256(resource, length, digest)) goto done;
         reply.index = tz_retain_restore(&retain, &vm);
         prior_m = state[1];
@@ -615,6 +621,7 @@ TzPlatform tz_host_platform(TzHost*h, const char*token, bool stop_on_disconnect)
     p.image_limit = 1048576;
 #ifdef TIZI_WITH_UCODE
     p.ucode.max_version = tz_resource_instruction_version();
+    p.ucode.firmware = tz_firmware_default();
     p.ucode.image_bytes = TZ_RESOURCE_MAX_IMAGE;
     p.ucode.state_bytes = TZ_RESOURCE_MAX_STATE;
 #endif

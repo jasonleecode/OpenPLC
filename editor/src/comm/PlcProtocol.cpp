@@ -227,6 +227,10 @@ void PlcProtocol::beginErase()
             sendFrame(TZ_UCODE_LIMITS);
             return;
         }
+        if (quint8(m_binData[5]) >= 17) {
+            checkUcodeFirmware({});
+            return;
+        }
         emit logMessage(tr("This PLC does not report UCODE limits. Instruction version and state size cannot be checked before download."));
         startV2Download(mode);
         return;
@@ -278,14 +282,52 @@ void PlcProtocol::checkUcodeLimits(const QByteArray& data)
                     .arg(m_flashSize).arg(state).arg(stateLimit));
     if (header[4] != limits[1]) {
         fail(tr("UCODE format %1 is incompatible with PLC format %2.").arg(header[4]).arg(limits[1]));
+    } else if (header[5] >= 17 && limits[3] < 17) {
+        checkUcodeFirmware({});
     } else if (header[5] < limits[2] || header[5] > limits[3]) {
         fail(tr("UCODE requires instruction version %1. The PLC supports versions %2–%3.")
              .arg(header[5]).arg(limits[2]).arg(limits[3]));
     } else if (state > stateLimit) {
         fail(tr("UCODE state requires %1 B. The PLC allows %2 B.").arg(state).arg(stateLimit));
+    } else if (header[5] >= 17) {
+        m_dlStep = DlStep::UcodeFirmware;
+        sendFrame(TZ_UCODE_FIRMWARE);
     } else {
         startV2Download(TZ_MODE_UCODE);
     }
+}
+
+bool PlcProtocol::checkUcodeFirmware(const QByteArray& data)
+{
+    TzResource vm{};
+    uint8_t state[TZ_RESOURCE_MAX_STATE];
+    if (data.size() % 7 || tz_resource_load(&vm, reinterpret_cast<const uint8_t*>(m_binData.constData()),
+            m_binData.size(), 8, 8, state, sizeof state) != TZ_RES_OK || !vm.firmware) {
+        fail(tr("Invalid UCODE firmware block registry."));
+        return false;
+    }
+    QStringList missing;
+    for (unsigned i = 0; i < vm.firmware[0]; ++i) {
+        const auto* d = vm.firmware + 1 + TZ_FW_DESCRIPTOR * i;
+        int bindings = 0;
+        bool compatible = false;
+        for (int j = 0; j < data.size(); j += 7) {
+            if (memcmp(data.constData() + j, d, 3)) continue; // ID and ABI version
+            ++bindings;
+            compatible = !memcmp(data.constData() + j, d, 7);
+        }
+        if (bindings == 1 && compatible) continue;
+        for (size_t j = 0; j < vm.registry->count; ++j) {
+            const auto& block = vm.registry->blocks[j];
+            if (block.id == tz_u16(d) && block.version == d[2])
+                missing << QString("%1 (0x%2) ABI v%3").arg(QString::fromLatin1(block.name))
+                               .arg(block.id, 4, 16, QChar('0')).arg(block.version);
+        }
+    }
+    missing.removeDuplicates();
+    if (missing.isEmpty()) return true;
+    fail(tr("Missing or incompatible firmware blocks: %1").arg(missing.join(", ")));
+    return false;
 }
 
 void PlcProtocol::startV2Download(quint8 mode)
@@ -438,7 +480,8 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
     if (m_dlStep != DlStep::Idle && cmd != 0 &&
         !((m_dlStep == DlStep::Ping && cmd == CMD_PING) ||
           (m_dlStep == DlStep::Capabilities && cmd == CMD_CAPABILITIES) ||
-          (m_dlStep == DlStep::UcodeLimits && cmd == TZ_UCODE_LIMITS))) return;
+          (m_dlStep == DlStep::UcodeLimits && cmd == TZ_UCODE_LIMITS) ||
+          (m_dlStep == DlStep::UcodeFirmware && cmd == TZ_UCODE_FIRMWARE))) return;
     if (m_dlStep == DlStep::Idle) {
         if (m_pendingCommand < 0) return;
         const int pending = m_pendingCommand;
@@ -479,6 +522,10 @@ void PlcProtocol::onResponse(bool isAck, uint8_t cmd, const QByteArray& data)
     }
     if (m_dlStep == DlStep::UcodeLimits) {
         checkUcodeLimits(data);
+        return;
+    }
+    if (m_dlStep == DlStep::UcodeFirmware) {
+        if (checkUcodeFirmware(data)) startV2Download(TZ_MODE_UCODE);
         return;
     }
 

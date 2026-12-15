@@ -2738,6 +2738,14 @@ Reopen Project Settings to use the new driver.</source>
 <context>
     <name>PlcProtocol</name>
     <message>
+        <source>Invalid UCODE firmware block registry.</source>
+        <translation>UCODE 固件功能块注册表无效。</translation>
+    </message>
+    <message>
+        <source>Missing or incompatible firmware blocks: %1</source>
+        <translation>固件功能块缺失或接口不匹配：%1</translation>
+    </message>
+    <message>
         <source>UCODE requires Runtime v2 and a valid .tzr file.</source>
         <translation>UCODE 需要 Runtime v2 和有效的 .tzr 文件。</translation>
     </message>

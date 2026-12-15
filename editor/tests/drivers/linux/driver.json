@@ -10,7 +10,10 @@
   "arch": "x86_64",
   "compiler": {
     "ucode": {
-      "max_instruction_version": 16,
+      "max_instruction_version": 17,
+      "firmware_blocks": {
+        "TZ_DI_FILTER": {"id": 32769, "version": 1, "inputs": ["BOOL", "TIME"], "output": "BOOL", "state_bytes": 6}
+      },
       "max_image_bytes": 65536,
       "max_state_bytes": 8192,
       "di_count": 4,

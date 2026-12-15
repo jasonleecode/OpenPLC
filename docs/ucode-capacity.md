@@ -15,7 +15,7 @@ TZRS 文件格式保持为 1。编译器按程序需求选择指令版本。只�
 | 定时器、计数器、边沿记忆各自上限 | 8 | 32 |
 | 每组 RETAIN 可选范围 | 前 8 槽 | 已分配的全部标量槽 |
 
-随附的 [Linux 驱动](../editor/tests/drivers/linux/driver.json)支持指令 v16 和本页所列容量上限，数字输入、输出仍各为 4 路。在驱动的 `compiler.ucode` 中分别设置 `max_instruction_version`、`max_image_bytes`、`max_state_bytes`。程序分区还可通过 `partition_bytes` 和 `reserved_bytes` 预留空间。各类槽位、镜像和 RAM 必须同时符合预算。VM 状态区不包含原生栈、镜像、通信缓冲和保持文件。目标固件应按可用空间声明能力。
+随附的 [Linux 驱动](../editor/tests/drivers/linux/driver.json)支持指令 v17 和本页所列容量上限，数字输入、输出仍各为 4 路。在驱动的 `compiler.ucode` 中分别设置 `max_instruction_version`、`max_image_bytes`、`max_state_bytes`。程序分区还可通过 `partition_bytes` 和 `reserved_bytes` 预留空间。各类槽位、镜像和 RAM 必须同时符合预算。VM 状态区不包含原生栈、镜像、通信缓冲和保持文件。目标固件应按可用空间声明能力。
 
 在仓库根目录测试一个具有扩展保持槽和 9 组功能块的程序。
 
@@ -42,4 +42,4 @@ python3 -m json.tool /tmp/large.map.json
 
 - [编译器用例](../editor/tests/ucode_compiler.py)验证 4、8、16、64 KiB 镜像刚好装满及预算少 1 B 的情况，另测独立 RAM 限制。
 - [下载用例](../runtime/tests/resource_download.py)验证 65536 B 镜像、拒绝 65537 B、跨扫描分页、扩展保持及复位。
-- [Cortex-M0 对照](../runtime/tests/cortex_m0/compare.py)在 QEMU 上验证 23 份镜像各 128 拍的输出与状态 CRC。仿真框架给状态和保持记录各留 2048 B，未在物理 MCU 上验证最大容量。
+- [Cortex-M0 对照](../runtime/tests/cortex_m0/compare.py)在 QEMU 上验证 24 份镜像各 128 拍的输出与状态 CRC。仿真框架给状态和保持记录各留 2048 B，未在物理 MCU 上验证最大容量。

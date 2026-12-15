@@ -55,6 +55,7 @@ public:
     quint8 modes = TZ_MODE_UCODE, flags = TZ_MODE_UCODE | TZ_CAP_UCODE_LIMITS | 4;
     quint8 di = 1, dout = 1, status = TZ_OK;
     quint32 capacity = 4096;
+    QByteArray firmware;
     QByteArray limits = QByteArray::fromHex("010101072a0000000a000000");
     QVector<int> commands;
     bool open() override { return true; }
@@ -93,6 +94,11 @@ public:
                 tz_p16(data + 6, 256);
                 tz_p32(data + 12, 4096);
                 break;
+            case TZ_UCODE_FIRMWARE:
+                if (req.length) return false;
+                reply.length = firmware.size();
+                memcpy(data, firmware.constData(), reply.length);
+                break;
             case TZ_UCODE_LIMITS:
                 if (req.length) return false;
                 reply.status = status;
@@ -113,6 +119,36 @@ public:
 class ProtocolTest : public QObject {
     Q_OBJECT
 private slots:
+    void ucodeFirmwarePreflight()
+    {
+        const auto image = QByteArray::fromHex(
+            "545a525301110a0064000000010100000c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000001018001010201060001001e0014000000081001100808ffd9b76031");
+        const auto catalog = QByteArray::fromHex("01800101020106");
+        for (int mutation = -1; mutation <= 10; ++mutation) {
+            LimitsPeer peer;
+            peer.limits = QByteArray::fromHex("010101110010000000200000");
+            peer.firmware = catalog;
+            if (mutation == 10) peer.firmware += QByteArray::fromHex("01800101020107");
+            else if (mutation == 9) peer.limits[3] = 16;
+            else if (mutation == 8) peer.firmware.clear();
+            else if (mutation == 7) peer.firmware += catalog;
+            else if (mutation >= 0) peer.firmware[mutation] ^= 1;
+            PlcProtocol protocol(&peer);
+            protocol.enableV2();
+            QSignalSpy completed(&protocol, &PlcProtocol::downloadComplete);
+            QSignalSpy failed(&protocol, &PlcProtocol::downloadFailed);
+            protocol.downloadBinary(image);
+            QTRY_COMPARE(completed.size() + failed.size(), 1);
+            QCOMPARE(peer.commands.count(TZ_UCODE_FIRMWARE), mutation == 9 ? 0 : 1);
+            QCOMPARE(peer.commands.count(TZ_DOWNLOAD_BEGIN), mutation == -1 ? 1 : 0);
+            if (mutation == -1) QCOMPARE(completed.size(), 1);
+            else {
+                QCOMPARE(failed.size(), 1);
+                QVERIFY(failed.first().first().toString().contains("TZ_DI_FILTER (0x8001) ABI v1"));
+            }
+        }
+    }
+
     void ucodePreflight_data()
     {
         QTest::addColumn<QString>("scenario");
@@ -192,6 +228,7 @@ private slots:
     void ucodeSession_data()
     {
         QTest::addColumn<QString>("fixture");
+        QTest::newRow("firmware") << QString("filter");
         QTest::newRow("fault") << QString("fault");
         QTest::newRow("bistable ST") << QString("bistable_st");
         QTest::newRow("bistable LD") << QString("bistable_ld");
@@ -239,7 +276,7 @@ private slots:
         QProcess server;
         server.start(binary, {"--port", "0", "--store", store.path(),
                               "--image", image.fileName(), "--mode", "UCODE",
-                              "--inputs", fixture.startsWith("mux_") ? muxInputs.join(",")
+                              "--inputs", fixture == "filter" ? QString("1,1,1,0,0,0") : fixture.startsWith("mux_") ? muxInputs.join(",")
                                                                       : QString("0,0,1,1,0,0,3,3,0,2,0")});
         QVERIFY(server.waitForStarted());
         QVERIFY(server.waitForReadyRead(5000));
@@ -256,7 +293,15 @@ private slots:
         });
         QVERIFY(session.connectTo("tcp://" + address.captured(), {}, debug));
         QTRY_VERIFY(session.symbolsAvailable());
-        if (fixture == "fault") {
+        if (fixture == "filter") {
+            for (int i = 0; i < 6; ++i) {
+                session.control("step");
+                QTRY_COMPARE(session.snapshotTick(), quint64(i+1));
+                QCOMPARE(values.value("FILTERED").toBool(), i >= 2 && i < 5);
+                QCOMPARE(values.value("DIRECT").toBool(), i < 3);
+            }
+            QVERIFY(errors.isEmpty());
+        } else if (fixture == "fault") {
             session.control("step");
             QTRY_COMPARE(session.snapshotTick(), 1u);
             session.control("step");

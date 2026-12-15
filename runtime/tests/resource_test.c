@@ -66,6 +66,76 @@ static void test_limits(void)
     step(30, 0, 0);
 }
 
+static bool test_filter(uint8_t *private_state, bool input, uint32_t pt, uint32_t now)
+{
+    assert(pt == 20 && now == 10 && *private_state == 0);
+    ++*private_state;
+    return input;
+}
+
+static void test_firmware(void)
+{
+    /* Independent v17 fixture, one filter, 20 ms debounce, Q0 via M0. */
+    uint8_t blob[100] = {'T','Z','R','S',1,17,10,0,100,0,0,0,1,1,0,0,12,
+        [63]=1, [72]=1, 1,128,1,1,2,1,6,0, 1,0,30,0,20,0,0,0,8,16,1,16,8,8,255};
+    seal(blob, sizeof blob);
+    const TzFirmwareRegistry *catalog = tz_firmware_default();
+    assert(catalog->count && catalog->blocks[0].id == 0x8001);
+    TzFirmwareError error;
+    assert(tz_resource_load(&vm, blob, sizeof blob, 1, 1, state, sizeof state) == TZ_RES_OK);
+    step(UINT32_MAX - 14, 1, 0);
+    step(UINT32_MAX - 4, 1, 0);
+    step(5, 1, 1);
+    step(15, 0, 1);
+    step(25, 1, 1);
+    step(35, 0, 1);
+    step(55, 0, 0);
+    uint8_t backup[12];
+    memcpy(backup, state, sizeof backup);
+    TzFirmwareBlock blocks[] = {catalog->blocks[0], catalog->blocks[0]};
+    TzFirmwareRegistry target = {blocks, 0};
+    for (unsigned i = 0; i < 9; ++i) {
+        blocks[0] = catalog->blocks[0];
+        target.count = i == 0 ? 0 : i == 1 ? 2 : 1;
+        switch (i) {
+        case 2: ++blocks[0].version; break;
+        case 3: ++blocks[0].state_bytes; break;
+        case 4: ++blocks[0].input_type; break;
+        case 5: ++blocks[0].preset_type; break;
+        case 6: ++blocks[0].output_type; break;
+        case 7: ++blocks[0].id; break;
+        case 8: blocks[0].call = NULL; break;
+        }
+        assert(tz_resource_load_bound(&vm, blob, sizeof blob, 1, 1, state, sizeof state,
+                                      &target, &error) == TZ_RES_FIRMWARE);
+        assert(error.id == 0x8001 && error.version == 1 && !strcmp(error.name, "TZ_DI_FILTER"));
+        assert(vm.registry == catalog && !memcmp(state, backup, sizeof backup));
+    }
+    blocks[0] = catalog->blocks[0];
+    blocks[0].call = test_filter;
+    assert(tz_resource_load_bound(&vm, blob, sizeof blob, 1, 1, state, sizeof state,
+                                  &target, &error) == TZ_RES_OK);
+    step(10, 1, 1);
+    tz_resource_reset(&vm);
+    step(10, 1, 1);
+    const uint8_t mutations[][2] = {
+        {5,16}, {72,0}, {72,33}, {73,2}, {74,0}, {75,0}, {76,2}, {77,1}, {78,2},
+        {79,5}, {80,1}, {84,1}, {88,128}, {16,11}
+    };
+    for (size_t i = 0; i < sizeof mutations / sizeof mutations[0]; ++i) {
+        memcpy(image, blob, sizeof blob);
+        image[mutations[i][0]] = mutations[i][1];
+        seal(image, sizeof blob);
+        assert(load(sizeof blob) != TZ_RES_OK);
+    }
+    for (size_t size = 76; size < sizeof blob; ++size) {
+        memcpy(image, blob, size);
+        seal(image, size);
+        assert(load(size) != TZ_RES_OK);
+    }
+    assert(load(make_image(latch, sizeof latch)) == TZ_RES_OK);
+}
+
 static void test_execution(void)
 {
     TzExecution e = {0};
@@ -234,6 +304,7 @@ static void test_boolean(void)
 int main(void)
 {
     test_limits();
+    test_firmware();
     test_execution();
     test_edits();
     test_scans();

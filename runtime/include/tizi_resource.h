@@ -7,6 +7,7 @@
 
 #define TZ_RESOURCE_MAGIC "TZRS"
 #define TZ_RESOURCE_FORMAT 1u
+#define TZ_PORTABLE_INSTRUCTION_VERSION 16u
 #define TZ_RESOURCE_HEADER 20u
 /* Format ceilings. Device budgets are independent and can be smaller. */
 #define TZ_RESOURCE_LEGACY_IMAGE 4096u
@@ -54,7 +55,29 @@ typedef struct {
     TzOverride entries[TZ_FORCE_MAX];
 } TzForces;
 
+/* Host-owned, immutable for the loaded resource lifetime. The v17 ABI
+ * takes BOOL and TIME (ms), returns BOOL, and owns one private state slice. */
+enum { TZ_FW_BOOL = 1, TZ_FW_TIME = 2, TZ_FW_MAX = 32, TZ_FW_DESCRIPTOR = 8 };
 typedef struct {
+    uint16_t id;
+    const char *name;
+    uint8_t version, input_type, preset_type, output_type, state_bytes;
+    bool (*call)(uint8_t *state, bool input, uint32_t preset_ms, uint32_t now_ms);
+} TzFirmwareBlock;
+typedef struct TzFirmwareRegistry {
+    const TzFirmwareBlock *blocks;
+    size_t count;
+} TzFirmwareRegistry;
+typedef struct {
+    const char *name;
+    uint16_t id;
+    uint8_t version;
+} TzFirmwareError;
+const TzFirmwareRegistry *tz_firmware_default(void);
+
+typedef struct {
+    const TzFirmwareRegistry *registry;
+    const uint8_t *firmware; /* instance count followed by validated descriptors */
     TzForces *forces; /* optional caller-owned table, zero-initialized after load */
     const uint8_t *code;
     const uint8_t *retain; /* NULL unless the image selects RETAIN slots */
@@ -104,7 +127,7 @@ bool tz_resource_execute(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
 
 typedef enum {
     TZ_RES_OK, TZ_RES_FORMAT, TZ_RES_VERSION, TZ_RES_CRC,
-    TZ_RES_CAPACITY, TZ_RES_CODE
+    TZ_RES_CAPACITY, TZ_RES_CODE, TZ_RES_FIRMWARE
 } TzResourceResult;
 
 /* Query the linked VM, including builds without libm. */
@@ -115,6 +138,12 @@ uint8_t tz_resource_instruction_version(void);
 TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t size,
                                   uint8_t di_count, uint8_t do_count,
                                   uint8_t *state, size_t capacity);
+/* An empty registry permits only portable instructions. A rejected
+ * dependency leaves the previous resource and state buffer untouched. */
+TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, size_t size,
+                                        uint8_t di_count, uint8_t do_count,
+                                        uint8_t *state, size_t capacity,
+                                        const TzFirmwareRegistry *registry, TzFirmwareError *missing);
 void tz_resource_reset(TzResource *vm);
 /* Request is action, bank, index, then the exact little-endian value (none for release).
  * Reply is the active list of (bank,index) pairs. Call only between scans. */

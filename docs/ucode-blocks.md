@@ -75,7 +75,7 @@ Linux Runtime 通过 [v2 命令 0x35](runtime-v2.md#ucode-在线调试)返回镜
 | 测试 | 内容 |
 |---|---|
 | [resource_blocks](../runtime/tests/resource_blocks.py) | 直接调用仓库中 matiec 的标准块 C 实现作为参照，对比 ST 编译的 6 种功能块，4 组预置值各执行 1024 次扫描，逐次检查 Q、QU、QD、ET、CV。覆盖跳过调用、回绕、零预置、边沿冲突和饱和。另用[双调用测试程序](../runtime/tests/bistable.st)对照 SR、RS 和两种触发器的 1024 次扫描，检查每个调用点的输出、反馈和复位。[选择与数学函数](ucode-functions.md)另有 1024 次逐扫描对照。[MUX 和重复调用](ucode-mux.md)各对照 1024 次 |
-| [resource_cortex_m0](../runtime/tests/cortex_m0/compare.py) | 使用同一份镜像和输入序列，在 x86-64 与 QEMU Cortex-M0 对照 23 × 128 次输出与状态区 CRC32。另测精简 VM 对旧镜像的兼容性和对 v7～v16 的拒绝行为，详见[栈与 Flash 开销](ucode-math.md#cortex-m0-仿真测量) |
+| [resource_cortex_m0](../runtime/tests/cortex_m0/compare.py) | 使用同一份镜像和输入序列，在 x86-64 与 QEMU Cortex-M0 对照 24 × 128 次输出与状态区 CRC32。另测精简 VM 对旧镜像的兼容性和对 v7～v17 的拒绝行为，详见[栈与 Flash 开销](ucode-math.md#cortex-m0-仿真测量) |
 | [resource_extended](../runtime/tests/resource_extended.py) | 校验新旧版本、编造后重新计算 CRC 的非法操作数、槽位冲突和状态区写保护 |
 | [resource_download](../runtime/tests/resource_download.py) 与 Qt 集成 | 检查 Linux 设备快照、故障记录、清零及恢复。编辑器测试覆盖 ST 计数器、LD 计数器构建、定时器监视、SmartSim 日志双击和实际 TCP 故障回读。双稳态 ST 与 LD 工程在 SmartSim 和 Linux Runtime 中重放相同的 11 次扫描，检查实例端口与 LD 线圈 |
 

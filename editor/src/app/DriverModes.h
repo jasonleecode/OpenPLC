@@ -75,7 +75,7 @@ inline QString preferred(const QJsonObject& driver)
     const auto modes = supported(driver);
     const auto config = compiler(driver, "UCODE");
     const auto limits = UcodeTarget::fromDriver(config);
-    if (modes.contains("UCODE") && config["max_instruction_version"].toInt() >= tz_resource_instruction_version()
+    if (modes.contains("UCODE") && config["max_instruction_version"].toInt() >= int(TZ_PORTABLE_INSTRUCTION_VERSION)
         && limits.imageLimit() >= int(TZ_RESOURCE_MAX_IMAGE) && limits.stateLimit() >= int(TZ_RESOURCE_MAX_STATE))
         return "UCODE";
     if (modes.contains("NCC")) return "NCC";

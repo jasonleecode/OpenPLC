@@ -1487,7 +1487,12 @@ bool PlcOpenViewer::selectElement(int localId)
     return true;
 }
 
-void PlcOpenViewer::setOnlineValues(const QMap<QString,QVariant>& values) {m_onlineValues=values;update();}
+void PlcOpenViewer::setOnlineValues(const QMap<QString,QVariant>& values)
+{
+    if (m_onlineValues == values) return;
+    m_onlineValues = values;
+    update();
+}
 void PlcOpenViewer::paintOnline(QPainter* painter) const {
     if(m_onlineValues.isEmpty())return;
     painter->save();QPen pen(QColor("#16a34a"),3);pen.setCosmetic(true);

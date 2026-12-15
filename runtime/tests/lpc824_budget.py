@@ -50,7 +50,7 @@ def measure(work):
                 *["-Wl,-u," + name for name in roots + ["vm", "state"] + (["forces"] if edits else [])],
                 *objects, "reserve.c", "core/resource.c",
                 *(["-DTZ_RESOURCE_NO_MATH"] if compact else ["-lm"]), "-lgcc", "-o", "estimate.elf")
-            report("NCC + " + ("v6" if compact else "v16") + (" + edits" if edits else ""), "estimate.elf")
+            report("NCC + " + ("v6" if compact else "v17") + (" + edits" if edits else ""), "estimate.elf")
 
 
 if __name__ == "__main__":

@@ -409,9 +409,25 @@ def run(binary, root):
         hello, caps = c.hello(), c.call(0x13)
         assert len(hello) == len(caps) == 16 and hello[0] & MODE and caps[5] & 0x18 == 0x18
         assert struct.unpack_from("<I", hello, 3)[0] == 1048576
-        limits = struct.pack("<BBBBII", 1, 1, 1, 16, 65536, 8192)
+        limits = struct.pack("<BBBBII", 1, 1, 1, 17, 65536, 8192)
         assert c.call(0x36) == limits and c.status()[0] == 4
         c.call(0x36, b"x", status=1)
+        assert c.call(0x3b) == struct.pack("<H5B", 0x8001, 1, 1, 2, 1, 6)
+        c.call(0x3b, b"x", status=1)
+        filtered = assemble("LD I0\nTZ_DI_FILTER DEB 20\nST Q0\nEND")
+        c.download(filtered, MODE)
+        for expected in (0, 0, 1):
+            c.call(0x25, bytes([1]))
+            assert c.call(0x12)[1] == expected
+        # A non-Qt client can omit negotiation. Reject the mismatched ABI
+        # even with valid CRCs and keep the installed program recoverable.
+        bad = bytearray(filtered)
+        bad[75] = 2
+        struct.pack_into("<I", bad, len(bad)-4, zlib.crc32(bad[:-4]))
+        c.call(0x40, struct.pack("<BII", MODE, len(bad), zlib.crc32(bad)))
+        c.call(0x41, bytes(4) + bad)
+        c.call(0x42, status=8)
+        assert (store / "program.bin").read_bytes() == filtered
         c.call(0x40, struct.pack("<BII", 9, 43, 0), status=2)
         c.call(0x40, struct.pack("<BII", MODE, 65537, 0), status=10)
         for n in (-1, -2147483648):

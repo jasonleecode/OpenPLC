@@ -9,7 +9,7 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 
-from tizi_resource import (Assembler, bank_name, capacity, BANKS, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, EXT_INTS, INTEGERS, UNSIGNED, MAX_IMAGE, MAX_STATE, LEGACY_IMAGE, LEGACY_STATE,
+from tizi_resource import (Assembler, FIRMWARE, bank_name, capacity, BANKS, BIT_BANKS, BIT_OPS, CONVERSIONS, CRC_BYTES, EXT_INTS, INTEGERS, UNSIGNED, MAX_IMAGE, MAX_STATE, LEGACY_IMAGE, LEGACY_STATE,
                            LEGACY_GROUPS, HIGH_MASK_BYTES, WIDE_MASK_BYTES, WIDE_TYPES, REAL_MATH, SHIFT_OPS, SHIFT_TYPES, SLOT_BYTES, real_bytes)
 
 TOKEN = re.compile(r"'(?:\$[^\n]|[^'$\n])*'|"
@@ -27,7 +27,8 @@ COUNTER_INPUTS = {"CTU": ("CU", "R"), "CTD": ("CD", "LD"), "CTUD": ("CU", "CD", 
 # The first input is combined with the previous Q1, then the dominant input.
 BISTABLE_INPUTS = {"SR": ("R", "S1"), "RS": ("S", "R1")}
 BLOCK = {"TON": "T", "TOF": "T", "TP": "T", "R_TRIG": "E", "F_TRIG": "E",
-         **dict.fromkeys(COUNTER_INPUTS, "C"), **dict.fromkeys(BISTABLE_INPUTS, "M")}
+         **dict.fromkeys(COUNTER_INPUTS, "C"), **dict.fromkeys(BISTABLE_INPUTS, "M"),
+         **dict.fromkeys(FIRMWARE, "FW")}
 ARITHMETIC = ("ADD", "SUB", "MUL", "DIV", "MOD")
 COMPARISONS = ("EQ", "NE", "GT", "GE", "LT", "LE")
 FUNCTION_INPUTS = {**dict.fromkeys((*CONVERSIONS, *REAL_MATH), ("IN",)), "TRUNC": ("IN",),
@@ -280,7 +281,8 @@ class Frontend:
             if name.text in self.symbols:
                 raise name.error(f"duplicate variable {name.text}")
             if kind in BLOCK:
-                addr = self.allocate(BLOCK[kind], name)
+                # Private extension state is allocated once at its first call.
+                addr = name.text if kind in FIRMWARE else self.allocate(BLOCK[kind], name)
                 for port in boolean_ports(kind):
                     # The bistable's only state is its output bit.
                     output = addr if kind in BISTABLE_INPUTS else self.allocate("M", name)
@@ -528,7 +530,7 @@ class Frontend:
             self.take(")")
             preset = ""
             controls = ()
-            if BLOCK[kind] == "T":
+            if BLOCK[kind] in ("T", "FW"):
                 if set(args) != {"IN", "PT"} or not args["PT"].op.startswith("TIME:"):
                     raise t.error(f"{kind} requires IN and literal PT")
                 preset = args["PT"].op.split(":")[1]
@@ -597,8 +599,9 @@ class Frontend:
 
 
 class Backend:
-    def __init__(self, frontend, project):
+    def __init__(self, frontend, project, firmware):
         self.src = frontend
+        self.firmware = firmware
         self.il_origin = None
         self.asm = Assembler()
         self.asm.slot_initial = frontend.slot_initial
@@ -641,7 +644,7 @@ class Backend:
         for stmt in frontend.ir:
             if not stmt.preset:
                 continue
-            pin = stmt.token.text + (".PT" if BLOCK[stmt.op] == "T" else ".PV")
+            pin = stmt.token.text + (".PT" if BLOCK[stmt.op] in ("T", "FW") else ".PV")
             if pin in seen and pin not in self.live_presets:
                 kind, _ = frontend.presets.pop(pin)
                 slot = frontend.allocate(BANK[kind], stmt.token)
@@ -845,8 +848,13 @@ class Backend:
         return probes
 
     def emit_block(self, stmt):
+        if stmt.op in FIRMWARE:
+            expected = FIRMWARE[stmt.op]
+            if self.firmware.get(stmt.op) != expected:
+                raise stmt.token.error(f"{stmt.op} (0x{expected['id']:04X}) requires firmware ABI v{expected['version']} "
+                                       f"(BOOL, TIME) -> BOOL, {expected['state_bytes']} state bytes")
         if stmt.preset:
-            pin = stmt.token.text + (".PT" if BLOCK[stmt.op] == "T" else ".PV")
+            pin = stmt.token.text + (".PT" if BLOCK[stmt.op] in ("T", "FW") else ".PV")
             if pin in self.live_presets:
                 kind, slot = self.live_presets[pin]
                 self.emit("LD", kind + ":" + stmt.preset)
@@ -876,6 +884,8 @@ class Backend:
         else:
             if BLOCK[stmt.op] == "T":
                 self.emit(stmt.op + "_ET", stmt.dest, stmt.preset, self.src.symbols[name + ".ET"][1])
+            elif stmt.op in FIRMWARE:
+                self.emit(stmt.op, stmt.dest, stmt.preset)
             elif stmt.op in COUNTER_INPUTS:
                 self.emit(stmt.op, stmt.dest, *controls, stmt.preset)
             else:
@@ -950,6 +960,7 @@ class Backend:
                 elif bank in SLOT_BYTES:
                     storage[role] += SLOT_BYTES[bank]
         fixed += layout.get("extra_m", {}).get("bytes", 0)
+        storage["instances"] += asm.firmware_bytes
         if fixed + sum(storage.values()) != size:
             raise ValueError("inconsistent UCODE slot accounting")
         state = dict(used_bytes=size, limit_bytes=budget, free_bytes=budget - size,
@@ -984,7 +995,7 @@ def needs_linking(source):
 
 
 def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STATE, instruction_limit=255,
-               partition_bytes=None, reserved_bytes=0, project=""):
+               partition_bytes=None, reserved_bytes=0, project="", firmware=None):
     if not 1 <= instruction_limit <= 255:
         raise ValueError("instruction limit must be in 1..255")
     if reserved_bytes < 0 or (partition_bytes is None and reserved_bytes) or (
@@ -999,7 +1010,9 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
     front.parse()
     if linked:
         front.values.lower(front)
-    backend = Backend(front, project)
+    if firmware is not None and not isinstance(firmware, dict):
+        raise ValueError("expected a firmware block registry")
+    backend = Backend(front, project, firmware or {})
     backend.build()
     if instruction_limit < 14:
         image_limit = min(LEGACY_IMAGE, image_limit)
@@ -1031,6 +1044,9 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
                     sha256=hashlib.sha256(image).hexdigest(), image_bytes=len(image), memory=memory,
                     state_bytes=int.from_bytes(image[16:18], "little"), symbols=front.symbols, locations=front.addresses,
                     instructions=backend.mapping, probes=backend.graph_probes(), presets=front.presets)
+    if backend.asm.firmware:
+        metadata["firmware"] = [dict(entry, instance=front.paths.get(key, key))
+                                for key, entry in backend.asm.firmware.items()]
     if backend.array_bounds:
         metadata["array_bounds"] = backend.array_bounds
     if linked:
@@ -1045,6 +1061,7 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
+    cli.add_argument("--firmware", type=json.loads, default={}, help="target firmware_blocks JSON object")
     cli.add_argument("--project", default="", help="stable project name for RETAIN isolation")
     cli.add_argument("-o", "--output", type=Path, required=True)
     for key, limit in (("di", 4), ("do", 4), ("image_limit", MAX_IMAGE), ("state_limit", MAX_STATE),
@@ -1057,7 +1074,7 @@ def main():
             raise ValueError("expected a separate .tzr output file")
         image, metadata = compile_st(args.source.read_text(encoding="utf-8"), di=args.di, do=args.do,
                                      image_limit=args.image_limit, state_limit=args.state_limit,
-                                     instruction_limit=args.instruction_limit, project=args.project,
+                                     instruction_limit=args.instruction_limit, project=args.project, firmware=args.firmware,
                                      partition_bytes=args.partition_bytes, reserved_bytes=args.reserved_bytes)
         with TemporaryDirectory(dir=target.parent) as tmp:
             binary = Path(tmp) / target.name

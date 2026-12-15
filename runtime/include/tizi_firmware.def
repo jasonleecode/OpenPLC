@@ -1,0 +1,2 @@
+/* Stable ID, IEC name, ABI, IN, PT, Q, private bytes, implementation. */
+TZ_FIRMWARE_BLOCK(32769, TZ_DI_FILTER, 1, BOOL, TIME, BOOL, 6, di_filter)

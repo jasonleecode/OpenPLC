@@ -78,7 +78,7 @@ private:
     void configureExecution(const QByteArray& request);
     void publishExecution();
     void editUcode(int action, const QString& name, const QVariant& value = {});
-    void publishUcode();
+    void publishUcode(bool completedScan = false);
     bool ensureSimulator();
     QByteArray fingerprint() const;
     bool checkProgram();

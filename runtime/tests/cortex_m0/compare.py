@@ -7,7 +7,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 RUNTIME = HERE.parents[1]
 sys.path.insert(0, str(RUNTIME.parent / "tools"))
-from tizi_resource import assemble
+from tizi_resource import assemble, FIRMWARE
 from tizi_ucode import compile_st
 
 
@@ -26,10 +26,10 @@ def compare(native, tmp, compiler="arm-none-eabi-gcc", emulator="qemu-system-arm
              f"static const uint32_t first_ms = {first}u;"]
     cases = []
     paths = sorted((RUNTIME / "examples").glob("*.tzil"))
-    paths.extend(HERE.parent / name for name in ("bistable.st", "functions.st", "mux.st", "repeated.st", "real.st", "math.st", "bits.st", "retain.st", "shifts.st", "mod.st", "integers.st", "scheduled.st", "large.st", "wide.st", "compound.st", "values.st", "loops.st"))
+    paths.extend(HERE.parent / name for name in ("bistable.st", "functions.st", "mux.st", "repeated.st", "real.st", "math.st", "bits.st", "retain.st", "shifts.st", "mod.st", "integers.st", "scheduled.st", "large.st", "wide.st", "compound.st", "values.st", "loops.st", "firmware.st"))
     for k, path in enumerate(paths):
         source = path.read_text()
-        blob = compile_st(source, di=8, do=8)[0] if path.suffix == ".st" else assemble(source)
+        blob = compile_st(source, di=8, do=8, firmware=FIRMWARE)[0] if path.suffix == ".st" else assemble(source)
         resource = tmp / path.with_suffix(".tzr").name
         resource.write_bytes(blob)
         option = "--warm-trace" if path.name in ("retain.st", "integers.st", "large.st", "wide.st", "compound.st", "values.st") else "--state-crc"
@@ -60,7 +60,7 @@ def run_cortex(tmp, compiler, emulator, math_enabled):
                           "-semihosting-config", "enable=on,target=native", "-kernel", elf],
                          check=True, timeout=10, capture_output=True, text=True)
     assert "verified all outputs" in emu.stderr, emu
-    print("Full VM" if math_enabled else "Compact VM (v7-v16 rejected)")
+    print("Full VM" if math_enabled else "Compact VM (v7-v17 rejected)")
     print(emu.stderr.replace("\0", ""), end="")
 
 

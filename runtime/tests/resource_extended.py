@@ -24,6 +24,16 @@ def run(probe, path):
         actual = [int(v) for v in result.stdout.split()]
         assert (result.returncode, actual) == (status, expected), (result, expected, blob.hex())
 
+    # Filter both edges across clock wrap. The two instances have disjoint
+    # private memory and the direct one uses a zero preset.
+    image = assemble("LD I0\nTZ_DI_FILTER SLOW 20\nST Q0\nLD I0\nTZ_DI_FILTER FAST 0\nST Q1\nEND")
+    trace(image, [1, 0, 1, 1, 1, 0, 1, 0, 0, 0], [2, 0, 2, 2, 3, 1, 3, 1, 1, 0], start=2**32-35)
+    # No scan-side callback while the branch is skipped. Repeated calls
+    # in a single scan use the same state and logical timestamp.
+    image = assemble("LD I1\nIF\nLD I0\nTZ_DI_FILTER A 20\nTZ_DI_FILTER B 0\nST Q0\n"
+                     "LD I0\nTZ_DI_FILTER A 20\nST Q1\nEND_IF\nEND")
+    trace(image, [3, 0, 3, 2, 2, 2], [0, 0, 3, 3, 3, 0])
+
     # A store or a set/reset is a side effect, not another load.
     def logic(body, declarations="", library=""):
         return compile_st(f"""{library}

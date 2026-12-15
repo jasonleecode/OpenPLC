@@ -46,6 +46,7 @@
   - [x] R6s 交叉编译 LPC824 NCC 固件并[测量加入 VM 的链接开销](../docs/ucode-lpc824-budget.md)。
   - [x] R6t 在 SmartSim 和 Linux Runtime 接入 [ST 和 IL 行断点、单指令与扫描条件暂停](../docs/ucode-online.md)。
   - [x] R6u 验证条件断点、分页暂停快照、复杂 IL 的指令位置与多层调用栈。
+  - [x] R6v 完成 [UCODE v17 固件功能块](../docs/ucode-firmware.md)注册、驱动声明、依赖校验和双实例滤波测试。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
 
 ## 既有任务与复核基线

@@ -122,6 +122,7 @@ private:
 
     // ---- 窗口标题 ----
     void updateWindowTitle();
+    void updateProjectPath();
     void updateConnectionText();
     QStringList recentProjectPaths() const;
     void addRecentProject(const QString& path);
@@ -200,6 +201,7 @@ private:
     QString         m_plcUri;               // e.g. "PYRO://localhost:61131"
 
     // 状态栏永久控件
+    QLabel* m_projectPath = nullptr;
     QLabel* m_connLed      = nullptr;       // 连接状态 LED
     QLabel* m_connLabel    = nullptr;       // 连接状态文字
     QLabel* m_stateLed     = nullptr;       // 运行状态 LED

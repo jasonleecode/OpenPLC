@@ -5,7 +5,7 @@
 #define TZ_INSTRUCTION_VERSION 6
 #else
 #include <math.h>
-#define TZ_INSTRUCTION_VERSION 16
+#define TZ_INSTRUCTION_VERSION 17
 _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024, "UCODE LREAL requires binary64");
 #endif
 
@@ -15,7 +15,7 @@ _Static_assert(sizeof(float) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT
 enum {
     LD = 1, LDN, AND, ANDN, OR, ORN, XOR, ST, NOT, TON, TOF, TP,
     R_TRIG, F_TRIG, CTU, CTD, IF, ELSE, END_IF,
-    TON_ET, TOF_ET, TP_ET, CTUD, SELECT_BIT, MUX_BIT, LOOP, END_LOOP, BREAK_IF, CHECK_STEP,
+    TON_ET, TOF_ET, TP_ET, CTUD, SELECT_BIT, MUX_BIT, LOOP, END_LOOP, BREAK_IF, CHECK_STEP, FIRMWARE_CALL,
     LOAD = 32, STORE, ADD, SUB, MUL, DIV, EQ, NE, LT, LE, GT, GE,
     MIN_VALUE, MAX_VALUE, ABS_INT, ABS_DINT, SELECT_VALUE, LIMIT_VALUE, MUX_VALUE,
     ABS_REAL, INT_TO_REAL, DINT_TO_REAL, REAL_TO_INT, REAL_TO_DINT, INT_TO_DINT, DINT_TO_INT,
@@ -152,6 +152,49 @@ static uint8_t number_type(const TzResource *vm, uint8_t version, uint8_t op, ui
     return (uint8_t)bank;
 }
 
+#if TZ_INSTRUCTION_VERSION >= 17
+/* Both transitions must stay stable for PT. Use the scan clock, including
+ * skipped cycles, and unsigned subtraction across its 32-bit wrap. */
+static bool di_filter(uint8_t *s, bool input, uint32_t pt, uint32_t now)
+{
+    if (s[0] != input) {
+        s[0] = input;
+        tz_p32(s + 2, now);
+    }
+    if ((uint32_t)(now - tz_u32(s + 2)) >= pt) s[1] = input;
+    return s[1] != 0;
+}
+
+#define TZ_FIRMWARE_BLOCK(id, name, version, in, pt, out, size, impl) \
+    {id, #name, version, TZ_FW_##in, TZ_FW_##pt, TZ_FW_##out, size, impl},
+static const TzFirmwareBlock builtins[] = {
+#include "tizi_firmware.def"
+};
+#undef TZ_FIRMWARE_BLOCK
+static const TzFirmwareRegistry defaults = {builtins, sizeof builtins / sizeof *builtins};
+
+static const TzFirmwareBlock *binding(const TzFirmwareRegistry *registry, const uint8_t *d)
+{
+    if (!registry || !registry->blocks) return NULL;
+    const TzFirmwareBlock *result = NULL;
+    for (size_t i = 0; i < registry->count; ++i) {
+        const TzFirmwareBlock *b = registry->blocks + i;
+        if (b->id != tz_u16(d) || b->version != d[2]) continue;
+        if (result || !b->call || b->input_type != d[3] || b->preset_type != d[4] ||
+            b->output_type != d[5] || b->state_bytes != d[6]) return NULL;
+        result = b;
+    }
+    return result;
+}
+#else
+static const TzFirmwareRegistry defaults = {NULL, 0};
+#endif
+
+const TzFirmwareRegistry *tz_firmware_default(void)
+{
+    return &defaults;
+}
+
 /* Validate all paths in a single pass. Each skip must land immediately
  * after its paired delimiter. Neither arm may inherit a stale accumulator. */
 static bool valid_code(const TzResource *vm, uint8_t version,
@@ -182,6 +225,14 @@ static bool valid_code(const TzResource *vm, uint8_t version,
                 if (elapsed[i] & time_writes[i]) return false;
             return !depth && p == end;
         }
+#if TZ_INSTRUCTION_VERSION >= 17
+        if (op == FIRMWARE_CALL) {
+            if (version < 17 || !vm->firmware || end - p < 5 || *p >= vm->firmware[0] ||
+                type != BOOLEAN || tz_u32(p + 1) > INT32_MAX) return false;
+            p += 5;
+            continue;
+        }
+#endif
         if (version == 1 && op > TON) return false;
         if (version < 3 && op >= TON_ET && op <= CTUD) return false;
         if (version < 4 && (op == SELECT_BIT || op > GE)) return false;
@@ -386,6 +437,15 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
                                   uint8_t di_count, uint8_t do_count,
                                   uint8_t *state, size_t capacity)
 {
+    return tz_resource_load_bound(vm, image, size, di_count, do_count, state, capacity, &defaults, NULL);
+}
+
+TzResourceResult tz_resource_load_bound(TzResource *vm, const uint8_t *image, size_t size,
+                                        uint8_t di_count, uint8_t do_count,
+                                        uint8_t *state, size_t capacity,
+                                        const TzFirmwareRegistry *registry, TzFirmwareError *missing)
+{
+    if (missing) *missing = (TzFirmwareError){0};
     if (!vm || !image || !state || size < TZ_RESOURCE_HEADER + 4 || size > TZ_RESOURCE_MAX_IMAGE ||
         memcmp(image, TZ_RESOURCE_MAGIC, 4) || tz_u32(image + 8) != size) return TZ_RES_FORMAT;
     if (tz_crc(image, size - 4) != tz_u32(image + size - 4)) return TZ_RES_CRC;
@@ -470,6 +530,36 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
     }
     if (!candidate.period_ms || candidate.inputs > 8 || candidate.outputs > 8) return TZ_RES_FORMAT;
     unsigned offset = timer_start(&candidate) + 4u * candidate.timers;
+#if TZ_INSTRUCTION_VERSION >= 17
+    if (image[5] >= 17) {
+        if (!candidate.code_size) return TZ_RES_FORMAT;
+        unsigned count = candidate.code[0], bytes = 1 + count * TZ_FW_DESCRIPTOR;
+        if (!count || count > TZ_FW_MAX || bytes > candidate.code_size) return TZ_RES_FORMAT;
+        candidate.firmware = candidate.code;
+        candidate.registry = registry;
+        unsigned used = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const uint8_t *d = candidate.firmware + 1 + i * TZ_FW_DESCRIPTOR;
+            if (tz_u16(d) < 0x8000 || !d[2] || d[7] != used) return TZ_RES_FORMAT;
+            if (d[3] != TZ_FW_BOOL || d[4] != TZ_FW_TIME || d[5] != TZ_FW_BOOL || !binding(registry, d)) {
+                if (missing) {
+                    missing->id = tz_u16(d);
+                    missing->version = d[2];
+                    for (size_t j = 0; j < defaults.count; ++j)
+                        if (defaults.blocks[j].id == missing->id) missing->name = defaults.blocks[j].name;
+                }
+                return TZ_RES_FIRMWARE;
+            }
+            used += d[6];
+            if (used > UINT8_MAX) return TZ_RES_FORMAT;
+        }
+        candidate.code += bytes;
+        candidate.code_size -= bytes;
+        offset += used;
+    }
+#else
+    (void)registry;
+#endif
     if (extended) offset += flag_bytes(candidate.edges) + flag_bytes(candidate.counters) + 2u * candidate.counters;
     for (unsigned i = 0; i < TZ_RESOURCE_BANKS; ++i) {
         if (image[5] < 13 && candidate.slot_counts[i] > 8) return TZ_RES_FORMAT;
@@ -1165,6 +1255,16 @@ static bool run_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
 #endif
         --remaining;
         uint8_t op = *p++;
+#if TZ_INSTRUCTION_VERSION >= 17
+        if (op == FIRMWARE_CALL) {
+            const uint8_t *d = vm->firmware + 1 + *p++ * TZ_FW_DESCRIPTOR;
+            const TzFirmwareBlock *block = binding(vm->registry, d);
+            uint8_t *private_state = history + flag_bytes(vm->edges) + flag_bytes(vm->counters) + d[7];
+            acc = block->call(private_state, acc != 0, tz_u32(p), logical_ms);
+            p += 4;
+            continue;
+        }
+#endif
 #if TZ_INSTRUCTION_VERSION >= 16
         if (op >= LOOP && op <= CHECK_STEP) {
             if (op == CHECK_STEP) {

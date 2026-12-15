@@ -7,6 +7,29 @@ import re
 import struct
 import zlib
 
+def firmware_catalog():
+    """Read the same explicit IDs and signatures compiled into the C VM."""
+    path = Path(__file__).resolve().with_name("tizi_firmware.def")
+    if not path.exists():
+        path = path.parent.parent / "runtime/include/tizi_firmware.def"
+    catalog = {}
+    ids = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("TZ_FIRMWARE_BLOCK("):
+            continue
+        number, name, version, signal, preset, output, size, _ = (
+            word.strip() for word in line.partition("(")[2].removesuffix(")").split(","))
+        if (name in catalog or int(number) in ids or not 0x8000 <= int(number) <= 65535 or
+                not 1 <= int(version) <= 255 or not 0 <= int(size) <= 255 or
+                (signal, preset, output) != ("BOOL", "TIME", "BOOL")):
+            raise ValueError(f"invalid firmware descriptor: {name}")
+        ids.add(int(number))
+        catalog[name] = dict(id=int(number), version=int(version), inputs=[signal, preset],
+                             output=output, state_bytes=int(size))
+    return catalog
+
+
+FIRMWARE = firmware_catalog()
 OPS = {name: i for i, name in enumerate(
     "LD LDN AND ANDN OR ORN XOR ST NOT TON TOF TP R_TRIG F_TRIG CTU CTD IF ELSE END_IF TON_ET TOF_ET TP_ET CTUD".split(), 1)}
 LOOP_OPS = {"LOOP": 26, "END_LOOP": 27, "BREAK_IF": 28, "CHECK_STEP": 29}
@@ -105,6 +128,8 @@ class Assembler:
         self.literal_bytes = 0
         self.count = dict.fromkeys(("I", "Q", "M", "T", "E", "C", *BANKS), 0)
         self.instances = {}
+        self.firmware = {}
+        self.firmware_bytes = 0
         self.time_writes = set()
         self.branches = []
         self.loop_exits = []
@@ -320,6 +345,25 @@ class Assembler:
         self.acc = None
 
     def instruction(self, op, *args):
+        if not self.ended and op in FIRMWARE:
+            self.require("BOOL")
+            if (len(args) != 2 or not re.fullmatch("[A-Z_][A-Z0-9_]*", args[0]) or
+                    not re.fullmatch("[0-9]{1,10}", args[1]) or int(args[1]) > 0x7fffffff):
+                raise ValueError(f"{op} expects an instance and PT in 0..2147483647 ms")
+            self.require_version(17)
+            instance = args[0]
+            if instance not in self.firmware:
+                spec = FIRMWARE[op]
+                if len(self.firmware) >= 32 or self.firmware_bytes + spec["state_bytes"] > 255:
+                    raise ValueError("firmware instance or private state limit exceeded")
+                self.firmware[instance] = dict(spec, name=op, index=len(self.firmware), offset=self.firmware_bytes)
+                self.firmware_bytes += spec["state_bytes"]
+            slot = self.firmware[instance]
+            if slot["name"] != op:
+                raise ValueError(f"incompatible firmware instance {instance}")
+            self.code.extend(struct.pack("<BBI", 30, slot["index"], int(args[1])))
+            self.literal_bytes += 4
+            return
         if not self.ended and self.acc == "LREAL" and op in (*REAL_MATH, "NEG_LREAL"):
             if args:
                 raise ValueError(f"{op} expects 0 operands")
@@ -440,6 +484,8 @@ class Assembler:
         # timer flags and history occupy fixed bytes even when unused.
         sizes = {"Q": 1, "M": 1, "timer_flags": 2 * flag_bytes(self.count["T"]), "T": SLOT_BYTES["T"] * self.count["T"],
                  "history": flag_bytes(self.count["E"]) + flag_bytes(self.count["C"]) if self.version >= 2 else 0}
+        if self.firmware:
+            sizes["firmware"] = self.firmware_bytes
         for bank in ("C", *(BANKS if self.version >= 15 else LEGACY_BANKS if self.version >= 12 else BANKS[:7])):
             sizes[bank] = SLOT_BYTES[bank] * self.count[bank]
         if self.version >= 13:
@@ -455,7 +501,8 @@ class Assembler:
 
     def header_size(self):
         if self.version >= 14:
-            return (72 if self.version >= 15 else 68) + len(self.extra_masks)
+            dependencies = 1 + 8 * len(self.firmware) if self.firmware else 0
+            return (72 if self.version >= 15 else 68) + len(self.extra_masks) + dependencies
         if self.version >= 13:
             return 64
         return HEADER_BYTES + (2 if self.version >= 8 else 0) + (30 if self.version >= 12 else 24 if self.version >= 9 else 0)
@@ -507,6 +554,11 @@ class Assembler:
             header += self.extra_masks
         if self.version >= 15:
             header += bytes(wide[b] for b in WIDE_TYPES.values())
+        if self.firmware:
+            header += bytes([len(self.firmware)])
+            for block in self.firmware.values():
+                header += struct.pack("<H6B", block["id"], block["version"], 1, 2, 1,
+                                      block["state_bytes"], block["offset"])
         body = header + initial + self.code
         return body + struct.pack("<I", zlib.crc32(body))
 

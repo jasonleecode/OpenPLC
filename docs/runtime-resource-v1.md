@@ -2,7 +2,7 @@
 
 2026-12-14。对应[调研方案](infoteam-openpcs-resource-and-ucode.md)和[待办 R1～R3](../todo/todo.md)。UCODE 表示 TiZi 的通用字节码执行模式，Resource 表示承载 UCODE 的资源文件（`.tzr`）。Linux Runtime 在独立工作进程中执行文件内的字节码。格式仍处于实验阶段，与 infoteam 的 `.pcd` 文件不兼容。
 
-> 完整 VM 的容量和快照协议见 [UCODE v14](ucode-capacity.md)，64 位槽和保持记录见 [UCODE v15](ucode-wide.md)，循环指令和扫描保护见 [UCODE v16](ucode-loops.md)。
+> 完整 VM 的容量和快照协议见 [UCODE v14](ucode-capacity.md)，64 位槽和保持记录见 [UCODE v15](ucode-wide.md)，循环指令和扫描保护见 [UCODE v16](ucode-loops.md)，固件接口与实例描述见 [UCODE v17](ucode-firmware.md)。
 
 > 本页记录提交 `3a6a83c` 的基础指令和测量结果。文件头偏移 5 标识指令版本。原布尔资源仍按版本 1 加载。版本 2 加入[数值类型和控制流](runtime-resource-r4.md)，版本 3 扩展[标准功能块](ucode-blocks.md)，版本 4 加入[选择和数学函数](ucode-functions.md)，版本 5 支持[MUX 和功能块重复调用](ucode-mux.md)，版本 6 支持[REAL 与数值转换](ucode-real.md)，在指令流前增加 REAL 初值表。版本 7 支持[浮点数学函数](ucode-math.md)，沿用版本 6 的布局。版本 8 支持[位串与 AT 映射](ucode-bits.md)，在固定头后增加两字节的槽数信息，并扩展初值表。版本 9 支持[保持布局与冷暖启动](ucode-retain.md)，增加 INT、DINT 和 TIME 初值。版本 10 引入[移位和循环移位](ucode-shifts.md)，沿用版本 9 的布局。版本 11 增加[整数余数 MOD](ucode-mod.md)，布局不变。版本 12 加入[四种整数和显式转换](ucode-integers.md)，扩展槽数、保持掩码和初值表。版本 13 加入[扩展寻址](ucode-projects.md#指令-v13-与内存)，供多 POU 和较大工程使用。
 

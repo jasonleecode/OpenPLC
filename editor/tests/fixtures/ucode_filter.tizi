@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Filter" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="RawInput" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Filtered" class="Local" type="BOOL" address="%QX0.0"/>
+      <var name="Direct" class="Local" type="BOOL" address="%QX0.1"/>
+      <var name="SlowFilter" class="Local" type="TZ_DI_FILTER"/>
+      <var name="FastFilter" class="Local" type="TZ_DI_FILTER"/>
+    </variables>
+    <code><![CDATA[SlowFilter(IN := RawInput, PT := T#20ms);
+FastFilter(IN := RawInput, PT := T#0ms);
+Filtered := SlowFilter.Q;
+Direct := FastFilter.Q;]]></code>
+  </pou>
+</TiZiProject>

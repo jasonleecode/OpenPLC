@@ -24,6 +24,7 @@ extern "C" {
 #include <QTextBlock>
 #include <QLineEdit>
 #include <QLabel>
+#include <QStatusBar>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTableWidget>
@@ -174,6 +175,7 @@ private slots:
     void ucodeCompound();
     void ucodeValues();
     void ucodeLoops();
+    void ucodeFirmware();
     void ucodeProjects();
     void ucodeIntegers();
     void ucodeRetain();
@@ -181,6 +183,7 @@ private slots:
     void ucodeMux();
     void smartSimBackends();
     void smartSimConnection();
+    void smartSimRefresh();
     void debugReliability();
     void debugMultipleInstances();
     void sfcValidation();
@@ -188,6 +191,7 @@ private slots:
     void sfcExecution();
     void unsavedChoices();
     void uiDirtyAndSaveFailure();
+    void projectStatusPath();
     void uiTypeDeclarations();
     void uiClosableTabs();
 };
@@ -1777,6 +1781,64 @@ void EditorPersistenceTest::debugMultipleInstances()
     }
 }
 
+void EditorPersistenceTest::smartSimRefresh()
+{
+    QTemporaryDir tmp;
+    const auto path = tmp.filePath("refresh.tizi");
+    auto source = read(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_loops.tizi");
+    QByteArray variables;
+    for (int i = 0; i < 64; ++i)
+        variables += "<var name='Local" + QByteArray::number(i) + "' class='Local' type='INT'/>";
+    source.replace("</variables>", variables + "</variables>");
+    write(path, source);
+    MainWindow w;
+    w.show();
+    QVERIFY(w.m_projectManager->openProject(path));
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    QVERIFY(sim->stepProgram());
+    const auto values = w.m_lastDebugValues;
+    QVERIFY(values.size() >= 64);
+    auto* table = w.m_debuggerTable;
+    table->selectRow(3);
+    const auto selected = w.selectedDebuggerVariable();
+    QSignalSpy changed(table->model(), &QAbstractItemModel::dataChanged);
+    w.updateDebuggerValues(values);
+    QVERIFY(changed.isEmpty());
+    auto forced = values;
+    forced[3].forced = true;
+    w.updateDebuggerValues(forced);
+    QVERIFY(!changed.isEmpty());
+    QVERIFY(table->item(3, 2)->background().style() != Qt::NoBrush);
+    w.updateDebuggerValues(values);
+    QCOMPARE(table->item(3, 2)->background().style(), Qt::NoBrush);
+    QCOMPARE(w.selectedDebuggerVariable(), selected);
+
+    sim->setTraceVariables({"MAIN_INSTANCE.TOTAL"});
+    QSignalSpy refreshes(sim, &SmartSimWidget::debugValuesChanged);
+    QSignalSpy history(sim, &SmartSimWidget::traceUpdated);
+    QVERIFY(sim->runProgram());
+    QTRY_VERIFY(history.size() >= 3);
+    sim->pauseProgram();
+    const auto trace = history.last().first().toJsonArray();
+    QVERIFY(trace.size() > refreshes.size());
+    for (int i = 0; i < trace.size(); ++i) {
+        const auto sample = trace[i].toObject();
+        QCOMPARE(sample["timeNs"].toString(), QString::number((i + 2) * 10000000LL));
+        const auto variable = sample["vars"].toArray().first().toObject();
+        QCOMPARE(variable["name"].toString(), QString("MAIN_INSTANCE.TOTAL"));
+        QCOMPARE(variable["value"].toInt(), 10);
+    }
+    const int count = refreshes.size();
+    QVERIFY(sim->stepProgram());
+    QCOMPARE(refreshes.size(), count + 1);
+    QCOMPARE(history.last().first().toJsonArray().size(), trace.size() + 1);
+}
+
 void EditorPersistenceTest::smartSimConnection()
 {
     QTemporaryDir dir; QVERIFY(dir.isValid());
@@ -2343,6 +2405,41 @@ void EditorPersistenceTest::unsavedChoices()
     current->findPou("target")->code = "(* latest edit *)";
     chooseMessage(QMessageBox::Save); QVERIFY(manager.openProject(target));
     QCOMPARE(current->findPou("target")->code, QString("(* latest edit *)"));
+}
+
+void EditorPersistenceTest::projectStatusPath()
+{
+    QTemporaryDir tmp;
+    MainWindow w;
+    w.show();
+    QVERIFY(w.m_projectPath->text().isEmpty());
+    const auto source = tmp.filePath("测试项目.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_loops.tizi", source));
+    QVERIFY(w.m_projectManager->openProject(source));
+    w.statusBar()->clearMessage();
+    QTRY_VERIFY(w.m_projectPath->isVisible());
+    QTRY_COMPARE(w.m_projectPath->text(), QDir::toNativeSeparators(source));
+    w.m_projectPath->setMaximumWidth(300);
+    const auto folder = tmp.filePath(QString(180, 'a'));
+    QVERIFY(QDir().mkpath(folder));
+    const auto target = folder + "/copy.tizi";
+    QTimer::singleShot(0, [target] {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog) qFatal("Expected Save As dialog");
+        dialog->selectFile(target);
+        static_cast<QDialog*>(dialog)->accept();
+    });
+    QVERIFY(w.m_projectManager->saveProjectAs());
+    w.statusBar()->clearMessage();
+    QTRY_COMPARE(w.m_projectPath->toolTip(), QDir::toNativeSeparators(target));
+    QVERIFY(w.m_projectPath->text().endsWith("copy.tizi"));
+    QVERIFY(w.m_projectPath->text().contains(QChar(0x2026)));
+    w.statusBar()->showMessage("temporary", 20);
+    QTRY_VERIFY(w.statusBar()->currentMessage().isEmpty() && w.m_projectPath->isVisible());
+    QCOMPARE(w.m_projectPath->toolTip(), QDir::toNativeSeparators(target));
+    w.m_projectManager->buildDefaultProject();
+    QVERIFY(w.m_projectPath->text().isEmpty());
+    QVERIFY(w.m_projectPath->toolTip().isEmpty());
 }
 
 void EditorPersistenceTest::uiDirtyAndSaveFailure()
@@ -3189,6 +3286,43 @@ void EditorPersistenceTest::ucodeRetain()
     check(7, false, -3, false);
     w.downloadProject();
     check(7, false, -3, false);
+}
+
+void EditorPersistenceTest::ucodeFirmware()
+{
+    QTemporaryDir tmp;
+    const auto path = tmp.filePath("filter.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_filter.tizi", path));
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(path));
+    w.openPouTab(w.m_project->pous.first());
+    w.m_monitorEnabled = true;
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    const auto image = read(w.m_lastBuildOutput);
+    QCOMPARE(quint8(image[5]), 17);
+    QCOMPARE(w.m_lastUcodeMap["firmware"].toArray().size(), 2);
+    checkUcodeMemory(image, w.m_lastUcodeMap);
+    const auto dir = qEnvironmentVariable("TIZI_RUNTIME_OUTPUT");
+    if (!dir.isEmpty()) {
+        write(dir + "/filter.tzr", image);
+        write(dir + "/filter.map.json", QJsonDocument(w.m_lastUcodeMap).toJson());
+    }
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    toggleUcodeInput(sim, 0);
+    for (int i = 0; i < 6; ++i) {
+        if (i == 3) toggleUcodeInput(sim, 0);
+        QVERIFY(sim->stepProgram());
+        QMap<QString, QVariant> values;
+        for (const auto& v : w.m_lastDebugValues) values[v.name.section('.', 1)] = v.value;
+        QVERIFY(values.contains("FILTERED") && values.contains("DIRECT"));
+        QCOMPARE(values["FILTERED"].toBool(), i >= 2 && i < 5);
+        QCOMPARE(values["DIRECT"].toBool(), i < 3);
+    }
+    QVERIFY(sim->resetProgram());
 }
 
 void EditorPersistenceTest::ucodeLoops()

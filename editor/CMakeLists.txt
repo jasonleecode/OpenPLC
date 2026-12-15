@@ -218,7 +218,7 @@ endif()
 # ==========================================
 # 7. 安装部署 (可选)
 # ==========================================
-install(FILES ../tools/tizi_resource.py ../tools/tizi_ucode.py ../tools/tizi_link.py ../tools/tizi_values.py ../tools/tizi_control.py DESTINATION bin/ucode)
+install(FILES ../runtime/include/tizi_firmware.def ../tools/tizi_resource.py ../tools/tizi_ucode.py ../tools/tizi_link.py ../tools/tizi_values.py ../tools/tizi_control.py DESTINATION bin/ucode)
 install(TARGETS TiZi
     BUNDLE DESTINATION .
     LIBRARY DESTINATION lib

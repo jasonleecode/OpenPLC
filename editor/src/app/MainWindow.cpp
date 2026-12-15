@@ -211,6 +211,7 @@ MainWindow::MainWindow(QWidget *parent)
         delete m_project;
         m_project = newProj;
         m_project->setParent(this);
+        updateProjectPath();
         m_libraryPanel->setProject(m_project);
         connect(m_project, &ProjectModel::changed,
                 this, &MainWindow::updateWindowTitle);
@@ -1132,11 +1133,9 @@ void MainWindow::setupLibraryPanel()
     m_debuggerTable->verticalHeader()->setVisible(false);
     m_debuggerTable->verticalHeader()->setDefaultSectionSize(24);
     m_debuggerTable->horizontalHeader()->setStretchLastSection(false);
+    // Size the other columns once per variable layout. ResizeToContents otherwise
+    // measures the entire table repeatedly while a snapshot is being applied.
     m_debuggerTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_debuggerTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_debuggerTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_debuggerTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    m_debuggerTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     connect(m_debuggerTable, &QTableWidget::customContextMenuRequested,
             this, &MainWindow::showDebuggerContextMenu);
 
@@ -1678,41 +1677,44 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
     const QSignalBlocker blocker(m_debuggerTable);
     m_lastDebugValues = vars;
     const QString selected = selectedDebuggerVariable();
-    m_debuggerTable->setRowCount(vars.size());
+    bool layoutChanged = m_debuggerTable->rowCount() != vars.size();
+    if (layoutChanged) m_debuggerTable->setRowCount(vars.size());
 
     int selectedRow = -1;
     for (int row = 0; row < vars.size(); ++row) {
-        const SimDebugValue& var = vars[row];
-        auto* nameItem = new QTableWidgetItem(var.name);
-        auto* typeItem = new QTableWidgetItem(var.type);
-        auto* valueItem = new QTableWidgetItem(var.value.isValid()?debugValueText(var.value):tr("Not sampled — select to watch"));
-        auto* forcedItem = new QTableWidgetItem(var.value.isValid()?(var.forced ? tr("Yes") : tr("No")):"—");
-        auto* ioItem = new QTableWidgetItem(simIoRoleForVariable(var.name));
-
-        const QList<QTableWidgetItem*> items{nameItem, typeItem, valueItem, forcedItem, ioItem};
-        for (QTableWidgetItem* item : items) {
-            item->setFlags(item->flags() & ~Qt::ItemIsEditable);
-            item->setToolTip(item->text());
-            if (var.forced)
-                item->setBackground(QColor("#fff4bf"));
-        }
-        typeItem->setTextAlignment(Qt::AlignCenter);
-        valueItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        forcedItem->setTextAlignment(Qt::AlignCenter);
-        ioItem->setTextAlignment(Qt::AlignCenter);
-
-        m_debuggerTable->setItem(row, 0, nameItem);
-        m_debuggerTable->setItem(row, 1, typeItem);
-        m_debuggerTable->setItem(row, 2, valueItem);
-        m_debuggerTable->setItem(row, 3, forcedItem);
-        m_debuggerTable->setItem(row, 4, ioItem);
-
-        if (var.name == selected)
-            selectedRow = row;
+        const auto& var = vars[row];
+        const auto background = var.forced ? QBrush(QColor("#fff4bf")) : QBrush();
+        const auto setCell = [&](int column, const QString& text, Qt::Alignment alignment) {
+            auto* item = m_debuggerTable->item(row, column);
+            if (!item) {
+                item = new QTableWidgetItem;
+                item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+                item->setTextAlignment(alignment);
+                m_debuggerTable->setItem(row, column, item);
+            }
+            if (item->text() != text) {
+                if (column != 2) layoutChanged = true;
+                item->setText(text);
+                item->setToolTip(text);
+            }
+            if (item->background() != background) item->setBackground(background);
+        };
+        setCell(0, var.name, Qt::AlignLeft | Qt::AlignVCenter);
+        setCell(1, var.type, Qt::AlignCenter);
+        setCell(2, var.value.isValid() ? debugValueText(var.value) : tr("Not sampled — select to watch"),
+                Qt::AlignRight | Qt::AlignVCenter);
+        setCell(3, var.value.isValid() ? (var.forced ? tr("Yes") : tr("No")) : "—", Qt::AlignCenter);
+        setCell(4, simIoRoleForVariable(var.name), Qt::AlignCenter);
+        if (var.name == selected) selectedRow = row;
+    }
+    if (layoutChanged && !vars.isEmpty()) {
+        for (int column = 1; column < 5; ++column) m_debuggerTable->resizeColumnToContents(column);
+        m_debuggerTable->setColumnWidth(2, qBound(72, m_debuggerTable->columnWidth(2), 160));
     }
 
-    if (selectedRow >= 0)
-        m_debuggerTable->selectRow(selectedRow);
+    if (selectedRow >= 0) {
+        if (m_debuggerTable->currentRow() != selectedRow) m_debuggerTable->selectRow(selectedRow);
+    }
     else if (m_debuggerTable->rowCount() > 0 && m_debuggerTable->currentRow() < 0) {
         m_debuggerTable->selectRow(0);const auto name=selectedDebuggerVariable();if(m_traceView)m_traceView->setVariable(name);
         if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables({name});
@@ -2754,7 +2756,8 @@ void MainWindow::buildProject()
         // -p: 允许前向引用  -i: 允许无参数 POU（PROGRAM 通常无 I/O 参数）
         QString validationFile = stFile;
         QTemporaryDir validationDir(buildDir + "/check-XXXXXX");
-        if (ucode && stCode.contains("STRING", Qt::CaseInsensitive)) {
+        if (ucode && (stCode.contains("STRING", Qt::CaseInsensitive) ||
+                      stCode.contains("TZ_DI_FILTER", Qt::CaseInsensitive))) {
             // Bundled matiec drops bounded STRING declarations. Let it check
             // the unbounded type, keeping positions and the original compiler input intact.
             static const QRegularExpression length(
@@ -2767,6 +2770,11 @@ void MainWindow::buildProject()
                 if (m.capturedStart(1) >= 0)
                     check.replace(m.capturedStart(1), m.capturedLength(1), QString(m.capturedLength(1), ' '));
             }
+            // Validate the extension's IEC signature with matiec; only the
+            // original source is compiled and mapped by the UCODE frontend.
+            if (stCode.contains("TZ_DI_FILTER", Qt::CaseInsensitive))
+                check += "\nFUNCTION_BLOCK TZ_DI_FILTER\nVAR_INPUT IN : BOOL; PT : TIME; END_VAR\n"
+                         "VAR_OUTPUT Q : BOOL; END_VAR\nQ := IN;\nEND_FUNCTION_BLOCK\n";
             if (check != stCode) {
                 validationFile = validationDir.filePath("project.st");
                 QFile f(validationFile);
@@ -2861,6 +2869,8 @@ void MainWindow::buildProject()
         QProcess compiler;
         QStringList arguments{"-B", script, stFile, "-o", image,
                               "--project=" + m_project->projectName,
+                              "--firmware", QString::fromUtf8(QJsonDocument(compObj["firmware_blocks"].toObject())
+                                                                 .toJson(QJsonDocument::Compact)),
                               "--instruction-limit", QString::number(limits.instructionVersion),
                               "--di", QString::number(di), "--do", QString::number(dout),
                               "--image-limit", QString::number(limits.imageBytes),
@@ -3546,6 +3556,13 @@ QVariant MainWindow::parseDebugForceValue(const QString& type,const QString& tex
 
 void MainWindow::setupStatusBar()
 {
+    m_projectPath = new QLabel;
+    m_projectPath->setTextFormat(Qt::PlainText);
+    m_projectPath->setStyleSheet("color: white;");
+    m_projectPath->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_projectPath->installEventFilter(this);
+    statusBar()->addWidget(m_projectPath, 1);
+
     // ── 连接状态区（左侧组）──────────────────────────────────
     auto* connFrame = new QFrame();
     connFrame->setFrameShape(QFrame::StyledPanel);
@@ -3831,6 +3848,8 @@ bool MainWindow::jumpToUcodeDiagnostic(const QString& message)
 
 bool MainWindow::eventFilter(QObject* obj, QEvent* ev)
 {
+    if (obj == m_projectPath && (ev->type() == QEvent::Resize || ev->type() == QEvent::FontChange))
+        updateProjectPath();
     if (ev->type() == QEvent::MouseButtonDblClick) {
         auto* event = static_cast<QMouseEvent*>(ev);
         if (event->button() == Qt::LeftButton) {
@@ -3989,8 +4008,18 @@ void MainWindow::zoomFit()
 // ============================================================
 // 窗口标题：项目名 [*] — TiZi
 // ============================================================
+void MainWindow::updateProjectPath()
+{
+    const QString path = m_project && !m_project->filePath.isEmpty()
+        ? QDir::toNativeSeparators(QFileInfo(m_project->filePath).absoluteFilePath()) : QString();
+    if (m_projectPath->toolTip() != path) m_projectPath->setToolTip(path);
+    m_projectPath->setText(m_projectPath->fontMetrics().elidedText(
+        path, Qt::ElideMiddle, m_projectPath->contentsRect().width()));
+}
+
 void MainWindow::updateWindowTitle()
 {
+    updateProjectPath();
     if (!m_project) {
         setWindowTitle(tr("TiZi PLC Editor"));
         return;

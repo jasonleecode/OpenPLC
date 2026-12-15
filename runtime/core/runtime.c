@@ -217,6 +217,26 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         a->length = TZ_UCODE_LIMITS_SIZE;
         return TZ_OK;
 #ifdef TIZI_WITH_UCODE
+    case TZ_UCODE_FIRMWARE: {
+        if (len) return TZ_INVALID;
+        if (!(r->platform.modes & TZ_MODE_UCODE) || r->platform.ucode.max_version < 17)
+            return TZ_UNSUPPORTED;
+        const TzFirmwareRegistry *catalog = r->platform.ucode.firmware;
+        if (!catalog) return TZ_OK;
+        if (catalog->count > TZ_PAYLOAD / 7) return TZ_LIMIT;
+        for (size_t i = 0; i < catalog->count; ++i) {
+            const TzFirmwareBlock *block = catalog->blocks + i;
+            tz_p16(b, block->id);
+            b[2] = block->version;
+            b[3] = block->input_type;
+            b[4] = block->preset_type;
+            b[5] = block->output_type;
+            b[6] = block->state_bytes;
+            b += 7;
+        }
+        a->length = (uint16_t)(7 * catalog->count);
+        return TZ_OK;
+    }
     case TZ_UCODE_DEBUG:
         if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
         if (r->fault) return TZ_FAULT;

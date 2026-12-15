@@ -95,6 +95,8 @@ struct SmartSimWidget::UcodeSimulation {
     TzForces forces{};
     QStringList traceNames;
     QJsonArray history;
+    QElapsedTimer lastRefresh;
+    bool historyPending = false;
     uint8_t state[TZ_RESOURCE_MAX_STATE]{};
     uint8_t inputs = 0, outputs = 0;
     bool fault = false;
@@ -156,6 +158,7 @@ bool SmartSimWidget::scanUcode()
         tz_resource_clear_forces(&sim.vm);
         sim.debug.setForces({});
         sim.history = {};
+        sim.historyPending = false;
         emit traceUpdated({});
         sim.fault = true;
         sim.outputs = 0;
@@ -184,24 +187,18 @@ bool SmartSimWidget::scanUcode()
     }
     ++m_tick;
     m_scanTimeUs = int(elapsed.nsecsElapsed() / 1000);
-    updateStatusLabels();
-    publishUcode();
-    if (!sim.traceNames.isEmpty()) {
-        QJsonArray vars;
-        for (const auto& name : sim.traceNames) {
-            const auto v = m_lastValues.value(name);
-            if (v.value.isValid()) vars.append(QJsonObject{{"name", name}, {"value", QJsonValue::fromVariant(v.value)}});
-        }
-        sim.history.append(QJsonObject{{"timeNs", QString::number(m_tick * m_cycleMs * 1000000ULL)}, {"vars", vars}});
-        if (sim.history.size() > 256) sim.history.removeFirst();
-        emit traceUpdated(sim.history);
-    }
+    publishUcode(true);
     return true;
 }
 
-void SmartSimWidget::publishUcode()
+void SmartSimWidget::publishUcode(bool completedScan)
 {
     auto& sim = *m_ucode;
+    // Keep the scan clock and trace independent of widget refreshes. Commands,
+    // breakpoints, single steps and faults must always be visible immediately.
+    const bool refresh = !completedScan || m_state != RunState::Running ||
+                         !sim.lastRefresh.isValid() || sim.lastRefresh.elapsed() >= 50;
+    if (!refresh && sim.traceNames.isEmpty()) return;
     if (sim.fault) {
         handleRuntimeVariables({});
         return;
@@ -212,8 +209,26 @@ void SmartSimWidget::publishUcode()
     if (suspended) view.state = sim.execution.working;
     tz_resource_debug_state(&view, 0, reinterpret_cast<uint8_t*>(state.data()), view.state_size);
     const auto inputs = tz_resource_debug_bits(&view, TZ_EDIT_I, suspended ? sim.execution.inputs : sim.inputs);
-    handleRuntimeVariables(sim.debug.values({state, inputs, suspended ? quint8(state[0]) : sim.outputs,
-        sim.sampledInputs, sim.oldOutputs, sim.oldMemory, m_tick && !suspended}));
+    const auto values = sim.debug.values({state, inputs, suspended ? quint8(state[0]) : sim.outputs,
+        sim.sampledInputs, sim.oldOutputs, sim.oldMemory, m_tick && !suspended});
+    if (completedScan && !sim.traceNames.isEmpty()) {
+        QJsonArray vars;
+        for (const auto& v : values) {
+            if (v.value.isValid() && sim.traceNames.contains(v.name))
+                vars.append(QJsonObject{{"name", v.name}, {"value", QJsonValue::fromVariant(v.value)}});
+        }
+        sim.history.append(QJsonObject{{"timeNs", QString::number(m_tick * m_cycleMs * 1000000ULL)}, {"vars", vars}});
+        if (sim.history.size() > 256) sim.history.removeFirst();
+        sim.historyPending = true;
+    }
+    if (!refresh) return;
+    sim.lastRefresh.start();
+    updateStatusLabels();
+    handleRuntimeVariables(values);
+    if (sim.historyPending) {
+        sim.historyPending = false;
+        emit traceUpdated(sim.history);
+    }
 }
 
 SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
@@ -427,6 +442,7 @@ bool SmartSimWidget::resetProgram() {
         m_ucode->outputs = 0;
         m_tick = m_scanTimeUs = 0;
         m_ucode->history = {};
+        m_ucode->historyPending = false;
         emit traceUpdated({});
         setRunState(RunState::Stopped);
         publishUcode();
@@ -473,6 +489,7 @@ void SmartSimWidget::setTraceVariables(const QStringList& names) {
         if (m_ucode->traceNames != names) {
             m_ucode->traceNames = names;
             m_ucode->history = {};
+            m_ucode->historyPending = false;
             emit traceUpdated({});
         }
     } else if (ensureSimulator()) m_debugSession->setTraceVariables(names);
@@ -1068,62 +1085,30 @@ void SmartSimWidget::handleRuntimeLine(const QByteArray& line)
 
 void SmartSimWidget::handleRuntimeVariables(const QVector<SimDebugValue>& vars)
 {
-    QMap<QString, SimDebugValue> values;
-    for (const SimDebugValue& var : vars) {
-        values.insert(var.name, var);
-    }
-    if(!m_debugValid && !vars.isEmpty())return;
-    m_lastValues = values;
+    if (!m_debugValid && !vars.isEmpty()) return;
+    m_lastValues.clear();
+    for (const auto& var : vars) m_lastValues.insert(var.name, var);
 
-    for (QLabel* led : m_diLeds)
-        led->setStyleSheet(ledStyle(false, "#22c55e"));
-    for (QLabel* led : m_doLeds)
-        led->setStyleSheet(ledStyle(false, "#38bdf8"));
-    for (QProgressBar* bar : m_aiBars)
-        bar->setValue(0);
-    for (QProgressBar* bar : m_aoBars)
-        bar->setValue(0);
-
-    auto setDigital = [&values](const QStringList& mappedVars,
-                                QList<QLabel*>& leds,
-                                const QString& color) {
-        const int count = qMin(mappedVars.size(), leds.size());
-        for (int i = 0; i < count; ++i) {
-            if (mappedVars.at(i).isEmpty())
-                continue;
-            const SimDebugValue var = values.value(mappedVars.at(i));
-            leds[i]->setStyleSheet(SmartSimWidget::ledStyle(var.value.toBool(), color));
+    const auto setDigital = [this](const QStringList& names, const QList<QLabel*>& leds,
+                                   const QString& color, quint8 bits) {
+        for (int i = 0; i < leds.size(); ++i) {
+            const bool on = m_ucode ? (m_debugValid && i < 8 && (bits & (1 << i)))
+                                    : m_lastValues.value(names.value(i)).value.toBool();
+            const auto style = ledStyle(on, color);
+            if (leds[i]->styleSheet() != style) leds[i]->setStyleSheet(style);
         }
     };
-
-    auto setAnalog = [&values](const QStringList& mappedVars,
-                               QList<QProgressBar*>& bars) {
-        const int count = qMin(mappedVars.size(), bars.size());
-        for (int i = 0; i < count; ++i) {
-            if (mappedVars.at(i).isEmpty())
-                continue;
-            const SimDebugValue var = values.value(mappedVars.at(i));
-            double raw = var.value.toDouble();
-            int scaled = 0;
-            if (raw >= 0.0 && raw <= 10.0)
-                scaled = static_cast<int>(raw * 1000.0);
-            else
-                scaled = static_cast<int>(raw);
-            bars[i]->setValue(qBound(0, scaled, 10000));
+    const auto setAnalog = [this](const QStringList& names, const QList<QProgressBar*>& bars) {
+        for (int i = 0; i < bars.size(); ++i) {
+            const double raw = m_lastValues.value(names.value(i)).value.toDouble();
+            const double scaled = raw >= 0.0 && raw <= 10.0 ? raw * 1000.0 : raw;
+            bars[i]->setValue(int(qBound(0.0, scaled, 10000.0)));
         }
     };
-
-    setDigital(m_diVars, m_diLeds, "#22c55e");
-    setDigital(m_doVars, m_doLeds, "#38bdf8");
+    setDigital(m_diVars, m_diLeds, "#22c55e", m_ucode ? m_ucode->inputs : 0);
+    setDigital(m_doVars, m_doLeds, "#38bdf8", m_ucode ? m_ucode->outputs : 0);
     setAnalog(m_aiVars, m_aiBars);
     setAnalog(m_aoVars, m_aoBars);
-
-    if (m_ucode && m_debugValid) {
-        for (int i = 0; i < 8; ++i) {
-            m_diLeds[i]->setStyleSheet(ledStyle(m_ucode->inputs & (1 << i), "#22c55e"));
-            m_doLeds[i]->setStyleSheet(ledStyle(m_ucode->outputs & (1 << i), "#38bdf8"));
-        }
-    }
     emit debugValuesChanged(vars);
 }
 
@@ -1166,7 +1151,8 @@ void SmartSimWidget::updateStatusLabels()
     const QString color = m_state == RunState::Running ? "#22c55e"
         : m_state == RunState::Paused ? "#f59e0b"
         : "#6b7280";
-    m_stateLed->setStyleSheet(ledStyle(m_state != RunState::Stopped, color));
+    const auto style = ledStyle(m_state != RunState::Stopped, color);
+    if (m_stateLed->styleSheet() != style) m_stateLed->setStyleSheet(style);
     // The debug session consumes stateText() as a protocol token.
     m_stateText->setText((m_state == RunState::Running ? tr("Running") :
                           m_state == RunState::Paused ? tr("Paused") : tr("Stopped")).toUpper());

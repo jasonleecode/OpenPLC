@@ -8,8 +8,11 @@
 
 新建工程选择随附的 Linux 驱动后，默认使用 UCODE，可将[多 POU 和多任务工程](../docs/ucode-projects.md)编译为 `.tzr`。旧工程沿用原模式，可在 Project Settings 切换。SmartSim 支持直接加载、虚拟输入、单扫描、暂停、复位和只读监视。相同镜像可下载到启用 UCODE 的 Linux Runtime，并通过扫描快照监视变量和画布。支持[定时器、计数器及算术故障定位](../docs/ucode-blocks.md)、[REAL 运算与数值转换](../docs/ucode-real.md)和[浮点数学函数](../docs/ucode-math.md)。[双语编译诊断](../docs/ucode-editor.md#双语编译诊断)随界面语言切换。双击带位置的错误可跳到 ST、LD 图元或变量表。[构建报告](../docs/ucode-memory.md)列出镜像与状态区明细。构建和下载前会检查指令版本、I/O 及容量，详见[驱动和设备能力检查](../docs/ucode-editor.md#构建和下载前的容量检查)。需要 Python 3，详见[操作步骤、样例及支持范围](../docs/ucode-editor.md)。
 
+[UCODE v17 固件功能块](../docs/ucode-firmware.md)支持按驱动核对接口。可打开[双实例滤波工程](tests/fixtures/ucode_filter.tizi)试用。
+
 ## 功能特性
 
+- **项目路径**　状态栏左侧显示当前项目的绝对路径。路径过长时悬停可查看全文。临时消息结束后自动恢复，未保存的新项目留空。
 - **多语言编辑器**：梯形图（LD）图形编辑、ST/IL 文本编辑（含语法高亮）、FBD/SFC 图形编辑（支持边界见 docs）
 - **PLCopen XML 兼容**：可直接打开 Beremiz 导出的 `.xml` 项目文件
 - **NCC 和 XCODE 编译流程**：PLCopen → ST → matiec iec2c → C 代码 → NCC/XCODE 目标产物

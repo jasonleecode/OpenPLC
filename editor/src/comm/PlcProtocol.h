@@ -108,7 +108,7 @@ private:
 
     // ── 下载流程步骤 ──────────────────────────────────────────
     enum class DlStep {
-        Idle, Ping, Capabilities, UcodeLimits, Erase, Write, Verify, Reset
+        Idle, Ping, Capabilities, UcodeLimits, UcodeFirmware, Erase, Write, Verify, Reset
     };
 
     QQueue<QPair<uint8_t, QByteArray> > m_commands;
@@ -136,6 +136,7 @@ private:
     uint8_t m_capFlags = 1; // legacy firmware: NCC only, 16 KiB
     void beginErase();
     void checkUcodeLimits(const QByteArray& data);
+    bool checkUcodeFirmware(const QByteArray& data);
     void startV2Download(quint8 mode);
 
     static constexpr uint8_t SOF = 0xAA;

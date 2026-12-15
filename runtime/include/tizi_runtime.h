@@ -33,6 +33,9 @@ typedef struct {
     struct {
         uint8_t max_version;
         uint32_t image_bytes, state_bytes;
+#ifdef TIZI_WITH_UCODE
+        const struct TzFirmwareRegistry *firmware;
+#endif
     } ucode; /* Usable budgets after platform reservations. Zero for non-UCODE targets. */
 } TzPlatform;
 typedef struct {

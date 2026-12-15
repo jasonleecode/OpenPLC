@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from tizi_ucode import compile_st
-from tizi_resource import assemble
+from tizi_resource import assemble, FIRMWARE
 
 
 def source(body, declarations="", period="T#10ms"):
@@ -38,6 +38,28 @@ class CompilerTests(unittest.TestCase):
                 compile_st(text, instruction_limit=12)
         with self.assertRaisesRegex(ValueError, "state bytes: 138 required"):
             compile_st(source("v32 := v0;", " ".join(f"v{i} : REAL;" for i in range(33))), state_limit=134)
+
+    def test_firmware_requirements(self):
+        body = ("a(IN := run, PT := T#20ms); b(IN := a.Q, PT := T#0ms); "
+                "a(IN := run, PT := T#10ms); motor := b.Q;")
+        st = source(body, "a, b : TZ_DI_FILTER;")
+        block = FIRMWARE["TZ_DI_FILTER"]
+        for changed in (None, {"id": 1}, {"version": 2}, {"inputs": ["TIME", "BOOL"]},
+                        {"output": "INT"}, {"state_bytes": 5}):
+            target = {} if changed is None else {"TZ_DI_FILTER": {**block, **changed}}
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "TZ_DI_FILTER.*ABI v1"):
+                compile_st(st, firmware=target)
+        with self.assertRaisesRegex(ValueError, "instruction version: 17 required"):
+            compile_st(st, firmware=FIRMWARE, instruction_limit=16)
+        image, info = compile_st(st, firmware=FIRMWARE)
+        self.assertEqual(image[5], 17)
+        self.assertEqual([b["instance"] for b in info["firmware"]], ["INST.A", "INST.B"])
+        self.assertEqual(info["memory"]["state"]["layout"]["firmware"]["bytes"], 12)
+        self.assertEqual(info["memory"]["image"]["header_bytes"], 89)
+        with self.assertRaisesRegex(ValueError, "state bytes"):
+            compile_st(st, firmware=FIRMWARE, state_limit=info["state_bytes"] - 1)
+        plain = source("motor := run;")
+        self.assertEqual(compile_st(plain), compile_st(plain, firmware=FIRMWARE))
 
     def test_project_linking(self):
         library = """FUNCTION_BLOCK Add
