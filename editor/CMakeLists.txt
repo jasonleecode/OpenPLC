@@ -10,6 +10,7 @@ project(TiZi VERSION 0.1.0 LANGUAGES C CXX)
 # ==========================================
 # Share the controller's exact UCODE verifier with Build and Download.
 add_library(tizi_resource STATIC ../runtime/core/resource.c)
+target_compile_definitions(tizi_resource PRIVATE TZ_EXECUTION_DEBUG)
 target_include_directories(tizi_resource PRIVATE ../runtime/include)
 if(UNIX)
     target_link_libraries(tizi_resource PUBLIC m)

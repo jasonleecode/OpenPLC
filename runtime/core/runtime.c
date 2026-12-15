@@ -22,6 +22,9 @@ static void release(TzRuntime*r)
 {
     uint8_t b[264];
     uint16_t n = 0;
+#ifdef TIZI_WITH_UCODE
+    r->pending_ms = 0;
+#endif
     debug(r, 0x29, 0, b, &n);
     n = 0;
     debug(r, 0x27, 65535, b, &n);
@@ -67,19 +70,32 @@ void tz_runtime_init(TzRuntime*r, TzEngine e, TzPlatform p, uint32_t seed)
 static bool scan(TzRuntime*r, uint64_t periods)
 {
     uint64_t start = now(r);
-    r->logical_ms += periods * r->period_ms;
-    if (!r->engine.scan(r->engine.context, r->logical_ms)) {
+    uint64_t logical = r->logical_ms + periods * r->period_ms;
+#ifdef TIZI_WITH_UCODE
+    if (r->pending_ms) logical = r->pending_ms;
+#endif
+    if (!r->engine.scan(r->engine.context, logical)) {
         r->fault = TZ_FAULT;
         stop(r, TZ_ERROR);
         return false;
     }
+    uint8_t reason = 0;
+    uint16_t n = 0;
+    bool paused = debug(r, 0x28, 0, &reason, &n);
+    if (r->fault) return false;
+    if (paused) stop(r, TZ_PAUSED);
+#ifdef TIZI_WITH_UCODE
+    if (paused && mode(r) == TZ_MODE_UCODE && (reason == TZ_HALT_BREAK || reason == TZ_HALT_STEP)) {
+        r->pending_ms = logical;
+        return true;
+    }
+    r->pending_ms = 0;
+#endif
+    r->logical_ms = logical;
     r->tick++;
     uint64_t duration = now(r) - start;
     r->scan_us = duration > UINT32_MAX ? UINT32_MAX : (uint32_t)duration;
     if (duration > (uint64_t)r->period_ms * 1000) r->overruns++;
-    uint8_t ignored = 0;
-    uint16_t n = 0;
-    if (debug(r, 0x28, 0, &ignored, &n)) stop(r, TZ_PAUSED);
     return true;
 }
 void tz_runtime_poll(TzRuntime*r)
@@ -175,6 +191,10 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         return TZ_OK;
     case 0x21: case 0x22: case 0x23: case 0x24: case 0x26: case 0x27: case 0x29: {
         if (!mode(r)) return TZ_NO_PROGRAM;
+#ifdef TIZI_WITH_UCODE
+        if (mode(r) == TZ_MODE_UCODE && (q->command == 0x27 ||
+            (q->command == 0x29 && r->pending_ms))) return TZ_INVALID;
+#endif
         if (len < 2 || len > 266) return TZ_INVALID;
         if ((q->command == 0x21 || q->command == 0x24 || q->command == 0x26 || q->command == 0x29) &&
             len != 2) return TZ_INVALID;
@@ -196,6 +216,22 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         tz_p32(b + 8, r->platform.ucode.state_bytes);
         a->length = TZ_UCODE_LIMITS_SIZE;
         return TZ_OK;
+#ifdef TIZI_WITH_UCODE
+    case TZ_UCODE_DEBUG:
+        if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
+        if (r->fault) return TZ_FAULT;
+        if (len < 33 || len > 45 + 2 * TZ_POINT_MAX) return TZ_INVALID;
+        if (p[32] == TZ_EXEC_STEP && r->state == TZ_RUNNING) return TZ_BUSY;
+        memcpy(b, p, len);
+        n = (uint16_t)len;
+        if (!debug(r, TZ_UCODE_DEBUG, 0, b, &n)) return r->fault ? TZ_FAULT : TZ_INVALID;
+        if (p[32] == TZ_EXEC_STEP) {
+            stop(r, TZ_PAUSED);
+            return scan(r, 1) ? TZ_OK : TZ_FAULT;
+        }
+        a->length = n;
+        return TZ_OK;
+#endif
     case TZ_UCODE_EDIT:
         if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
         if (r->fault) return TZ_FAULT;
@@ -230,12 +266,22 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         a->length = 17 + n;
         return TZ_OK;
     }
+#ifdef TIZI_WITH_UCODE
+    case TZ_UCODE_FRAME:
+#endif
     case TZ_UCODE_CAPTURE: {
-        if (len) return TZ_INVALID;
+        const bool frame = q->command == TZ_UCODE_FRAME;
+        if (len != (frame ? 34u : 0u)) return TZ_INVALID;
+        if (frame) {
+            if (r->state != TZ_PAUSED) return TZ_BUSY;
+            memcpy(b, p, len);
+            n = (uint16_t)len;
+        }
         if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
         if (r->fault) return TZ_FAULT;
         r->snapshot_length = 0;
-        if (!debug(r, TZ_UCODE_CAPTURE, 0, b, &n)) return r->fault ? TZ_FAULT : TZ_UNSUPPORTED;
+        if (!debug(r, q->command, 0, b, &n))
+            return r->fault ? TZ_FAULT : frame ? TZ_INVALID : TZ_UNSUPPORTED;
         if (n != 37) return TZ_INVALID;
         uint32_t size = tz_u16(b + 35);
         if (size < 4 || size > r->platform.ucode.state_bytes || size + TZ_UCODE_HEADER > TZ_SNAPSHOT_BYTES)
@@ -245,10 +291,10 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         tz_p64(r->snapshot + 8, r->logical_ms * 1000000);
         r->platform.read_io(r->platform.context, &di, r->snapshot + 16);
         memcpy(r->snapshot + 17, b, 35);
-        if (!r->tick) r->snapshot[49] = di;
+        if (!frame && !r->tick) r->snapshot[49] = di;
         for (unsigned off = 0; off < size; off += n) {
             n = 0;
-            if (!debug(r, TZ_UCODE_CAPTURE, (uint16_t)(off + 1), b, &n))
+            if (!debug(r, q->command, (uint16_t)(off + 1), b, &n))
                 return r->fault ? TZ_FAULT : TZ_UNSUPPORTED;
             if (!n || n > TZ_PAYLOAD || n > size - off) return TZ_INVALID;
             memcpy(r->snapshot + TZ_UCODE_HEADER + off, b, n);

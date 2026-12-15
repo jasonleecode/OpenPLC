@@ -19,7 +19,7 @@ MODE = 8
 def check_program(client):
     assert struct.unpack_from("<I", client.status(), 25)[0] == 10
     digest = hashlib.sha256(assemble((ROOT / "runtime/examples/latch.tzil").read_text())).digest()
-    assert client.call(0x20) == bytes([1, 0x73, 0, 0]) + digest
+    assert client.call(0x20) == bytes([1, 0xff, 0, 0]) + digest
     client.call(0x34, b"x", status=1)
     client.call(0x22, bytes(3), status=1)
     client.call(0x25, b"\0")
@@ -59,6 +59,33 @@ def check_edits(binary, store):
                                         (2, 3, 0, struct.pack("<f", float("nan")))]:
             edit(op, bank, index, value, status=1)
         assert total() == 7
+
+        def debug(*request, status=0):
+            return c.call(0x39, digest + bytes(request), status=status)
+
+        c.call(0x39, bytes(33), status=1)
+        for invalid in [(0, 1), (2, 1, 0), (2, 0, 0, 0, 0), (2, 255, 255), (3, 0),
+                        (1, 6, 0, 0, 1, 0), (1, 0, 17, 0, 2), (1, 0, 0, 0, 1)]:
+            debug(*invalid, status=1)
+        debug(2, 0, 0)
+        c.call(0x11, b"\1")
+        deadline = time.monotonic() + 2
+        while c.status()[0] == 1:
+            assert time.monotonic() < deadline
+        assert c.status()[0] == 2 and debug(0) == digest + bytes([1, 0, 0, 0, 0])
+        debug(3)
+        assert debug(0)[32] == 2 and c.call(0x34)[:17] == bytes(17)
+        edit(1, 0, 0, bytes(2), status=1)
+        assert not (store / "retain.bin").exists()
+        debug(2)
+        debug(1, 3, 0, 0, 8, 0)
+        c.call(0x25, b"\1")
+        assert debug(0)[32] == 3 and total() == 8
+        snap = c.call(0x34)
+        assert snap[:17] == struct.pack("<QQB", 1, 10000000, 0) and snap[52] == 1
+        assert struct.unpack_from("<h", (store / "retain.bin").read_bytes(), 29)[0] == 8
+        c.call(0x25, b"\0")
+        assert debug(0) == digest + bytes(3) and total() == 7
         assert edit(1, 0, 0, struct.pack("<h", -9)) == b"" and total() == -9
         assert edit(2, 0, 0, struct.pack("<h", 20)) == bytes([0, 0])
         edit(1, 0, 0, bytes(2), status=1)
@@ -74,12 +101,16 @@ def check_edits(binary, store):
         assert c.call(0x34)[49] == 0
         edit(2, 0, 0, struct.pack("<h", 222))
         assert total() == 222
+        debug(2, 0, 0)
+        debug(1, 0, 0, 0, 22, 0)
+        debug(3)
+        assert debug(0)[32] == 2
         c.fd.close()  # No CLOSE command. The transport must release all overrides.
         c = tcp(port)
         c.hello()
-        assert total() == 21
+        assert total() == 21 and debug(0) == digest + bytes(3)
         c.call(0x25, b"\1")
-        assert total() == 22
+        assert total() == 22 and debug(0)[32] == 0
         edit(2, 0, 0, struct.pack("<h", 222))
         c.call(0x11, b"\2")
         assert total() == 222
@@ -94,7 +125,9 @@ def check_edits(binary, store):
         edit(2, 14, 0, struct.pack("<d", float("inf")), status=1)
         edit(2, 11, 0, struct.pack("<q", -2**44))
         edit(2, 14, 0, struct.pack("<d", 42.25))
+        debug(1, 4, 11, 0, *struct.pack("<q", -1))
         c.call(0x25, b"\1")
+        assert debug(0)[32] == 3
         layout = info["memory"]["state"]["layout"]
         snap = c.call(0x34)
         assert struct.unpack_from("<q", snap, 52+layout["LI"]["offset"])[0] == -2**44
@@ -104,6 +137,49 @@ def check_edits(binary, store):
         snap = c.call(0x34)
         assert struct.unpack_from("<q", snap, 52+layout["LI"]["offset"])[0] == -2**44-1
         assert struct.unpack_from("<d", snap, 52+layout["LF"]["offset"])[0] == 43.25
+        debug(1, 4, 14, 0, *struct.pack("<d", -1.0))
+        edit(2, 14, 0, struct.pack("<d", -2.5))
+        debug(3)
+        assert debug(0)[32] == 2
+        c.call(0x25, b"\1")
+        assert debug(0)[32] == 3
+        assert struct.unpack_from("<q", c.call(0x34), 52+layout["LI"]["offset"])[0] == -2**44-2
+        # The same PC is reachable again after the loop back edge. No iteration
+        # may publish a partial state or consume a second scan tick.
+        source = Path(__file__).with_name("retain.st").read_text().replace(
+            "total := total + 1;", "WHILE total < 10 DO\n total := total + 1;\nEND_WHILE;")
+        loop, info = compile_st(source)
+        digest = hashlib.sha256(loop).digest()
+        c.download(loop, MODE)
+        line = next(i for i, s in enumerate(source.splitlines(), 1) if "total := total + 1;" in s)
+        pc = next(row["start"] for row in info["instructions"] if row["line"] == line)
+        debug(2, *struct.pack("<H", pc))
+        for current in (7, 8, 9):
+            c.call(0x25, b"\1")
+            assert debug(0)[32:35] == struct.pack("<BH", 1, pc)
+            c.call(0x3a, bytes(32) + struct.pack("<H", pc), status=1)
+            c.call(0x3a, digest + struct.pack("<H", pc + 1), status=1)
+            c.call(0x3a, digest + struct.pack("<H", pc))
+            frame = c.call(0x33, bytes(4))
+            assert frame[:17] == bytes(17) and frame[17:49] == digest
+            assert struct.unpack_from("<h", frame, 58)[0] == current
+            assert c.call(0x34)[:17] == bytes(17) and total() == 7
+        c.call(0x25, b"\1")
+        assert total() == 10 and debug(0)[32] == 0
+        c.call(0x3a, digest + struct.pack("<H", pc), status=1)
+        c.call(0x25, b"\0")
+        debug(4, 1, *struct.pack("<H", pc), 0, 0, 0, 8, 0)
+        for invalid in [(4, 0), (4, 17), (4, 1, 0, 0), (4, 1, 0, 0, 0, 0, 0, 3),
+                        (4, 1, 0, 0, 6, 0, 0, 8, 0), (4, 2, 0, 0, 0, 0, 0, 0, 0, 8, 0)]:
+            debug(*invalid, status=1)
+        assert debug(5) == digest + bytes(16) + struct.pack("<H", pc)
+        c.call(0x25, b"\1")
+        assert debug(5)[32:36] == struct.pack("<BHB", 1, pc, 0) and total() == 7
+        debug(3)
+        assert struct.unpack_from("<I", debug(5), 36)[0] == 8
+        debug(4)
+        c.call(0x25, b"\1")
+        assert total() == 10 and debug(5) == digest + bytes(16)
         c.close()
 
 
@@ -181,8 +257,9 @@ def check_large(binary, store):
     assert image[5] == 14 and info["state_bytes"] > 272
     digest = hashlib.sha256(image).digest()
 
-    def read(c, advance=False):
-        size, = struct.unpack("<I", c.call(0x37))
+    def read(c, advance=False, pc=None):
+        request = c.call(0x37) if pc is None else c.call(0x3a, digest + struct.pack("<H", pc))
+        size, = struct.unpack("<I", request)
         assert size == 52 + info["state_bytes"]
         if advance:
             c.call(0x25, b"\1")
@@ -200,7 +277,13 @@ def check_large(binary, store):
         c.hello()
         c.download(image, MODE)
         c.call(0x34, status=2)
+        # Freeze a suspended image, finish the scan, then read the frozen pages.
+        end = info["instructions"][-1]["end"]
+        c.call(0x39, digest + struct.pack("<BH", 2, end))
         c.call(0x25, b"\1")
+        assert read(c) == (0, 0, 0.0, 0)
+        assert read(c, advance=True, pc=end) == (0, 1, 1.0, 1)
+        c.call(0x39, digest + b"\2")
         # Force the live scan forward between freeze and page retrieval.
         assert read(c, advance=True) == (1, 1, 1.0, 1)
         assert read(c) == (2, 2, 2.0, 0)

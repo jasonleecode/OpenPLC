@@ -9,6 +9,7 @@ typedef struct {
     int rpc;
     uint8_t mode, inputs, outputs;
     const uint8_t *input_sequence;
+    uint8_t halt_reason;
     size_t input_count, input_index;
     uint32_t period;
     unsigned watchdog_ms;

@@ -154,7 +154,8 @@ static uint8_t number_type(const TzResource *vm, uint8_t version, uint8_t op, ui
 
 /* Validate all paths in a single pass. Each skip must land immediately
  * after its paired delimiter. Neither arm may inherit a stale accumulator. */
-static bool valid_code(const TzResource *vm, uint8_t version)
+static bool valid_code(const TzResource *vm, uint8_t version,
+                       const uint16_t *points, unsigned count)
 {
     uint16_t timers[TZ_RESOURCE_MAX_TIMERS] = {0}, counters[TZ_RESOURCE_MAX_COUNTERS] = {0};
     uint8_t edges[TZ_RESOURCE_MAX_EDGES] = {0}, type = EMPTY;
@@ -170,8 +171,13 @@ static bool valid_code(const TzResource *vm, uint8_t version)
     const uint8_t *p = vm->code, *end = p + vm->code_size;
     if (p == end || (*p != LD && *p != LDN && *p != LOAD && *p != LOOP)) return false;
     while (p < end) {
+        if (count && *points == p - vm->code) {
+            ++points;
+            --count;
+        }
         uint8_t op = *p++;
         if (op == END) {
+            if (count) return false;
             for (unsigned i = 0; i < sizeof elapsed; ++i)
                 if (elapsed[i] & time_writes[i]) return false;
             return !depth && p == end;
@@ -507,7 +513,7 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
     candidate.code_size -= initial;
     if (candidate.inputs > di_count || candidate.outputs > do_count ||
         candidate.state_size > capacity) return TZ_RES_CAPACITY;
-    if (!valid_code(&candidate, image[5])) return TZ_RES_CODE;
+    if (!valid_code(&candidate, image[5], NULL, 0)) return TZ_RES_CODE;
     *vm = candidate;
     tz_resource_reset(vm);
     return TZ_RES_OK;
@@ -645,20 +651,28 @@ static unsigned edit_offset(const TzResource *vm, unsigned bank, unsigned index)
     return vm->offsets[bank] + index * slot_width[bank];
 }
 
+static bool valid_slot(const TzResource *vm, unsigned bank, unsigned index,
+                       const uint8_t *v, size_t size, bool release)
+{
+    if (bank > TZ_EDIT_Q) return false;
+    unsigned count = bank == TZ_EDIT_I ? vm->inputs : bank == TZ_EDIT_Q ? vm->outputs :
+                     bank == TZ_EDIT_M ? (vm->memory_bits ? vm->memory_bits : 8) : vm->slot_counts[bank];
+    unsigned width = bank >= TZ_EDIT_M ? 1 : slot_width[bank];
+    if (index >= count || size != (release ? 0 : width)) return false;
+    return release || !((bank >= TZ_EDIT_M && *v > 1) ||
+        (bank == REAL_SLOT && !finite_real(tz_u32(v))) ||
+        (bank == LREAL_SLOT && !finite_lreal(tz_u64(v))));
+}
+
 bool tz_resource_edit(TzResource *vm, const uint8_t *request, size_t size,
                       uint8_t reply[2 * TZ_FORCE_MAX], uint16_t *length)
 {
     if (!vm || !vm->forces || vm->fault || !request || !reply || !length || size < 3) return false;
     unsigned op = request[0], bank = request[1], index = request[2];
-    if (op < TZ_WRITE_ONCE || op > TZ_RELEASE || bank > TZ_EDIT_Q) return false;
-    unsigned count = bank == TZ_EDIT_I ? vm->inputs : bank == TZ_EDIT_Q ? vm->outputs :
-                     bank == TZ_EDIT_M ? (vm->memory_bits ? vm->memory_bits : 8) : vm->slot_counts[bank];
-    unsigned width = bank >= TZ_EDIT_M ? 1 : slot_width[bank];
-    if (index >= count || size != 3 + (op == TZ_RELEASE ? 0 : width)) return false;
     const uint8_t *v = request + 3;
-    if (op != TZ_RELEASE && ((bank >= TZ_EDIT_M && *v > 1) ||
-        (bank == REAL_SLOT && !finite_real(tz_u32(v))) ||
-        (bank == LREAL_SLOT && !finite_lreal(tz_u64(v))))) return false;
+    if (op < TZ_WRITE_ONCE || op > TZ_RELEASE ||
+        !valid_slot(vm, bank, index, v, size - 3, op == TZ_RELEASE)) return false;
+    unsigned width = (unsigned)size - 3;
 
     TzForces *f = vm->forces;
     unsigned k = 0;
@@ -1072,8 +1086,19 @@ bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8
     return tz_resource_scan_limited(vm, logical_ms, inputs, outputs, NULL);
 }
 
-bool tz_resource_scan_limited(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
-                              uint8_t *outputs, const TzScanLimits *limits)
+#ifdef TZ_EXECUTION_DEBUG
+static bool condition_matches(const TzResource *vm, const TzPredicate *predicate, uint8_t inputs);
+
+static bool at_point(const uint16_t *points, unsigned count, uint16_t pc)
+{
+    for (unsigned i = 0; i < count && points[i] <= pc; ++i)
+        if (points[i] == pc) return true;
+    return false;
+}
+#endif
+
+static bool run_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
+                     uint8_t *outputs, const TzScanLimits *limits, TzExecution *e)
 {
     if (!vm || !vm->code || !outputs || vm->fault) return false;
     uint32_t remaining = limits && limits->instructions ? limits->instructions : TZ_SCAN_BUDGET;
@@ -1083,17 +1108,61 @@ bool tz_resource_scan_limited(TzResource *vm, uint32_t logical_ms, uint8_t input
     const uint8_t *p = vm->code, *end = p + vm->code_size;
     uint8_t *state = vm->state, *history = state + timer_start(vm) + 4u * vm->timers;
     int32_t acc = 0;
-#if TZ_INSTRUCTION_VERSION >= 15
+#if TZ_INSTRUCTION_VERSION >= 15 || defined(TZ_EXECUTION_DEBUG)
     uint64_t wide = 0;
+#endif
+    uint64_t spent = 0;
+#ifdef TZ_EXECUTION_DEBUG
+    bool first = true, resuming = e && tz_execution_pending(e);
+    if (resuming) {
+        p += e->pc;
+        inputs = e->inputs;
+        logical_ms = e->logical_ms;
+        acc = e->acc;
+        wide = e->wide;
+        remaining = e->remaining;
+        spent = e->elapsed_us;
+    }
+    if (e) e->reason = TZ_HALT_NONE;
+#else
+    (void)e;
 #endif
     while (p < end) {
         /* Bound clock overhead on small targets. Always check before publishing Q. */
-        if (!remaining || (timed && (!(remaining & 31u) || *p == END) &&
-                           limits->now_us(limits->context) - start >= limits->timeout_us)) {
+        bool check_time = !(remaining & 31u) || *p == END;
+#ifdef TZ_EXECUTION_DEBUG
+        uint8_t halt = TZ_HALT_NONE;
+        if (e) {
+            if (e->single && !first) halt = TZ_HALT_STEP;
+            else if (!first || (!resuming && !e->single)) {
+                uint16_t pc = (uint16_t)(p - vm->code);
+                if (at_point(e->points, e->count, pc) ||
+                    (at_point(e->conditional, e->conditional_count, pc) &&
+                     condition_matches(vm, &e->before_instruction, inputs))) halt = TZ_HALT_BREAK;
+            }
+            first = false;
+            check_time |= halt != TZ_HALT_NONE;
+        }
+#endif
+        uint64_t elapsed = timed && check_time ? spent + limits->now_us(limits->context) - start : 0;
+        if (!remaining || (timed && elapsed >= limits->timeout_us)) {
             vm->fault = remaining ? TZ_VM_TIMEOUT : TZ_VM_BUDGET;
             vm->fault_pc = (uint16_t)(p - vm->code);
             return false;
         }
+#ifdef TZ_EXECUTION_DEBUG
+        if (halt) {
+            e->reason = halt;
+            e->pc = (uint16_t)(p - vm->code);
+            e->inputs = inputs;
+            e->logical_ms = logical_ms;
+            e->acc = acc;
+            e->wide = wide;
+            e->remaining = remaining;
+            e->elapsed_us = elapsed;
+            return true;
+        }
+#endif
         --remaining;
         uint8_t op = *p++;
 #if TZ_INSTRUCTION_VERSION >= 16
@@ -1218,3 +1287,125 @@ bool tz_resource_scan_limited(TzResource *vm, uint32_t logical_ms, uint8_t input
     }
     return false;
 }
+
+bool tz_resource_scan_limited(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
+                              uint8_t *outputs, const TzScanLimits *limits)
+{
+    return run_scan(vm, logical_ms, inputs, outputs, limits, NULL);
+}
+
+#ifdef TZ_EXECUTION_DEBUG
+static bool decode_predicate(const TzResource *vm, TzPredicate *dest, const uint8_t *r, size_t size)
+{
+    if (size < 4 || r[0] > 5 || !valid_slot(vm, r[1], r[2], r+3, size-3, false)) return false;
+    dest->comparison = r[0] + 1;
+    dest->value.bank = r[1];
+    dest->value.index = r[2];
+    memcpy(dest->value.value, r+3, size-3);
+    return true;
+}
+
+bool tz_execution_configure(const TzResource *vm, TzExecution *e,
+                            const uint8_t *r, size_t size)
+{
+    if (!vm || !vm->code || vm->fault || !e || !r || !size) return false;
+    unsigned action = *r++;
+    --size;
+    if (action == TZ_EXEC_POINTS || action == TZ_EXEC_WHEN) {
+        const bool conditional = action == TZ_EXEC_WHEN;
+        if (size > 2 * TZ_POINT_MAX + 12) return false;
+        unsigned count = (unsigned)(size / 2);
+        if (conditional && size) {
+            count = *r++;
+            --size;
+            if (!count || count > TZ_POINT_MAX || size <= 2*count) return false;
+        } else if ((size & 1) || count > TZ_POINT_MAX) return false;
+        uint16_t points[TZ_POINT_MAX];
+        for (unsigned i = 0; i < count; ++i) points[i] = tz_u16(r + 2*i);
+        /* Decode the validated stream to reject duplicates, unsorted addresses
+         * and addresses inside operands before replacing either group. */
+        if (count && !valid_code(vm, TZ_INSTRUCTION_VERSION, points, count)) return false;
+        if (conditional) {
+            if (count && !decode_predicate(vm, &e->before_instruction, r + 2*count, size - 2*count))
+                return false;
+            // Convert existing unconditional points on this line atomically.
+            unsigned keep = 0;
+            for (unsigned i = 0; i < e->count; ++i)
+                if (!at_point(points, count, e->points[i])) e->points[keep++] = e->points[i];
+            e->count = (uint8_t)keep;
+            memcpy(e->conditional, points, count * sizeof *points);
+            e->conditional_count = (uint8_t)count;
+        } else {
+            memcpy(e->points, points, count * sizeof *points);
+            e->count = (uint8_t)count;
+        }
+    } else if (action == TZ_EXEC_CONDITION) {
+        if (size) return decode_predicate(vm, &e->after_scan, r, size);
+        e->after_scan.comparison = 0;
+    } else if (action == TZ_EXEC_STEP && !size) e->single = true;
+    else return false;
+    return true;
+}
+
+/* Order integer bit patterns by biasing the sign bit. For IEEE finite
+ * values reverse negative magnitudes and normalize both encodings of zero. */
+static uint64_t order_key(unsigned bank, const uint8_t *v)
+{
+    if (bank >= TZ_EDIT_M) return *v;
+    unsigned width = slot_width[bank];
+    uint64_t bits = width == 8 ? tz_u64(v) : width == 4 ? tz_u32(v) : width == 2 ? tz_u16(v) : *v;
+    uint64_t sign = UINT64_C(1) << (8*width - 1);
+    if (bank == REAL_SLOT || bank == LREAL_SLOT)
+        return bits & sign ? sign - (bits ^ sign) : sign + bits;
+    if (bank == SINT_SLOT || bank == INT16_SLOT || bank == INT32_SLOT ||
+        bank == TIME_SLOT || bank == LINT_SLOT) return bits ^ sign;
+    return bits;
+}
+
+static bool condition_matches(const TzResource *vm, const TzPredicate *predicate, uint8_t inputs)
+{
+    const TzOverride *c = &predicate->value;
+    unsigned bank = c->bank, index = c->index;
+    const uint8_t *raw = bank == TZ_EDIT_I ? &inputs : vm->state + edit_offset(vm, bank, index);
+    uint8_t bit = (*raw >> (index & 7)) & 1;
+    uint64_t a = order_key(bank, effective(vm, bank, index, bank >= TZ_EDIT_M ? &bit : raw));
+    uint64_t b = order_key(bank, c->value);
+    switch (predicate->comparison) {
+    case 1: return a == b;
+    case 2: return a != b;
+    case 3: return a > b;
+    case 4: return a >= b;
+    case 5: return a < b;
+    case 6: return a <= b;
+    default: return false;
+    }
+}
+
+bool tz_resource_execute(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
+                         uint8_t *outputs, const TzScanLimits *limits, TzExecution *e)
+{
+    if (!vm || !e || !vm->code || vm->fault || vm->state_size > sizeof e->working) return false;
+    bool pending = tz_execution_pending(e);
+    if (pending || e->single || e->count || e->conditional_count) {
+        TzResource frame = *vm;
+        frame.state = e->working;
+        if (pending) inputs = e->inputs;
+        else memcpy(frame.state, vm->state, vm->state_size);
+        bool ok = run_scan(&frame, logical_ms, inputs, outputs, limits, e);
+        e->single = false;
+        if (!ok) {
+            vm->fault = frame.fault;
+            vm->fault_pc = frame.fault_pc;
+            vm->fault_index = frame.fault_index;
+            vm->fault_count = frame.fault_count;
+            return false;
+        }
+        if (tz_execution_pending(e)) return true;
+        memcpy(vm->state, frame.state, vm->state_size);
+    } else if (!tz_resource_scan_limited(vm, logical_ms, inputs, outputs, limits)) return false;
+    e->reason = e->after_scan.comparison && condition_matches(vm, &e->after_scan, inputs)
+                ? TZ_HALT_CONDITION : TZ_HALT_NONE;
+    e->pc = e->reason ? (uint16_t)(vm->code_size - 1) : 0;
+    return true;
+}
+#endif

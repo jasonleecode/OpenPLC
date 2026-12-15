@@ -94,6 +94,40 @@ QByteArray UcodeDebug::edit(const QString& name, int action, const QVariant& val
     return request;
 }
 
+QByteArray UcodeDebug::condition(const QString& name, const QString& op, const QVariant& value) const
+{
+    QByteArray request(1, TZ_EXEC_CONDITION);
+    if (name.isEmpty()) return request;
+    const int code = QStringList{"==", "!=", ">", ">=", "<", "<="}.indexOf(op);
+    const auto slot = edit(name, TZ_FORCE, value);
+    if (code < 0 || slot.isEmpty()) return {};
+    return request + char(code) + slot.mid(1);
+}
+
+QByteArray UcodeDebug::conditionalBreakpoints(const QList<int>& points, const QString& name,
+                                               const QString& op, const QVariant& value) const
+{
+    QByteArray request(1, TZ_EXEC_WHEN);
+    if (points.isEmpty() && name.isEmpty()) return request;
+    const auto addresses = breakpoints(points);
+    const auto predicate = condition(name, op, value);
+    if (addresses.size() <= 1 || predicate.size() <= 1) return {};
+    return request + char(points.size()) + addresses.mid(1) + predicate.mid(1);
+}
+
+QByteArray UcodeDebug::breakpoints(const QList<int>& points)
+{
+    if (points.size() > TZ_POINT_MAX) return {};
+    QByteArray request(1, TZ_EXEC_POINTS);
+    int previous = -1;
+    for (int pc : points) {
+        if (pc <= previous || pc > UINT16_MAX) return {};
+        request.append(char(pc)).append(char(pc >> 8));
+        previous = pc;
+    }
+    return request;
+}
+
 bool UcodeDebug::setForces(QByteArrayView pairs)
 {
     if (pairs.size() % 2 || pairs.size() > 2 * TZ_FORCE_MAX) return false;

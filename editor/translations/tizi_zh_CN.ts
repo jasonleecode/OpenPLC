@@ -745,6 +745,10 @@
         <source>UCODE variables are read-only.</source>
         <translation>UCODE 变量为只读。</translation>
     </message>
+    <message>
+        <source>Invalid UCODE breakpoint or pause condition.</source>
+        <translation>UCODE 断点或暂停条件无效。</translation>
+    </message>
 </context>
 <context>
     <name>DownloadDialog</name>
@@ -2234,8 +2238,8 @@ Reopen Project Settings to use the new driver.</source>
         <translation>（TIME/DATE/TOD/DT 使用纳秒，TIME 也可使用 T#…）</translation>
     </message>
     <message>
-        <source>Single Step</source>
-        <translation>单步</translation>
+        <source>Single scan</source>
+        <translation>单扫描</translation>
     </message>
     <message>
         <source>Program changed. Save, build and download before debugging.</source>
@@ -2542,6 +2546,58 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>Source changed. Rebuild to refresh diagnostics.</source>
         <translation>源文件已改变，请重新构建以刷新诊断信息。</translation>
+    </message>
+    <message>
+        <source>Breakpoint (F9)</source>
+        <translation>切换断点 (F9)</translation>
+    </message>
+    <message>
+        <source>Instruction (F10)</source>
+        <translation>单指令 (F10)</translation>
+    </message>
+    <message>
+        <source>Pause the current UCODE program first.</source>
+        <translation>请先暂停当前 UCODE 程序。</translation>
+    </message>
+    <message>
+        <source>Select an executable ST or IL line in the current build.</source>
+        <translation>请在当前构建对应的 ST 或 IL 源码中选择可执行行。</translation>
+    </message>
+    <message>
+        <source>A maximum of %1 instruction breakpoints is supported.</source>
+        <translation>最多支持 %1 个指令断点。</translation>
+    </message>
+    <message>
+        <source>Pause condition met.</source>
+        <translation>已满足暂停条件。</translation>
+    </message>
+    <message>
+        <source>Breakpoint reached.</source>
+        <translation>已命中断点。</translation>
+    </message>
+    <message>
+        <source>Instruction completed.</source>
+        <translation>已执行一条指令。</translation>
+    </message>
+    <message>
+        <source>Conditional breakpoint (Shift+F9)</source>
+        <translation>条件断点 (Shift+F9)</translation>
+    </message>
+    <message>
+        <source>Conditional breakpoint</source>
+        <translation>条件断点</translation>
+    </message>
+    <message>
+        <source>Call stack</source>
+        <translation>调用栈</translation>
+    </message>
+    <message>
+        <source>Suspended scan</source>
+        <translation>扫描中间值</translation>
+    </message>
+    <message>
+        <source>Select a debugger variable first.</source>
+        <translation>请先在调试器中选择变量。</translation>
     </message>
 </context>
 <context>
@@ -3186,6 +3242,14 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>UCODE scan failed. Outputs cleared. Reset before running again.</source>
         <translation>UCODE 扫描失败，输出已清零。请复位后重新运行。</translation>
+    </message>
+    <message>
+        <source>Invalid UCODE breakpoint or pause condition.</source>
+        <translation>UCODE 断点或暂停条件无效。</translation>
+    </message>
+    <message>
+        <source>Finish or stop the suspended scan before editing variables.</source>
+        <translation>请先完成或停止已暂停的扫描，再编辑变量。</translation>
     </message>
 </context>
 <context>

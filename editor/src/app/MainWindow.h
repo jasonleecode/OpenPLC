@@ -167,7 +167,20 @@ private:
     void refreshGraphDebug();
     void setDebugCapabilities(bool symbolic,bool step,bool reset,bool condition);
     void refreshDebugInstances(const QJsonObject& manifest);
-    void configurePauseCondition();
+    void configurePauseCondition(bool atLine = false);
+    QList<int> currentLinePoints() const;
+    void toggleUcodeBreakpoint();
+    int ucodeBodyLine(const PouModel* pou) const;
+    void showExecution(int reason, int pc, const QList<int>& points,
+                       const QList<int>& conditional = {}, quint32 acc = 0, quint64 wide = 0);
+    void showCallStack(int frame, int line, int column);
+    void refreshExecutionMarks();
+    QList<int> m_breakpoints, m_conditionalPoints;
+    QComboBox* m_callStack = nullptr;
+    QLabel* m_registerLabel = nullptr;
+    int m_executionLine = -1;
+    bool m_scanSuspended = false;
+    QLabel* m_pcLabel = nullptr;
     QTableWidget*   m_debuggerTable = nullptr;
     QTabWidget*     m_consoleTabs = nullptr;
     QPlainTextEdit* m_consoleEdit = nullptr;

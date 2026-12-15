@@ -27,12 +27,19 @@ public:
     bool coherentSnapshots() const;
     void control(const QString& command);
     void writeVariable(const QString& name, const QVariant& value, bool force);
+    void setConditionalBreakpoints(const QList<int>& points, const QString& name,
+                                   const QString& op, const QVariant& value);
+    void setBreakpoints(const QList<int>& points);
+    void stepInstruction();
     void setPauseCondition(const QString& name, const QString& op, const QVariant& value);
     void releaseVariable(const QString& name);
     bool isConnected()const
     {
         return m_connected;
     }
+    bool supportsExecution() const { return m_ucodeActive && (m_capabilities & 0x80); }
+    bool supportsFrames() const { return supportsExecution() && (m_capabilities & 0x04); }
+    bool showingFrame() const { return m_framePc >= 0; }
     bool supportsCondition()const
     {
         return m_capabilities & 8;
@@ -50,6 +57,8 @@ public:
         return m_uri;
     }
 signals:
+    void executionPosition(int reason, int pc, const QList<int>& points,
+                           const QList<int>& conditional, quint32 acc, quint64 wide);
     void connectionChanged(bool connected);
     void runStateChanged(const QString& state);
     void valuesChanged(const QVector<SimDebugValue>& values);
@@ -72,6 +81,9 @@ private:
     QTimer m_poll;
     QString m_uri;
     QByteArray m_expectedBuild;
+    void queryExecution();
+    int m_framePc = -1;
+    void requestExecution(const QByteArray& request);
     UcodeDebug m_ucode;
     bool m_ucodeActive = false, m_mismatch = false, m_discardCapture = false;
     QVector<Symbol> m_symbols;

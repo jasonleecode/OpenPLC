@@ -44,6 +44,8 @@
   - [x] R6q 验证 [UCODE v16](../docs/ucode-loops.md) 的动态循环、执行预算、超时、故障定位和复位。
   - [x] R6r 接通 [UCODE 在线调试](../docs/ucode-online.md)、趋势、FBD 数值连线和断线清理。
   - [x] R6s 交叉编译 LPC824 NCC 固件并[测量加入 VM 的链接开销](../docs/ucode-lpc824-budget.md)。
+  - [x] R6t 在 SmartSim 和 Linux Runtime 接入 [ST 和 IL 行断点、单指令与扫描条件暂停](../docs/ucode-online.md)。
+  - [x] R6u 验证条件断点、分页暂停快照、复杂 IL 的指令位置与多层调用栈。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
 
 ## 既有任务与复核基线

@@ -230,7 +230,8 @@ private slots:
         QVERIFY(image.open(QIODevice::ReadOnly));
         QVERIFY(map.open(QIODevice::ReadOnly));
         UcodeDebug debug;
-        QVERIFY(debug.load(image.readAll(), QJsonDocument::fromJson(map.readAll()).object()));
+        const auto mapping = QJsonDocument::fromJson(map.readAll()).object();
+        QVERIFY(debug.load(image.readAll(), mapping));
         QTemporaryDir store;
         QStringList muxInputs;
         for (const auto& scan : MuxTest::scans) muxInputs << QString::number(scan.inputs);
@@ -264,11 +265,44 @@ private slots:
             QVERIFY(!session.symbolsAvailable());
             QVERIFY(values.isEmpty());
         } else if (fixture == "loops") {
+            QVERIFY(session.supportsExecution() && session.supportsCondition());
+            QSignalSpy position(&session, &DeviceDebugSession::executionPosition);
+            session.setBreakpoints({0});
+            QTRY_VERIFY(!position.isEmpty());
+            QCOMPARE(position.last()[2].value<QList<int>>(), QList<int>{0});
+            session.control("step");
+            QTRY_COMPARE(position.last()[0].toInt(), int(TZ_HALT_BREAK));
+            session.stepInstruction();
+            QTRY_COMPARE(position.last()[0].toInt(), int(TZ_HALT_STEP));
+            QVERIFY(position.last()[1].toInt() > 0);
+            QCOMPARE(session.snapshotTick(), 0u);
+            session.setBreakpoints({});
+            QVERIFY(session.supportsFrames());
+            int loopPc = -1;
+            const auto spans = mapping["instructions"].toArray();
+            for (const QJsonValue span : spans)
+                if (span["line"].toInt() == spans.at(0)["line"].toInt() + 3) {
+                    loopPc = span["start"].toInt();
+                    break;
+                }
+            QVERIFY(loopPc > 0);
+            session.setConditionalBreakpoints({loopPc}, "MAIN_INSTANCE.TOTAL", "==", 5);
+            QTRY_COMPARE(position.last()[3].value<QList<int>>(), QList<int>{loopPc});
+            session.control("step");
+            QTRY_COMPARE(position.last()[1].toInt(), loopPc);
+            QTRY_COMPARE(values.value("TOTAL").toInt(), 5);
+            QCOMPARE(values.value("IDX").toInt(), 3);
+            QCOMPARE(session.snapshotTick(), 0u);
+            QVERIFY(session.showingFrame());
+            session.setConditionalBreakpoints({}, {}, {}, {});
+            session.setPauseCondition("MAIN_INSTANCE.TOTAL", "==", 10);
             for (quint64 tick = 1; tick <= 2; ++tick) {
                 session.control("step");
                 QTRY_COMPARE(session.snapshotTick(), tick);
+                QTRY_COMPARE(position.last()[0].toInt(), tick == 1 ? int(TZ_HALT_CONDITION) : int(TZ_HALT_NONE));
                 QCOMPARE(values.value("TOTAL").toInt(), 10);
-                QVERIFY(values.value("VALID").toBool());
+                QCOMPARE(values.value("VALID").toBool(), tick == 2);
+                if (tick == 1) session.setPauseCondition({}, {}, {});
             }
             session.control("step");
             QTRY_VERIFY(errors.join("\n").contains("Scan instruction budget exhausted"));

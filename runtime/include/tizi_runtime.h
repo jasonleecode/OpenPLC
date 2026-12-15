@@ -42,6 +42,9 @@ typedef struct {
     uint16_t fault;
     uint32_t period_ms, scan_us, overruns;
     uint64_t tick, logical_ms, next_us;
+#ifdef TIZI_WITH_UCODE
+    uint64_t pending_ms;
+#endif
     uint32_t session, owner, last_seen_ms, session_counter, last_sequence, last_request_crc;
     TzMessage cached;
     uint32_t image_size, image_offset, image_crc, image_expected_crc;

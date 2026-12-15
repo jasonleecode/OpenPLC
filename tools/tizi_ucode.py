@@ -48,6 +48,8 @@ class Token:
     node: int
     generated: bool = False
     array_low: int = None
+    il: bool = False
+    frame: int = -1
 
     def error(self, message):
         origin = f" LD #{self.node}" if self.node else ""
@@ -597,6 +599,7 @@ class Frontend:
 class Backend:
     def __init__(self, frontend, project):
         self.src = frontend
+        self.il_origin = None
         self.asm = Assembler()
         self.asm.slot_initial = frontend.slot_initial
         self.retain_bytes = 0
@@ -672,7 +675,10 @@ class Backend:
         return next((row[0] for row in self.usage if row[index] > limit), None)
 
     def emit(self, *words):
+        start = len(self.asm.code)
         self.asm.instruction(*words)
+        if self.il_origin is not None:
+            self.record_span(start, self.il_origin)
         self.asm.update_version(int(words[0] != "END"))
         required = self.asm.image_size() + int(words[0] != "END")
         if required > MAX_IMAGE:
@@ -758,6 +764,13 @@ class Backend:
             self.src.used.difference_update(temporary)
 
     def evaluate(self, expr, expected):
+        previous = self.il_origin
+        if previous is not None:
+            self.il_origin = expr.token
+        self.evaluate_expression(expr, expected)
+        self.il_origin = previous
+
+    def evaluate_expression(self, expr, expected):
         op = self.operand(expr, expected)
         if op in ("TRUE", "FALSE"):
             self.emit("LD", "INT:0")
@@ -870,11 +883,18 @@ class Backend:
             self.emit("ST", self.src.symbols[name + ".Q"][1])
         self.src.used.difference_update(temporary)
 
+    def record_span(self, start, token):
+        span = dict(start=start, end=len(self.asm.code), line=token.line, column=token.column, node=token.node)
+        if token.frame >= 0:
+            span["frame"] = token.frame
+        self.mapping.append(span)
+
     def build(self):
         open_ifs = []
         for stmt in self.src.ir:
             start = len(self.asm.code)
             t = stmt.token
+            self.il_origin = t if t.il else None
             try:
                 if stmt.op in BLOCK:
                     self.emit_block(stmt)
@@ -894,8 +914,9 @@ class Backend:
             elif stmt.op == "END_IF":
                 open_ifs.pop()
             self.record_usage(t)
-            self.mapping.append(dict(start=start, end=len(self.asm.code), line=t.line,
-                                     column=t.column, node=t.node))
+            if not t.il:
+                self.record_span(start, t)
+        self.il_origin = None
         if open_ifs:
             raise open_ifs[-1].error("missing END_IF")
         self.emit("END")
@@ -1014,6 +1035,10 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
         metadata["array_bounds"] = backend.array_bounds
     if linked:
         linker.metadata(metadata)
+    else:
+        metadata["frames"] = [dict(path=front.instance, pou=front.program)]
+        for span in backend.mapping:
+            span["frame"] = 0
     return image, metadata
 
 

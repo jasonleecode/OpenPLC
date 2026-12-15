@@ -73,8 +73,8 @@
 | 编译入口 | [链接器](../tools/tizi_link.py)支持多 POU 和周期调度，可[汇编](../tools/tizi_resource.py) `.tzil` | 五种语言均为子集，已支持 CASE、ELSIF 和[动态循环](ucode-loops.md)，尚缺显式 RETURN |
 | 执行内核 | [C 虚拟机](../runtime/core/resource.c)支持布尔逻辑、位串、8～64 位整数、REAL、LREAL、基础 TIME、算术、比较、条件分支、边沿、计数和定时 | 复杂类型、动态调用栈、分任务执行预算 |
 | 资源与内存 | [Resource v1](runtime-resource-v1.md)支持镜像校验、初值和扩展寻址 | [v14](ucode-capacity.md) 镜像上限 64 KiB，状态区 8 KiB，数值区各 255 槽、M 区 232 位 |
-| Linux Runtime | 可选启用 UCODE，支持 v2 下载、校验、持久化、单步、复位、故障清零、镜像摘要、扫描快照、标量编辑和故障定位 | 条件暂停 |
-| 编辑器和 SmartSim | UCODE 构建、下载、同镜像仿真、标量编辑、LD 和 FBD 监视、趋势、诊断跳转 | 完整中间值映射及断点 |
+| Linux Runtime | 可选启用 UCODE，支持 v2 下载、校验、持久化、单步、复位、故障清零、镜像摘要、扫描快照、标量编辑、故障定位、条件暂停、断点、单指令和暂停工作区快照 | 同时为多个源码行设置不同断点条件 |
+| 编辑器和 SmartSim | UCODE 构建、下载、同镜像仿真、标量编辑、LD 和 FBD 监视、趋势、诊断跳转、ST 和 IL 行断点、扫描中间值和内联调用栈 | 未保留在变量槽中的图形信号 |
 | 跨架构验证 | [功能块验证](ucode-blocks.md)中 23 份资源在 x86-64 与 QEMU Cortex-M0 各执行 128 次，2944 次输出与状态区 CRC 对照一致 | 完整固件的资源占用、真机时序和 RISC-V 验证 |
 
 当前可以按 [Runtime 使用说明](../runtime/readme.md)启用 `TIZI_ENABLE_UCODE` 并运行样例。Linux 运行时默认关闭该选项。LPC824 仍使用 NCC，现有分区暂不调整。
@@ -212,8 +212,10 @@ Build
 - [x] 显示定时器 ET、PT 与计数器 CV、PV，用镜像摘要和 PC 定位除零、溢出所对应的语句。
 - [x] [标量写入、强制、释放、趋势采样和断线清理](ucode-online.md)已接入 SmartSim 和 Linux Runtime。
 - [x] 为 FBD 连线显示可从扫描快照还原的数值，验证混合语言功能块输出和平均值。
-- [ ] 补齐扫描中间值映射，为 ST、IL 标出执行位置。支持单指令、断点、条件断点和调用栈。
-- [ ] 区分单指令与单扫描的暂停语义，定义暂停期间输出、逻辑时间和强制值的处理。
+- [x] 在 SmartSim 和 Linux Runtime 上接入[扫描结束条件暂停、ST 和 IL 行断点、单指令和执行位置](ucode-online.md)。
+- [x] 区分单指令与单扫描，暂停时冻结本拍输入和预算，只有完整扫描才提交状态、逻辑时间和保持记录。
+- [x] 在 SmartSim 和 Linux Runtime 查看暂停工作区、累加器、扫描输入和内部 Q，按目标指令执行前的值判定条件断点。普通快照和趋势仍使用完整扫描数据。
+- [x] 跟踪复杂 IL 表达式的操作符和操作数位置，按展开调用点还原 PROGRAM、FUNCTION 和 FUNCTION_BLOCK 的调用栈。调用信息保留在 PC 映射文件中。
 
 验收时，错误版本的符号表无法读写变量。程序替换或断线后清除旧值和强制状态。已有调试能力见[编辑器调试说明](editor-debug.md)。
 

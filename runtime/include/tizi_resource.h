@@ -70,6 +70,38 @@ typedef struct {
     uint8_t slot_counts[TZ_RESOURCE_BANKS];
 } TzResource;
 
+/* Optional host debugger. Zero on load, reset and session release.
+ * The suspended scan owns its input sample and uncommitted state. */
+enum { TZ_HALT_NONE, TZ_HALT_BREAK, TZ_HALT_STEP, TZ_HALT_CONDITION };
+enum { TZ_EXEC_QUERY, TZ_EXEC_CONDITION, TZ_EXEC_POINTS, TZ_EXEC_STEP,
+       TZ_EXEC_WHEN, TZ_EXEC_DETAILS, TZ_POINT_MAX = 16 };
+typedef struct {
+    TzOverride value;
+    uint8_t comparison; /* zero disables, otherwise wire comparator + 1 */
+} TzPredicate;
+typedef struct {
+    uint8_t working[TZ_RESOURCE_MAX_STATE];
+    uint64_t wide, elapsed_us;
+    uint32_t remaining, logical_ms;
+    int32_t acc;
+    uint16_t pc, points[TZ_POINT_MAX];
+    uint8_t count, inputs, reason;
+    TzPredicate after_scan, before_instruction;
+    uint16_t conditional[TZ_POINT_MAX];
+    uint8_t conditional_count;
+    bool single;
+} TzExecution;
+
+static inline bool tz_execution_pending(const TzExecution *e)
+{
+    return e->reason == TZ_HALT_BREAK || e->reason == TZ_HALT_STEP;
+}
+
+bool tz_execution_configure(const TzResource *vm, TzExecution *e,
+                            const uint8_t *request, size_t size);
+bool tz_resource_execute(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
+                         uint8_t *outputs, const TzScanLimits *limits, TzExecution *e);
+
 typedef enum {
     TZ_RES_OK, TZ_RES_FORMAT, TZ_RES_VERSION, TZ_RES_CRC,
     TZ_RES_CAPACITY, TZ_RES_CODE

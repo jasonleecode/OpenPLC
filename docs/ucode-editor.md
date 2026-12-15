@@ -93,7 +93,7 @@ cmake --build /tmp/tizi-ucode -j4
 - [整数余数 MOD](ucode-mod.md)要求指令版本 11。支持 INT 和 DINT，余数与被除数同号或为零，除数为零时返回零。
 - [四种新增整数和显式转换](ucode-integers.md)要求指令版本 12。支持 SINT、USINT、UINT、UDINT 的运算、MOD、初值、保持和在线监视。
 - [Linux 驱动](../editor/tests/drivers/linux/driver.json)配置 4 路输入和 4 路输出，镜像最多 64 KiB，状态区最多 8 KiB。[指令 v14](ucode-capacity.md) 支持每类数值 255 槽、内部 M 位 232 个，局部 BOOL、图形临时变量、功能块布尔输出和表达式中间结果共用该空间。容量不足会拒绝构建。
-- SmartSim 和 Linux Runtime 均支持标量在线编辑、趋势、LD 布尔通断和 FBD 数值监视。无法从扫描前后状态还原的中间信号不显示。条件暂停、设备端符号存储仍待实现。支持 ST、LD、FBD、IL、SFC 子集。支持 [64 位类型、定长数组和结构体](ucode-wide.md)，以及[枚举、STRING、DATE、TOD、DT、CASE、ELSIF 和有界 FOR](ucode-values.md)。[v16 循环样例](ucode-loops.md)覆盖动态 FOR、WHILE、REPEAT、EXIT、扫描故障和复位。
+- SmartSim 和 Linux Runtime 均支持标量在线编辑、趋势、LD 布尔通断和 FBD 数值监视。无法从扫描前后状态还原的中间信号不显示。支持[条件暂停、ST 和 IL 条件断点、单指令、扫描中间值与调用栈](ucode-online.md)，符号和源码映射由编辑器保存。支持 ST、LD、FBD、IL、SFC 子集。支持 [64 位类型、定长数组和结构体](ucode-wide.md)，以及[枚举、STRING、DATE、TOD、DT、CASE、ELSIF 和有界 FOR](ucode-values.md)。[v16 循环样例](ucode-loops.md)覆盖动态 FOR、WHILE、REPEAT、EXIT、扫描故障和复位。
 
 ## 回归
 

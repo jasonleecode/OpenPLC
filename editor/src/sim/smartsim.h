@@ -34,6 +34,10 @@ public slots:
     void pauseProgram();
     void writeVariable(const QString& name,const QVariant& value);
     void setTraceVariables(const QStringList& names);
+    void setConditionalBreakpoints(const QList<int>& points, const QString& name,
+                                   const QString& op, const QVariant& value);
+    void setBreakpoints(const QList<int>& points);
+    void stepInstruction();
     void setPauseCondition(const QString& name,const QString& op,const QVariant& value);
     QJsonObject debugSymbols() const {return m_symbols;}
     void forceVariable(const QString& name, const QVariant& value);
@@ -44,6 +48,8 @@ public slots:
                        const QStringList& aoVars);
 
 signals:
+    void executionPosition(int reason, int pc, const QList<int>& points,
+                           const QList<int>& conditional, quint32 acc, quint64 wide);
     void debugValuesChanged(const QVector<SimDebugValue>& vars);
     void debugValidityChanged(bool valid,const QString& reason);
     void traceUpdated(const QJsonArray& samples);
@@ -69,6 +75,8 @@ private:
     QString m_retainProject;
     bool loadUcode(const QByteArray& image, const QJsonObject& mapping);
     bool scanUcode();
+    void configureExecution(const QByteArray& request);
+    void publishExecution();
     void editUcode(int action, const QString& name, const QVariant& value = {});
     void publishUcode();
     bool ensureSimulator();

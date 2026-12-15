@@ -31,7 +31,7 @@ python3 tools/tizi_resource.py runtime/examples/latch.tzil -o "$build_dir/latch.
 旧脚本可继续使用 `--mode RESOURCE` 和 `-DTIZI_ENABLE_RESOURCE=ON`。同时指定两个构建选项时以 `TIZI_ENABLE_UCODE` 为准。已有 `.tzr` 文件无需重新汇编。
 
 - 通过 v2 协议下载前检查 HELLO 的 `0x08` 模式位。支持[下载前能力协商](../docs/runtime-v2.md#ucode-下载前能力协商)的目标在 CAPABILITIES 中置位 `0x10`，命令 `0x36` 返回实际可用的指令版本、镜像和状态区容量。Linux [UCODE v16](../docs/ucode-loops.md) 预算为 65536 B 镜像和 8192 B 状态区。加载器会校验资源格式、指令、状态区需求和 I/O 能力。
-- 通过协议安装后需显式运行。当前支持复位、单扫描、镜像身份核对、扫描快照、[标量编辑和强制](../docs/ucode-online.md)、[功能块与算术故障定位](../docs/ucode-blocks.md)、[指令版本 4 的选择与数学函数](../docs/ucode-functions.md)、[指令版本 5 的 MUX 与功能块重复调用](../docs/ucode-mux.md)、[指令版本 6 的 REAL 与数值转换](../docs/ucode-real.md)和[指令版本 7 的浮点数学函数](../docs/ucode-math.md)。Qt 和 SmartSim 复用 PC 上的符号表，暂不支持 UCODE 源码断点。
+- 通过协议安装后需显式运行。当前支持复位、单扫描、镜像身份核对、扫描快照、[标量编辑和强制](../docs/ucode-online.md)、[功能块与算术故障定位](../docs/ucode-blocks.md)、[指令版本 4 的选择与数学函数](../docs/ucode-functions.md)、[指令版本 5 的 MUX 与功能块重复调用](../docs/ucode-mux.md)、[指令版本 6 的 REAL 与数值转换](../docs/ucode-real.md)和[指令版本 7 的浮点数学函数](../docs/ucode-math.md)。Qt 和 SmartSim 复用 PC 上的符号表，支持 ST 和 IL 的普通断点和条件断点、单指令、暂停工作区快照与扫描结束条件。编辑器通过源码映射还原调用栈。
 - 若配置时检测到 `arm-none-eabi-gcc` 与 `qemu-system-arm`，CTest 会额外运行 Cortex-M0 输出对照。可用 `ctest --test-dir "$build_dir" -N` 查看已注册的测试。
 
 ## 在 Linux 上运行 NCC 和 XCODE 程序
@@ -72,7 +72,7 @@ Linux 参考 I/O 为 4 路 DI/DO，`--inputs 0x1` 设置虚拟输入位。`--inp
 ## 执行、故障与存储
 
 - 共享核心负责运行、暂停、停止、复位、单扫描、扫描边界条件、逻辑时钟和超期统计。UCODE 使用镜像头中的周期，NCC 和 XCODE 使用 matiec 的 `common_ticktime__`。周期范围为 1–65535 ms。
-- 暂停/停止冻结 PLC 逻辑时间；单步推进一个周期；运行漏过周期时按实际调度间隔推进时间并报告超期。包装层处理 32 位系统 tick 回绕。
+- 暂停/停止冻结 PLC 逻辑时间；单扫描完成时推进一个周期，UCODE 指令暂停期间保留本拍已采样的输入；运行漏过周期时按实际调度间隔推进时间并报告超期。包装层处理 32 位系统 tick 回绕。
 - 停止、暂停和故障清零物理输出。变量保留到 Reset；Reset 清除强制/条件、重建程序初始状态并保持停止。
 - Linux 的 UCODE、NCC 和 XCODE 均在受监督的工作进程中执行。默认单次调用看门狗 200 ms，可用 `--watchdog-ms` 调整（1–2000）。崩溃、字节码陷阱和死循环不会带走 TCP/串口服务；状态进入 Fault，可 Reset 或重新下载。
 - 下载必须经过会话、模式/格式/容量检查、顺序写入、整镜像 CRC32、实际加载验证。Linux 使用临时文件、文件同步、原子替换和目录同步；坏镜像、CRC 错误和未提交下载不会覆盖已有程序。

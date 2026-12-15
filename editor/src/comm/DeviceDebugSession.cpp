@@ -47,6 +47,7 @@ void DeviceDebugSession::disconnectDevice()
     m_capabilities = 0;
     m_startAfterReset = false;
     m_readIndex = -1;
+    m_framePc = -1;
     m_lastState = -1;
     m_symbols.clear();
     m_snapshotSize = 0;
@@ -123,6 +124,7 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
         if (error.startsWith("Runtime error 9:")) {
             m_readIndex = -1;
             m_ucode.setForces({});
+            m_framePc = -1;
             m_symbolic = false;
             m_capabilities = (m_capabilities & TZ_DEBUG_UCODE_FAULT) | 2;
             m_values.clear();
@@ -152,6 +154,20 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
         }
         if(m_connected && (cmd==0x11 || cmd==0x25) && (error.startsWith("Runtime error 3:") || error.startsWith("Runtime error 2:"))){
             m_startAfterReset=false;emit errorOccurred(error);return;
+        }
+        if (cmd == TZ_UCODE_FRAME && (error.startsWith("Runtime error 1:") ||
+                                      error.startsWith("Runtime error 4:"))) {
+            // A resume or step can overtake a queued poll for the old PC.
+            m_readIndex = m_framePc = -1;
+            m_discardCapture = false;
+            m_protocol->sendGetStatus();
+            if (error.startsWith("Runtime error 1:")) queryExecution();
+            return;
+        }
+        if (cmd == TZ_UCODE_DEBUG && (error.startsWith("Runtime error 1:") ||
+                                      error.startsWith("Runtime error 4:"))) {
+            emit errorOccurred(error);
+            return;
         }
         if ((cmd == TZ_UCODE_EDIT || (cmd >= 0x22 && cmd <= 0x27)) &&
             (error == "Command rejected by target" || error.startsWith("Runtime error 1:") ||
@@ -193,7 +209,11 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
                             m_count == 0 && data.mid(4, 32) == m_ucode.digest();
             m_mismatch = !m_ucodeActive;
             m_symbolic = m_ucodeActive;
-            m_capabilities = m_ucodeActive ? (m_capabilities & (TZ_DEBUG_UCODE_FAULT | TZ_DEBUG_UCODE_EDIT | 3)) : 0;
+            if (!m_ucodeActive) m_capabilities = 0;
+            else {
+                m_capabilities &= TZ_DEBUG_UCODE_FAULT | TZ_DEBUG_UCODE_EDIT | TZ_DEBUG_UCODE_EXEC | TZ_DEBUG_UCODE_FRAME | 0x0b;
+                if (!supportsExecution()) m_capabilities &= ~8;
+            }
             m_connected = true;
             emit connectionChanged(true);
             emit capabilitiesChanged(!readOnly(), m_capabilities & 1, m_capabilities & 2);
@@ -213,6 +233,39 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         m_index = 0;
         m_symbols.clear();
         nextSymbol();
+        return;
+    }
+    if (cmd == TZ_UCODE_DEBUG) {
+        if (!supportsExecution()) return;
+        if (data.isEmpty()) {
+            m_protocol->sendGetStatus();
+            queryExecution();
+            return;
+        }
+        const bool extended = supportsFrames();
+        const int header = extended ? 48 : 35;
+        const int total = (data.size() - header) / 2;
+        const int count = extended && data.size() >= header ? quint8(data[35]) : total;
+        if (data.size() < header || (data.size() - header) % 2 || count > TZ_POINT_MAX ||
+            count > total || total - count > TZ_POINT_MAX ||
+            data.left(32) != m_ucode.digest() || quint8(data[32]) > TZ_HALT_CONDITION) {
+            fail(tr("UCODE snapshot does not match the current build."));
+            return;
+        }
+        QList<int> points, conditional;
+        const auto* raw = reinterpret_cast<const uint8_t*>(data.constData());
+        for (int i = 0; i < total; ++i)
+            (i < count ? points : conditional) << tz_u16(raw + header + 2*i);
+        // The worker keeps its continuation until the next scheduled scan.
+        // Never request a paused frame while the scheduler is running.
+        const int reason = m_lastState == TZ_PAUSED ? raw[32] : int(TZ_HALT_NONE);
+        const int pc = tz_u16(raw + 33);
+        const bool wasFrame = showingFrame();
+        m_framePc = extended && (reason == TZ_HALT_BREAK || reason == TZ_HALT_STEP) ? pc : -1;
+        if (wasFrame || showingFrame()) m_discardCapture = m_readIndex >= 0;
+        emit executionPosition(reason, pc, points, conditional,
+                               extended ? tz_u32(raw + 36) : 0, extended ? tz_u64(raw + 40) : 0);
+        if ((wasFrame || showingFrame()) && m_readIndex < 0) poll();
         return;
     }
     if (cmd == TZ_UCODE_EDIT) {
@@ -238,7 +291,7 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         emit errorOccurred(m_ucode.faultMessage(quint8(data[32]), pc, index, detailed ? quint8(data[39]) : 0));
         return;
     }
-    if (cmd == TZ_UCODE_CAPTURE) {
+    if (cmd == TZ_UCODE_CAPTURE || cmd == TZ_UCODE_FRAME) {
         if (!m_ucodeActive || !m_symbolic) return;
         if (data.size() != 4 || tz_u32(reinterpret_cast<const uint8_t*>(data.constData())) !=
                 TZ_UCODE_HEADER + m_ucode.stateSize() ||
@@ -270,7 +323,8 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         m_snapshotTick = tz_u64(bytes);
         m_snapshotNs = tz_u64(bytes + 8);
         m_values = m_ucode.values({QByteArrayView(data).sliced(TZ_UCODE_HEADER),
-            bytes[49], bytes[16], bytes[49], bytes[50], bytes[51], m_snapshotTick != 0});
+            bytes[49], showingFrame() ? bytes[TZ_UCODE_HEADER] : bytes[16],
+            bytes[49], bytes[50], bytes[51], m_snapshotTick != 0 && !showingFrame()});
         emit valuesChanged(m_values);
         return;
     }
@@ -307,6 +361,12 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
             if (m_ucodeActive && (m_capabilities & TZ_DEBUG_UCODE_FAULT))
                 m_protocol->requestCommand(TZ_UCODE_FAULT);
         }
+        if (showingFrame() && data[0] != TZ_PAUSED) {
+            m_framePc = -1;
+            m_discardCapture = m_readIndex >= 0;
+        }
+        if (supportsExecution() && data[0] == TZ_PAUSED && m_lastState != TZ_PAUSED)
+            queryExecution();
         m_lastState = quint8(data[0]);
         emit runStateChanged(
             data[0] == TZ_ERROR ? "Fault" : data[0] == TZ_EMPTY ? "Empty" : data[0] == 1 ? "Running" : data[0] ==
@@ -424,6 +484,8 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
     if (cmd == 0x11 || (cmd >= 0x22 && cmd <= 0x27)) {
         emit logMessage("Target command confirmed");
         m_protocol->sendGetStatus();
+        if (supportsExecution() && (cmd == 0x11 || cmd == 0x25))
+            queryExecution();
     }
 }
 void DeviceDebugSession::nextSymbol()
@@ -451,8 +513,11 @@ void DeviceDebugSession::poll()
     m_values.clear();
     if (m_ucodeActive) {
         m_readIndex = 0;
-        m_protocol->requestCommand(TZ_UCODE_HEADER + m_ucode.stateSize() > TZ_PAYLOAD
-                                   ? TZ_UCODE_CAPTURE : TZ_UCODE_SNAPSHOT);
+        if (showingFrame())
+            m_protocol->requestCommand(TZ_UCODE_FRAME, m_ucode.digest() + indexBytes(m_framePc));
+        else
+            m_protocol->requestCommand(TZ_UCODE_HEADER + m_ucode.stateSize() > TZ_PAYLOAD
+                                       ? TZ_UCODE_CAPTURE : TZ_UCODE_SNAPSHOT);
         return;
     }
     if (m_symbols.isEmpty()) {
@@ -620,7 +685,7 @@ QVariant DeviceDebugSession::decode(const Symbol& s, const QByteArray& b)const
 }
 bool DeviceDebugSession::readOnly() const
 {
-    return m_mismatch || (m_ucodeActive && !(m_capabilities & TZ_DEBUG_UCODE_EDIT));
+    return m_mismatch || showingFrame() || (m_ucodeActive && !(m_capabilities & TZ_DEBUG_UCODE_EDIT));
 }
 
 void DeviceDebugSession::writeVariable(const QString& name, const QVariant& value, bool force)
@@ -667,12 +732,41 @@ void DeviceDebugSession::releaseVariable(const QString& name)
     emit errorOccurred("Unknown variable path");
 }
 
+void DeviceDebugSession::queryExecution()
+{
+    requestExecution(QByteArray(1, supportsFrames() ? TZ_EXEC_DETAILS : TZ_EXEC_QUERY));
+}
+
+void DeviceDebugSession::setConditionalBreakpoints(const QList<int>& points, const QString& name,
+                                                  const QString& op, const QVariant& value)
+{
+    if (supportsFrames()) requestExecution(m_ucode.conditionalBreakpoints(points, name, op, value));
+}
+
+void DeviceDebugSession::requestExecution(const QByteArray& request)
+{
+    if (!m_connected || !m_protocol || !supportsExecution()) return;
+    if (request.isEmpty()) emit errorOccurred(tr("Invalid UCODE breakpoint or pause condition."));
+    else m_protocol->requestCommand(TZ_UCODE_DEBUG, m_ucode.digest() + request);
+}
+
+void DeviceDebugSession::setBreakpoints(const QList<int>& points)
+{
+    requestExecution(UcodeDebug::breakpoints(points));
+}
+
+void DeviceDebugSession::stepInstruction()
+{
+    requestExecution(QByteArray(1, TZ_EXEC_STEP));
+}
+
 void DeviceDebugSession::setPauseCondition(const QString& name, const QString& op, const QVariant& value)
 {
     if (!m_symbolic || !(m_capabilities & 8)) {
         emit errorOccurred("Target does not support scan-boundary conditions");
         return;
     }
+    if (m_ucodeActive) return requestExecution(m_ucode.condition(name, op, value));
     if (name.isEmpty()) {
         m_protocol->requestCommand(0x27, indexBytes(65535));
         return;

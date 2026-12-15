@@ -66,6 +66,71 @@ static void test_limits(void)
     step(30, 0, 0);
 }
 
+static void test_execution(void)
+{
+    TzExecution e = {0};
+    assert(load(make_image(latch, sizeof latch)) == TZ_RES_OK);
+    uint8_t out = 42;
+    uint8_t points[] = {TZ_EXEC_POINTS, 0,0, 8,0};
+    assert(tz_execution_configure(&vm, &e, points, sizeof points));
+    for (unsigned pc = 0; pc < 3; ++pc) {
+        points[3] = (uint8_t)pc;
+        assert(tz_execution_configure(&vm, &e, points, sizeof points) == (pc == 2));
+        if (pc < 2) assert(e.points[1] == 8);
+    }
+    points[3] = 8;
+    assert(tz_execution_configure(&vm, &e, points, sizeof points));
+    assert(tz_resource_execute(&vm, 10, 1, &out, NULL, &e));
+    assert(e.reason == TZ_HALT_BREAK && e.pc == 0);
+    e.single = true;
+    assert(tz_resource_execute(&vm, 20, 2, &out, NULL, &e));
+    assert(e.reason == TZ_HALT_STEP && e.pc == 2 && e.acc == 1 && e.logical_ms == 10);
+    assert(tz_resource_execute(&vm, 30, 2, &out, NULL, &e));
+    assert(e.reason == TZ_HALT_BREAK && e.pc == 8 && e.working[1] == 1);
+    assert(out == 42 && !state[1]);
+    uint8_t condition[] = {TZ_EXEC_CONDITION, 0, TZ_EDIT_I, 0, 1};
+    assert(tz_execution_configure(&vm, &e, condition, sizeof condition));
+    assert(tz_resource_execute(&vm, 40, 2, &out, NULL, &e));
+    assert(e.reason == TZ_HALT_CONDITION && state[1] == 1 && out == 1);
+    assert(tz_execution_configure(&vm, &e, condition, 1));
+    assert(tz_execution_configure(&vm, &e, points, 1));
+
+    // The same predicate is false before ST M0 and true at the next PC.
+    // A malformed replacement must not clear it or the unrelated point.
+    tz_resource_reset(&vm);
+    uint8_t when[] = {TZ_EXEC_WHEN, 2, 6,0, 8,0, 0,TZ_EDIT_M,0,1};
+    assert(tz_execution_configure(&vm, &e, points, sizeof points));
+    assert(tz_execution_configure(&vm, &e, when, sizeof when));
+    assert(e.count == 1 && e.points[0] == 0 && e.conditional_count == 2);
+    for (size_t n = 2; n < sizeof when; ++n)
+        assert(!tz_execution_configure(&vm, &e, when, n));
+    assert(tz_resource_execute(&vm, 10, 1, &out, NULL, &e));
+    assert(e.reason == TZ_HALT_BREAK && e.pc == 0);
+    assert(tz_resource_execute(&vm, 10, 1, &out, NULL, &e));
+    assert(e.reason == TZ_HALT_BREAK && e.pc == 8 && !state[1]);
+    assert(tz_execution_configure(&vm, &e, points, 1));
+    assert(tz_execution_configure(&vm, &e, when, 1));
+    assert(tz_resource_execute(&vm, 10, 1, &out, NULL, &e));
+    assert(!tz_execution_pending(&e) && state[1] && out == 1);
+
+    tz_resource_reset(&vm);
+    TzScanLimits limits = {.instructions = 2};
+    e.single = true;
+    assert(tz_resource_execute(&vm, 50, 1, &out, &limits, &e));
+    e.single = true;
+    assert(!tz_resource_execute(&vm, 60, 0, &out, &limits, &e));
+    assert(vm.fault == TZ_VM_BUDGET && vm.fault_pc == 4 && !state[1]);
+    tz_resource_reset(&vm);
+    uint64_t ticks = 0;
+    limits = (TzScanLimits){.instructions=9, .timeout_us=2, .now_us=test_now, .context=&ticks};
+    e.single = true;
+    assert(tz_resource_execute(&vm, 70, 1, &out, &limits, &e));
+    ticks += 1000000; /* waiting at a breakpoint does not consume execution time */
+    e.single = true;
+    assert(!tz_resource_execute(&vm, 80, 0, &out, &limits, &e));
+    assert(vm.fault == TZ_VM_TIMEOUT && vm.fault_pc == 4 && !state[1]);
+}
+
 static void test_edits(void)
 {
     assert(load(make_image(latch, sizeof latch)) == TZ_RES_OK);
@@ -169,6 +234,7 @@ static void test_boolean(void)
 int main(void)
 {
     test_limits();
+    test_execution();
     test_edits();
     test_scans();
     test_validation();

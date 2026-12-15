@@ -253,6 +253,11 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_deviceDebug,&DeviceDebugSession::runStateChanged,this,[this](const QString& state){
         if(m_plcUri!="SIM://SmartSim")setPlcRunState(state=="Running"?PlcRunState::Running:state=="Paused"?PlcRunState::Paused:state=="Fault"?PlcRunState::Error:PlcRunState::Stopped);
     });
+    connect(m_deviceDebug, &DeviceDebugSession::executionPosition, this,
+            [this](int reason, int pc, const QList<int>& points,
+                   const QList<int>& conditional, quint32 acc, quint64 wide) {
+        if (m_plcUri != "SIM://SmartSim") showExecution(reason, pc, points, conditional, acc, wide);
+    });
     connect(m_deviceDebug,&DeviceDebugSession::capabilitiesChanged,this,[this](bool symbols,bool step,bool reset){if(m_plcUri!="SIM://SmartSim")setDebugCapabilities(symbols,step,reset,m_deviceDebug->supportsCondition());});
     connect(m_deviceDebug,&DeviceDebugSession::valuesChanged,this,[this](const QVector<SimDebugValue>& values){if(m_plcUri!="SIM://SmartSim")updateDebuggerValues(values);});
     connect(m_deviceDebug,&DeviceDebugSession::logMessage,this,&MainWindow::appendPlcLog);
@@ -1165,7 +1170,7 @@ void MainWindow::setupLibraryPanel()
     for(const auto& name:QStringList{QT_TR_NOOP("Pause"),QT_TR_NOOP("Step"),QT_TR_NOOP("Reset")}) {
         auto* button=new QPushButton;
         UiLanguage::bind(button, [button, name] {
-            button->setText(name == "Step" ? tr("Single Step") : tr(name.toUtf8().constData()));
+            button->setText(name == "Step" ? tr("Single scan") : tr(name.toUtf8().constData()));
         });
         button->setProperty("debugCapability",name.toLower());button->setEnabled(false);controls->addWidget(button);
         connect(button,&QPushButton::clicked,this,[this,name]{
@@ -1174,7 +1179,64 @@ void MainWindow::setupLibraryPanel()
         });
     }
     debuggerLayout->addLayout(controls);
-    auto* condition=caption<QPushButton>(QT_TR_NOOP("Pause when…"));condition->setProperty("debugCapability","condition");condition->setEnabled(false);connect(condition,&QPushButton::clicked,this,&MainWindow::configurePauseCondition);debuggerLayout->addWidget(condition);
+    auto* execution = new QHBoxLayout;
+    auto* breakpoint = caption<QPushButton>(QT_TR_NOOP("Breakpoint (F9)"));
+    auto* instruction = caption<QPushButton>(QT_TR_NOOP("Instruction (F10)"));
+    for (auto* button : {breakpoint, instruction}) {
+        button->setProperty("debugCapability", "execution");
+        button->setEnabled(false);
+        execution->addWidget(button);
+        auto* action = new QAction(this);
+        action->setShortcut(button == breakpoint ? Qt::Key_F9 : Qt::Key_F10);
+        action->setAutoRepeat(false);
+        connect(action, &QAction::triggered, button, &QPushButton::click);
+        addAction(action);
+    }
+    m_pcLabel = new QLabel;
+    execution->addWidget(m_pcLabel);
+    debuggerLayout->addLayout(execution);
+    connect(breakpoint, &QPushButton::clicked, this, &MainWindow::toggleUcodeBreakpoint);
+    connect(instruction, &QPushButton::clicked, this, [this] {
+        if (m_runState == PlcRunState::Running || currentUcodeImage().isEmpty()) {
+            statusBar()->showMessage(tr("Pause the current UCODE program first."), 3000);
+            return;
+        }
+        if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow) m_smartSimWindow->stepInstruction();
+        else m_deviceDebug->stepInstruction();
+    });
+    auto* condition = caption<QPushButton>(QT_TR_NOOP("Pause when…"));
+    condition->setProperty("debugCapability", "condition");
+    condition->setEnabled(false);
+    connect(condition, &QPushButton::clicked, this, [this] { configurePauseCondition(); });
+    debuggerLayout->addWidget(condition);
+    auto* conditional = caption<QPushButton>(QT_TR_NOOP("Conditional breakpoint (Shift+F9)"));
+    conditional->setProperty("debugCapability", "frames");
+    conditional->setEnabled(false);
+    connect(conditional, &QPushButton::clicked, this, [this] { configurePauseCondition(true); });
+    auto* shortcut = new QAction(this);
+    shortcut->setShortcut(Qt::SHIFT | Qt::Key_F9);
+    shortcut->setAutoRepeat(false);
+    connect(shortcut, &QAction::triggered, conditional, &QPushButton::click);
+    addAction(shortcut);
+    debuggerLayout->addWidget(conditional);
+    m_registerLabel = new QLabel;
+    m_registerLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    UiLanguage::bind(m_registerLabel, [this] {
+        m_registerLabel->setText(tr("Suspended scan") + m_registerLabel->property("registers").toString());
+    });
+    m_registerLabel->hide();
+    debuggerLayout->addWidget(m_registerLabel);
+    m_callStack = new QComboBox;
+    m_callStack->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_callStack->hide();
+    UiLanguage::bind(m_callStack, [this] {
+        m_callStack->setAccessibleName(tr("Call stack"));
+        m_callStack->setToolTip(tr("Call stack"));
+    });
+    connect(m_callStack, &QComboBox::activated, this, [this](int row) {
+        jumpToUcodeDiagnostic(m_callStack->itemData(row).toString());
+    });
+    debuggerLayout->addWidget(m_callStack);
     m_traceView=new DebugTraceView(debuggerWidget);debuggerLayout->addWidget(m_traceView);
     connect(m_debuggerTable,&QTableWidget::itemSelectionChanged,this,[this]{
         updateEditButtons();
@@ -1276,6 +1338,7 @@ void MainWindow::setupCentralArea()
     // 激活不同子窗口时：同步 m_scene，并根据视图类型显示/隐藏 LD 工具栏
     connect(m_mdiArea, &QMdiArea::subWindowActivated,
             this, [this](QMdiSubWindow* sw) {
+        if (sw && (!m_breakpoints.isEmpty() || !m_conditionalPoints.isEmpty())) refreshExecutionMarks();
         // 断开旧的 canUndo/canRedo 连接
         QObject::disconnect(m_undoConn);
         QObject::disconnect(m_redoConn);
@@ -1554,10 +1617,15 @@ void MainWindow::createSmartSimWindow()
     UiLanguage::bind(m_smartSimWindow, [sim = m_smartSimWindow] { sim->setWindowTitle(tr("SmartSim - PC PLC Simulation")); });
     m_smartSimWindow->setFixedSize(820, 560);
 
+    connect(m_smartSimWindow, &SmartSimWidget::executionPosition, this,
+            [this](int reason, int pc, const QList<int>& points,
+                   const QList<int>& conditional, quint32 acc, quint64 wide) {
+        if (m_plcUri == "SIM://SmartSim") showExecution(reason, pc, points, conditional, acc, wide);
+    });
     connect(m_smartSimWindow,&SmartSimWidget::debugValidityChanged,this,[this](bool valid,const QString& reason){
         if (m_plcUri != "SIM://SmartSim") return;
         m_plcControls->setEnabled(valid && m_connState == PlcConnState::Connected);
-        setDebugCapabilities(valid, valid, valid, valid && m_project && m_project->mode != "UCODE");
+        setDebugCapabilities(valid, valid, valid, valid);
         if(!valid){updateDebuggerValues({});appendPlcLog(reason);}
     });
     connect(m_smartSimWindow, &SmartSimWidget::debugValuesChanged,
@@ -1651,7 +1719,7 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
     }
     updateEditButtons();
     if(vars.isEmpty()){if(m_traceView)m_traceView->setSamples({});m_deviceHistory={};}
-    else if(m_plcUri!="SIM://SmartSim" && m_traceView) {
+    else if(m_plcUri!="SIM://SmartSim" && m_traceView && !m_deviceDebug->showingFrame()) {
         QJsonArray values;for(const auto& v:vars)if(v.value.isValid())values.append(QJsonObject{{"name",v.name},{"value",QJsonValue::fromVariant(v.value)}});
         if(m_deviceDebug && m_deviceDebug->coherentSnapshots() && !m_deviceHistory.isEmpty() && m_deviceHistory.last().toObject()["timeNs"].toString().toULongLong()>m_deviceDebug->snapshotTimeNs())m_deviceHistory={};
         const auto timestamp = QString::number(m_deviceDebug && m_deviceDebug->coherentSnapshots()
@@ -3609,6 +3677,8 @@ void MainWindow::setPlcConnState(PlcConnState state)
 void MainWindow::setPlcRunState(PlcRunState state)
 {
     m_runState = state;
+    if (m_pcLabel && state != PlcRunState::Paused && !m_pcLabel->text().isEmpty())
+        showExecution(TZ_HALT_NONE, 0, m_breakpoints, m_conditionalPoints);
     struct { const char* color; QString text; } cfg[] = {
         { "#888888", tr("Unknown") },   // Unknown
         { "#FF7043", tr("Stopped") },   // Stopped
@@ -3989,7 +4059,7 @@ void MainWindow::updateEditButtons()
 {
     if (!m_debuggerTable) return;
     const int row = m_debuggerTable->currentRow();
-    const auto* v = m_debugWritable && row >= 0 && row < m_lastDebugValues.size() ? &m_lastDebugValues[row] : nullptr;
+    const auto* v = m_debugWritable && !m_scanSuspended && row >= 0 && row < m_lastDebugValues.size() ? &m_lastDebugValues[row] : nullptr;
     if (auto* button = findChild<QPushButton*>("debugWrite")) button->setEnabled(v && v->writable);
     if (auto* button = findChild<QPushButton*>("debugForce")) button->setEnabled(v && v->forceable);
     if (auto* button = findChild<QPushButton*>("debugRelease")) button->setEnabled(v && v->forceable && v->forced);
@@ -3997,9 +4067,17 @@ void MainWindow::updateEditButtons()
 
 void MainWindow::setDebugCapabilities(bool symbolic,bool step,bool reset,bool condition) {
     m_debugWritable = symbolic;
+    const bool execution = step && m_project && m_project->mode == "UCODE" &&
+        (m_plcUri == "SIM://SmartSim" || (m_deviceDebug && m_deviceDebug->supportsExecution()));
+    const bool frames = execution && (m_plcUri == "SIM://SmartSim" || m_deviceDebug->supportsFrames());
+    if (!execution && m_pcLabel) showExecution(TZ_HALT_NONE, 0, {});
     for(auto* button:findChildren<QPushButton*>()) {
         const auto capability=button->property("debugCapability").toString();if(capability.isEmpty())continue;
-        const bool enabled=capability=="symbolic"?symbolic:capability=="step"?step:capability=="reset"?reset:capability=="condition"?condition:m_plcControls->isEnabled();
+        const bool enabled = capability == "symbolic" ? symbolic :
+            capability == "step" ? step : capability == "reset" ? reset :
+            capability == "condition" ? condition : capability == "execution" ? execution :
+            capability == "frames" ? frames :
+            m_plcControls->isEnabled();
         button->setEnabled(enabled);button->setToolTip(enabled?QString():tr("Unavailable for the current connection or program"));
     }
     updateEditButtons();
@@ -4020,12 +4098,189 @@ void MainWindow::refreshGraphDebug() {
         it.value()->setOnlineValues(local);
     }
 }
-void MainWindow::configurePauseCondition() {
-    const auto name=selectedDebuggerVariable();if(name.isEmpty())return;
-    bool accepted;const auto op=QInputDialog::getItem(this,tr("Pause condition"),tr("Operator"),{"==","!=",">",">=","<","<=",tr("Clear condition")},0,false,&accepted);if(!accepted)return;
-    if(op==tr("Clear condition")){if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setPauseCondition({}, {}, {});else if(m_deviceDebug)m_deviceDebug->setPauseCondition({}, {}, {});return;}
-    const auto text=QInputDialog::getText(this,tr("Pause condition"),name+tr(" (TIME/DATE/TOD/DT: nanoseconds or T#... for TIME)"),QLineEdit::Normal,{},&accepted);if(!accepted)return;
-    QString type;for(const auto& v:m_lastDebugValues)if(v.name==name)type=v.type;
-    bool valid;const auto value=parseDebugForceValue(type,text,&valid);if(!valid){appendPlcLog(tr("Invalid condition value"));return;}
-    if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setPauseCondition(name,op,value);else if(m_deviceDebug)m_deviceDebug->setPauseCondition(name,op,value);
+// Body and map lines are one-based. The editor uses zero-based block numbers.
+int MainWindow::ucodeBodyLine(const PouModel* pou) const
+{
+    if (!pou || (pou->language != PouLanguage::ST && pou->language != PouLanguage::IL)) return -1;
+    static const QRegularExpression header(R"(^(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+))");
+    bool inside = false;
+    for (int i = 0; i < m_ucodeBuildLines.size(); ++i) {
+        const auto match = header.match(m_ucodeBuildLines[i]);
+        if (match.hasMatch()) inside = !match.captured(1).compare(pou->name, Qt::CaseInsensitive);
+        if (inside && m_ucodeBuildLines[i] == "  (* TIZI_ST_BODY *)") return i + 2;
+    }
+    return -1;
+}
+
+QList<int> MainWindow::currentLinePoints() const
+{
+    auto* window = m_mdiArea->currentSubWindow();
+    auto* editor = window ? window->findChild<QPlainTextEdit*>("stEditor") : nullptr;
+    const int first = ucodeBodyLine(m_subWinPouMap.value(window));
+    QList<int> matches;
+    if (editor && first > 0 && !currentUcodeImage().isEmpty()) {
+        const int line = first + editor->textCursor().blockNumber();
+        int previous = -1;
+        for (const QJsonValue span : m_lastUcodeMap["instructions"].toArray()) {
+            const int start = span["start"].toInt();
+            if (span["line"].toInt() != line || span["end"].toInt() <= start) continue;
+            if (previous != start) matches << start;
+            previous = span["end"].toInt();
+        }
+    }
+    return matches;
+}
+
+void MainWindow::toggleUcodeBreakpoint()
+{
+    const auto matches = currentLinePoints();
+    if (matches.isEmpty()) {
+        statusBar()->showMessage(tr("Select an executable ST or IL line in the current build."), 4000);
+        return;
+    }
+    if (matches == m_conditionalPoints) {
+        if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow)
+            m_smartSimWindow->setConditionalBreakpoints({}, {}, {}, {});
+        else m_deviceDebug->setConditionalBreakpoints({}, {}, {}, {});
+        return;
+    }
+    auto points = m_breakpoints;
+    if (points.contains(matches.first())) {
+        for (int pc : matches) points.removeAll(pc);
+    } else {
+        points.append(matches);
+        std::sort(points.begin(), points.end());
+    }
+    if (points.size() > TZ_POINT_MAX) {
+        statusBar()->showMessage(tr("A maximum of %1 instruction breakpoints is supported.").arg(TZ_POINT_MAX), 4000);
+        return;
+    }
+    if (m_plcUri == "SIM://SmartSim" && m_smartSimWindow) m_smartSimWindow->setBreakpoints(points);
+    else m_deviceDebug->setBreakpoints(points);
+}
+
+void MainWindow::showCallStack(int frame, int line, int column)
+{
+    const auto frames = m_lastUcodeMap["frames"].toArray();
+    while (frame >= 0 && frame < frames.size()) {
+        const auto entry = frames.at(frame).toObject();
+        const auto label = QString("%1 · %2 · project.st:%3")
+            .arg(entry["path"].toString(), entry["pou"].toString()).arg(line);
+        m_callStack->addItem(label, QString("project.st:%1:%2").arg(line).arg(column));
+        // The linker creates parents before expanding their children.
+        const int parent = entry["parent"].toInt(-1);
+        if (parent >= frame) break;
+        frame = parent;
+        line = entry["line"].toInt();
+        column = entry["column"].toInt();
+    }
+    m_callStack->setVisible(m_callStack->count() > 0);
+}
+
+void MainWindow::showExecution(int reason, int pc, const QList<int>& points,
+                               const QList<int>& conditional, quint32 acc, quint64 wide)
+{
+    m_breakpoints = points;
+    m_conditionalPoints = conditional;
+    m_callStack->clear();
+    m_callStack->hide();
+    m_registerLabel->hide();
+    m_scanSuspended = reason == TZ_HALT_BREAK || reason == TZ_HALT_STEP;
+    updateEditButtons();
+    m_executionLine = -1;
+    m_pcLabel->clear();
+    if (reason && !currentUcodeImage().isEmpty()) {
+        m_pcLabel->setText(QString("PC %1").arg(pc));
+        if (m_scanSuspended && (m_plcUri == "SIM://SmartSim" || m_deviceDebug->supportsFrames())) {
+            const auto registers = QString("\nACC  0x%1\nWIDE 0x%2")
+                .arg(acc, 8, 16, QChar('0')).arg(wide, 16, 16, QChar('0'));
+            m_registerLabel->setProperty("registers", registers);
+            m_registerLabel->setText(tr("Suspended scan") + registers);
+            m_registerLabel->show();
+        }
+        statusBar()->showMessage(reason == TZ_HALT_CONDITION ? tr("Pause condition met.") :
+            reason == TZ_HALT_BREAK ? tr("Breakpoint reached.") : tr("Instruction completed."), 3000);
+        for (const QJsonValue span : m_lastUcodeMap["instructions"].toArray()) {
+            if (pc < span["start"].toInt() || pc >= span["end"].toInt()) continue;
+            m_executionLine = span["line"].toInt();
+            showCallStack(span["frame"].toInt(-1), m_executionLine, span["column"].toInt());
+            jumpToUcodeDiagnostic(QString("project.st:%1:%2").arg(m_executionLine).arg(span["column"].toInt()));
+            break;
+        }
+    }
+    refreshExecutionMarks();
+}
+
+void MainWindow::refreshExecutionMarks()
+{
+    QSet<int> lines, conditional;
+    if (!m_breakpoints.isEmpty() || !m_conditionalPoints.isEmpty()) {
+        for (const QJsonValue span : m_lastUcodeMap["instructions"].toArray()) {
+            if (m_breakpoints.contains(span["start"].toInt())) lines.insert(span["line"].toInt());
+            if (m_conditionalPoints.contains(span["start"].toInt())) conditional.insert(span["line"].toInt());
+        }
+    }
+    for (auto it = m_subWinPouMap.cbegin(); it != m_subWinPouMap.cend(); ++it) {
+        auto* editor = it.key()->findChild<QPlainTextEdit*>("stEditor");
+        if (!editor) continue;
+        const int first = ucodeBodyLine(it.value());
+        QList<QTextEdit::ExtraSelection> marks;
+        auto mark = [&](int line, QColor color) {
+            if (first < 0 || line < first) return;
+            const auto block = editor->document()->findBlockByNumber(line - first);
+            if (!block.isValid()) return;
+            QTextEdit::ExtraSelection row;
+            row.cursor = QTextCursor(block);
+            row.format.setBackground(color);
+            row.format.setProperty(QTextFormat::FullWidthSelection, true);
+            marks << row;
+        };
+        for (int line : conditional) mark(line, QColor(146, 77, 214, 80));
+        for (int line : lines) mark(line, QColor(230, 57, 70, 65));
+        mark(m_executionLine, QColor(255, 193, 7, 110));
+        editor->setExtraSelections(marks);
+    }
+}
+
+void MainWindow::configurePauseCondition(bool atLine)
+{
+    const auto title = atLine ? tr("Conditional breakpoint") : tr("Pause condition");
+    const auto points = atLine ? currentLinePoints() : QList<int>{};
+    const auto name = selectedDebuggerVariable();
+    const auto clear = tr("Clear condition");
+    bool accepted;
+    const auto op = QInputDialog::getItem(this, title, tr("Operator"),
+        {"==", "!=", ">", ">=", "<", "<=", clear}, 0, false, &accepted);
+    if (!accepted) return;
+    const bool remove = op == clear;
+    QVariant value;
+    if (!remove) {
+        if (atLine && (points.isEmpty() || points.size() > TZ_POINT_MAX)) {
+            statusBar()->showMessage(points.isEmpty() ? tr("Select an executable ST or IL line in the current build.") :
+                tr("A maximum of %1 instruction breakpoints is supported.").arg(TZ_POINT_MAX), 4000);
+            return;
+        }
+        if (name.isEmpty()) {
+            statusBar()->showMessage(tr("Select a debugger variable first."), 4000);
+            return;
+        }
+        const auto text = QInputDialog::getText(this, title,
+            name + tr(" (TIME/DATE/TOD/DT: nanoseconds or T#... for TIME)"), QLineEdit::Normal, {}, &accepted);
+        if (!accepted) return;
+        QString type;
+        for (const auto& v : m_lastDebugValues) if (v.name == name) type = v.type;
+        bool valid;
+        value = parseDebugForceValue(type, text, &valid);
+        if (!valid) {
+            appendPlcLog(tr("Invalid condition value"));
+            return;
+        }
+    }
+    auto apply = [&](auto* target) {
+        const auto variable = remove ? QString() : name;
+        if (atLine) target->setConditionalBreakpoints(remove ? QList<int>{} : points, variable, op, value);
+        else target->setPauseCondition(variable, op, value);
+    };
+    if (m_smartSimWindow && m_plcUri == "SIM://SmartSim") apply(m_smartSimWindow);
+    else if (m_deviceDebug) apply(m_deviceDebug);
 }

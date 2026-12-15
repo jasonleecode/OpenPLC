@@ -20,6 +20,10 @@ public:
     int stateSize() const { return m_size; }
     QJsonObject manifest() const;
     QByteArray edit(const QString& name, int action, const QVariant& value = {}) const;
+    QByteArray condition(const QString& name, const QString& op, const QVariant& value) const;
+    QByteArray conditionalBreakpoints(const QList<int>& points, const QString& name,
+                                      const QString& op, const QVariant& value) const;
+    static QByteArray breakpoints(const QList<int>& points);
     bool setForces(QByteArrayView pairs);
     QString faultMessage(quint8 code, quint16 pc, qint32 index, quint8 count) const;
 

@@ -3228,6 +3228,59 @@ msg := 'REPEAT $' UNTIL END_REPEAT'; name_repeat := "UNTIL"; {REPEAT}
             if (v.name == "MAIN_INSTANCE." + key) return v;
         return SimDebugValue{};
     };
+    w.show();
+    w.openPouTab(w.m_project->pous.first());
+    QVERIFY(w.m_mdiArea->currentSubWindow());
+    auto* editor = w.m_mdiArea->currentSubWindow()->findChild<QPlainTextEdit*>("stEditor");
+    QVERIFY(editor);
+    editor->moveCursor(QTextCursor::Start);
+    w.toggleUcodeBreakpoint();
+    QCOMPARE(w.m_breakpoints, QList<int>{0});
+    QCOMPARE(editor->extraSelections().size(), 1);
+    QSignalSpy position(sim, &SmartSimWidget::executionPosition);
+    QVERIFY(sim->stepProgram());
+    QCOMPARE(position.last().first().toInt(), int(TZ_HALT_BREAK));
+    QCOMPARE(w.m_pcLabel->text(), QString("PC 0"));
+    QCOMPARE(editor->extraSelections().size(), 2);
+    sim->stepInstruction();
+    QCOMPARE(position.last().first().toInt(), int(TZ_HALT_STEP));
+    QVERIFY(position.last()[1].toInt() > 0);
+    sim->writeVariable("MAIN_INSTANCE.TOTAL", -7);
+    QCOMPARE(sample("TOTAL").value.toInt(), 0);
+    sim->setPauseCondition("MAIN_INSTANCE.TOTAL", "==", 10);
+    QVERIFY(sim->stepProgram());
+    QCOMPARE(position.last().first().toInt(), int(TZ_HALT_CONDITION));
+    QCOMPARE(sample("TOTAL").value.toInt(), 10);
+    QVERIFY(sim->resetProgram());
+    QVERIFY(w.m_breakpoints.isEmpty() && editor->extraSelections().isEmpty());
+    editor->setTextCursor(QTextCursor(editor->document()->findBlockByNumber(3)));
+    const auto loopPoints = w.currentLinePoints();
+    QCOMPARE(loopPoints.size(), 1);
+    w.toggleUcodeBreakpoint();
+    QCOMPARE(w.m_breakpoints, loopPoints);
+    sim->setConditionalBreakpoints(loopPoints, "MAIN_INSTANCE.TOTAL", "==", 5);
+    QVERIFY(w.m_breakpoints.isEmpty());
+    QCOMPARE(w.m_conditionalPoints, loopPoints);
+    QSignalSpy partialTrace(sim, &SmartSimWidget::traceUpdated);
+    sim->setTraceVariables({"MAIN_INSTANCE.TOTAL"});
+    partialTrace.clear();
+    QVERIFY(sim->stepProgram());
+    QCOMPARE(position.last().first().toInt(), int(TZ_HALT_BREAK));
+    QCOMPARE(sample("TOTAL").value.toInt(), 5);
+    QCOMPARE(sample("IDX").value.toInt(), 3);
+    QVERIFY(w.m_scanSuspended && !w.m_registerLabel->isHidden());
+    QCOMPARE(w.m_callStack->count(), 1);
+    QVERIFY(partialTrace.isEmpty());
+    sim->stepInstruction();
+    QVERIFY(w.m_registerLabel->text().contains("0x00000005"));
+    QVERIFY(partialTrace.isEmpty());
+    w.toggleUcodeBreakpoint();
+    QVERIFY(w.m_conditionalPoints.isEmpty());
+    QVERIFY(sim->stepProgram());
+    QCOMPARE(sample("TOTAL").value.toInt(), 10);
+    QVERIFY(!w.m_scanSuspended && w.m_registerLabel->isHidden());
+    QCOMPARE(partialTrace.size(), 1);
+    QVERIFY(sim->resetProgram());
     QSignalSpy history(sim, &SmartSimWidget::traceUpdated);
     sim->setTraceVariables({"MAIN_INSTANCE.TOTAL"});
     QVERIFY(!sample("HOLD").writable && sample("HOLD").forceable);
@@ -3459,6 +3512,24 @@ void EditorPersistenceTest::ucodeProjects()
         auto* sim = w.m_smartSimWindow;
         QVERIFY(sim && sim->programReady());
         QVERIFY(sim->debugSymbols()["instances"].toArray().size() >= 2);
+        if (name == "plcc") {
+            const auto frames = w.m_lastUcodeMap["frames"].toArray();
+            int pc = -1;
+            for (const QJsonValue span : w.m_lastUcodeMap["instructions"].toArray()) {
+                const int frame = span["frame"].toInt(-1);
+                if (frame >= 0 && frames.at(frame)["parent"].isDouble()) {
+                    pc = span["start"].toInt();
+                    break;
+                }
+            }
+            QVERIFY(pc >= 0);
+            sim->setBreakpoints({pc});
+            QVERIFY(sim->stepProgram());
+            QVERIFY(w.m_callStack->count() >= 2);
+            QVERIFY(w.m_callStack->itemText(w.m_callStack->count()-1).contains("PLC_TASK_INSTANCE"));
+            QVERIFY(sim->resetProgram());
+            QCOMPARE(w.m_callStack->count(), 0);
+        }
         if (cycle) toggleUcodeInput(sim, 0);
         for (int i = 0; i < (cycle ? 180 : 12); ++i) {
             QVERIFY(sim->stepProgram());

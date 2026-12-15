@@ -89,7 +89,7 @@ class Linker(Frontend):
         self.probe_instances = {}
         self.call_lines = {}
         self.serial = 0
-        self.calls = 0
+        self.frames = []
 
     def scalar(self, kind):
         return kind in BANK or self.values.special(kind)
@@ -252,7 +252,7 @@ class Linker(Frontend):
                 unit.body = lower_sfc(unit)
             elif body and (body[0].text in ("LD", "LDN", "CAL") or
                            len(body) > 1 and body[1].text == ":"):
-                unit.body = lower_il(unit, self.units)
+                unit.body = [replace(t, il=True) for t in lower_il(unit, self.units)]
             if any(t.text in ("CASE", "FOR", "WHILE", "REPEAT", "EXIT", "ELSIF") for t in unit.body):
                 unit.body = lower_control(unit, self.values.enums)
         self.take("CONFIGURATION")
@@ -573,15 +573,21 @@ class Linker(Frontend):
         if aliases:
             # Other calls to this instance may bind different actual parameters.
             child = replace(child, names={**child.names, **aliases})
-        self.run_frame(child, stack)
+        self.run_frame(child, stack, at)
         for dest, src in writes:
             self.assign(at, dest, code(at, src))
 
-    def run_frame(self, frame, stack):
+    def run_frame(self, frame, stack, caller=None):
         unit = frame.unit
-        self.calls += 1
-        if self.calls > 512 or len(self.output) > 50000:
+        frame_id = len(self.frames)
+        if frame_id >= 512 or len(self.output) > 50000:
             raise unit.name.error("expanded program too large")
+        # Distinct invocations may share the same FB storage but have different
+        # call sites. Keep the ancestry in the host map, outside the image.
+        entry = dict(path=frame.path, pou=unit.name.text)
+        if caller is not None:
+            entry.update(parent=caller.frame, line=caller.line, column=caller.column)
+        self.frames.append(entry)
         stack = stack + (unit.name.text,)
         reset = [v for v in unit.variables.values() if v.group == "VAR_TEMP" or
                  (unit.result and v.group in ("VAR", "VAR_OUTPUT") and v.modifier != "CONSTANT")]
@@ -589,8 +595,9 @@ class Linker(Frontend):
             reset.append(Variable(unit.name, unit.result))
         for v in reset:
             zero = {"BOOL": "FALSE", "TIME": "T#0ms", "REAL": "0.0"}.get(v.kind, self.values.default(v.kind))
-            self.assign(v.name, frame.names[v.name.text], code(v.name, v.init or zero))
-        body = unit.body
+            at = replace(v.name, frame=frame_id)
+            self.assign(at, frame.names[v.name.text], code(at, v.init or zero))
+        body = [replace(token, frame=frame_id) for token in unit.body]
         i = depth = 0
         while i < len(body):
             at = body[i]
@@ -691,6 +698,7 @@ class Linker(Frontend):
                 probe["symbol"] = external(probe["symbol"])
         if self.constants:
             info["read_only"] = sorted(external(key) for key in self.constants)
+        info["frames"] = self.frames
         info["instances"] = self.instances
         info["tasks"] = self.schedule
 
@@ -756,9 +764,12 @@ def lower_il(unit, units):
         if kind not in registers:
             registers[kind] = internal(unit, at, kind)
         slot = registers[kind]
-        if acc != slot:
-            output.extend(code(at, f"{slot} := {acc};"))
-        return slot
+        if text(acc) != slot:
+            output.extend(code(at, f"{slot} :=") + acc + code(at, ";"))
+        return code(at, slot)
+
+    def invert(at, tokens):
+        return code(at, "NOT (") + tokens + code(at, ")")
 
     def emit(i, acc, depth, kind=None):
         nonlocal budget
@@ -770,15 +781,17 @@ def lower_il(unit, units):
             at = row[0]
             op, arg = at.text, text(row[1:])
             budget -= 1
-            if budget < 0 or depth > 8 or len(acc) > 8192:
+            if budget < 0 or depth > 8 or len(text(acc)) > 8192:
                 raise at.error("IL expansion limit exceeded")
             if op in ("LD", "LDN"):
                 if not arg:
                     raise at.error("missing IL accumulator")
-                acc = arg if op == "LD" else f"NOT ({arg})"
+                # Preserve each operand and operator location even when the
+                # backend spills a right-hand expression before the left.
+                acc = code(at, arg if op == "LD" else f"NOT ({arg})")
                 kind = operand_type(row[1:])
             elif op == "CAL":
-                if acc and not re.fullmatch(r"[+-]?\s*\d+", acc):
+                if acc and not re.fullmatch(r"[+-]?\s*\d+", text(acc)):
                     acc = save(at, acc, kind)
                 output.extend(code(at, arg + ";"))
             elif op == "RET":
@@ -792,26 +805,26 @@ def lower_il(unit, units):
                 else:
                     if not acc:
                         raise at.error("missing IL accumulator")
-                    condition = acc if op == "JMPC" else f"NOT ({acc})"
-                    output.extend(code(at, f"IF {condition} THEN"))
-                    emit(target, "TRUE" if op == "JMPC" else "FALSE", depth+1, "BOOL")
+                    condition = acc if op == "JMPC" else invert(at, acc)
+                    output.extend(code(at, "IF") + condition + code(at, "THEN"))
+                    emit(target, code(at, "TRUE" if op == "JMPC" else "FALSE"), depth+1, "BOOL")
                     output.extend(code(at, "ELSE"))
-                    emit(i, "FALSE" if op == "JMPC" else "TRUE", depth+1, "BOOL")
+                    emit(i, code(at, "FALSE" if op == "JMPC" else "TRUE"), depth+1, "BOOL")
                     output.extend(code(at, "END_IF;"))
                     return
             elif not acc:
                 raise at.error("missing IL accumulator")
             elif op in ("ST", "STN"):
-                value = acc if op == "ST" else f"NOT ({acc})"
-                output.extend(code(at, f"{arg} := {value};"))
-                acc = arg if op == "ST" else f"NOT ({arg})"
+                value = acc if op == "ST" else invert(at, acc)
+                output.extend(code(at, f"{arg} :=") + value + code(at, ";"))
+                acc = code(at, arg if op == "ST" else f"NOT ({arg})")
                 if arg in unit.variables:
                     kind = unit.variables[arg].kind
             elif op in ("S", "R"):
                 acc = save(at, acc, "BOOL")
-                output.extend(code(at, f"IF {acc} THEN {arg} := {'TRUE' if op == 'S' else 'FALSE'}; END_IF;"))
+                output.extend(code(at, f"IF {text(acc)} THEN {arg} := {'TRUE' if op == 'S' else 'FALSE'}; END_IF;"))
             elif op == "NOT":
-                acc = f"NOT ({acc})"
+                acc = invert(at, acc)
             elif op in binary or op in ("ANDN", "ORN", "XORN"):
                 if op.endswith("N"):
                     op, arg = op[:-1], f"NOT ({arg})"
@@ -819,10 +832,10 @@ def lower_il(unit, units):
                     kind = "BOOL"
                 elif not kind:
                     kind = operand_type(row[1:])
-                acc = f"({acc}) {binary[op]} ({arg})"
+                acc = code(at, "(") + acc + code(at, f") {binary[op]} ({arg})")
             else:
                 raise at.error(f"unsupported IL operation {op}")
-    emit(0, "", 0)
+    emit(0, [], 0)
     return output
 
 

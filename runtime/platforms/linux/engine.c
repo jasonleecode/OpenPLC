@@ -83,6 +83,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
         .timeout_us = watchdog_ms * 500u < TZ_SCAN_TIMEOUT_US ? watchdog_ms * 500u : TZ_SCAN_TIMEOUT_US};
     TzResource vm = {0};
     TzForces forces = {0};
+    TzExecution execution = {0};
     TzRetainFile retain = {.store = store};
     uint8_t digest[SHA256_DIGEST_LENGTH], prior_q = 0, prior_m = 0;
     /* One forked worker owns one VM. Keep the full image off its stack. */
@@ -164,17 +165,25 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
         if (q.length > 264) break;
         if (q.op == 1) {
             clock_ms = (uint32_t)q.ms;
-            inputs = q.inputs;
+            if (mode != TZ_MODE_UCODE) inputs = q.inputs;
             if (mode == 1) {
                 u->loop();
                 reply.ok = 1;
             }
 #ifdef TIZI_WITH_UCODE
             else if (mode == TZ_MODE_UCODE) {
-                prior_q = tz_resource_debug_bits(&vm, TZ_EDIT_Q, state[0]);
-                prior_m = tz_resource_debug_bits(&vm, TZ_EDIT_M, state[1]);
-                reply.ok = tz_resource_scan_limited(&vm, clock_ms, inputs, &outputs, &limits);
-                if (reply.ok && vm.retain && !tz_retain_save(&retain, &vm)) {
+                uint8_t sample = tz_execution_pending(&execution) ? execution.inputs : q.inputs;
+                uint8_t old_q = tz_resource_debug_bits(&vm, TZ_EDIT_Q, state[0]);
+                uint8_t old_m = tz_resource_debug_bits(&vm, TZ_EDIT_M, state[1]);
+                reply.ok = tz_resource_execute(&vm, clock_ms, sample, &outputs, &limits, &execution);
+                reply.data[0] = execution.reason;
+                if (tz_execution_pending(&execution)) outputs = 0;
+                else if (reply.ok) {
+                    inputs = sample;
+                    prior_q = old_q;
+                    prior_m = old_m;
+                }
+                if (reply.ok && !tz_execution_pending(&execution) && vm.retain && !tz_retain_save(&retain, &vm)) {
                     fprintf(stderr, "UCODE RETAIN storage failure, stopping worker\n");
                     reply.ok = 0;
                     outputs = 0;
@@ -204,6 +213,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
             else if (mode == TZ_MODE_UCODE) {
                 if (vm.retain && !tz_retain_clear(store)) goto done;
                 retain.size = 0;
+                memset(&execution, 0, sizeof execution);
                 tz_resource_reset(&vm);
                 inputs = prior_q = 0;
                 prior_m = vm.initial_memory;
@@ -218,7 +228,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
 #ifdef TIZI_WITH_UCODE
             if (mode == TZ_MODE_UCODE && q.inputs == 0x20) {
                 reply.data[0] = 1;
-                reply.data[1] = TZ_DEBUG_UCODE | TZ_DEBUG_UCODE_FAULT | TZ_DEBUG_UCODE_EDIT | 3;
+                reply.data[1] = TZ_DEBUG_UCODE | TZ_DEBUG_UCODE_FAULT | TZ_DEBUG_UCODE_EDIT | TZ_DEBUG_UCODE_EXEC | TZ_DEBUG_UCODE_FRAME | 0x0b;
                 tz_p16(reply.data + 2, 0);
                 memcpy(reply.data + 4, digest, sizeof digest);
                 reply.length = 36;
@@ -226,7 +236,36 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
             } else if (mode == TZ_MODE_UCODE && q.inputs == 0x29) {
                 tz_resource_clear_forces(&vm);
                 reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == 0x27 && q.index == UINT16_MAX) {
+                memset(&execution, 0, sizeof execution);
+                reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_DEBUG &&
+                       q.length >= 33 && !memcmp(q.data, digest, sizeof digest)) {
+                if (q.length == 33 && q.data[32] == TZ_EXEC_DETAILS) {
+                    reply.data[32] = execution.reason;
+                    tz_p16(reply.data + 33, execution.pc);
+                    reply.data[35] = execution.count;
+                    tz_p32(reply.data + 36, tz_execution_pending(&execution) ? (uint32_t)execution.acc : 0);
+                    tz_p64(reply.data + 40, tz_execution_pending(&execution) ? execution.wide : 0);
+                    for (unsigned i = 0; i < execution.count; ++i)
+                        tz_p16(reply.data + 48 + 2*i, execution.points[i]);
+                    for (unsigned i = 0; i < execution.conditional_count; ++i)
+                        tz_p16(reply.data + 48 + 2*(execution.count + i), execution.conditional[i]);
+                    reply.length = 48 + 2*(execution.count + execution.conditional_count);
+                    reply.ok = 1;
+                } else if (q.length == 33 && q.data[32] == TZ_EXEC_QUERY) {
+                    reply.data[32] = execution.reason;
+                    tz_p16(reply.data + 33, execution.pc);
+                    for (unsigned i = 0; i < execution.count; ++i)
+                        tz_p16(reply.data + 35 + 2*i, execution.points[i]);
+                    reply.length = 35 + 2*execution.count;
+                    reply.ok = 1;
+                } else {
+                    reply.length = 0;
+                    reply.ok = tz_execution_configure(&vm, &execution, q.data + 32, q.length - 32);
+                }
             } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_EDIT &&
+                       !tz_execution_pending(&execution) &&
                        q.length >= 35 && !memcmp(q.data, digest, sizeof digest)) {
                 vm.forces = &forces;
                 reply.ok = tz_resource_edit(&vm, q.data + 32, q.length - 32, reply.data, &reply.length);
@@ -241,13 +280,17 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                     reply.length = 40;
                 }
                 reply.ok = 1;
-            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_CAPTURE) {
-                /* The runtime thread collects these pages between two scans. */
+            } else if (mode == TZ_MODE_UCODE && (q.inputs == TZ_UCODE_CAPTURE ||
+                       (q.inputs == TZ_UCODE_FRAME && tz_execution_pending(&execution) &&
+                        (q.index || (q.length == 34 && !memcmp(q.data, digest, sizeof digest) &&
+                                     tz_u16(q.data + 32) == execution.pc))))) {
+                /* Collect the whole image between commands, never mixing frames. */
+                const bool frame = q.inputs == TZ_UCODE_FRAME;
                 if (!q.index) {
                     memcpy(reply.data, digest, sizeof digest);
-                    reply.data[32] = tz_resource_debug_bits(&vm, TZ_EDIT_I, inputs);
-                    reply.data[33] = prior_q;
-                    reply.data[34] = prior_m;
+                    reply.data[32] = tz_resource_debug_bits(&vm, TZ_EDIT_I, frame ? execution.inputs : inputs);
+                    reply.data[33] = frame ? tz_resource_debug_bits(&vm, TZ_EDIT_Q, state[0]) : prior_q;
+                    reply.data[34] = frame ? tz_resource_debug_bits(&vm, TZ_EDIT_M, state[1]) : prior_m;
                     tz_p16(reply.data + 35, vm.state_size);
                     reply.length = 37;
                     reply.ok = 1;
@@ -255,7 +298,9 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                     unsigned offset = q.index - 1;
                     unsigned n = vm.state_size - offset;
                     if (n > sizeof reply.data) n = sizeof reply.data;
-                    tz_resource_debug_state(&vm, offset, reply.data, n);
+                    TzResource view = vm;
+                    if (frame) view.state = execution.working;
+                    tz_resource_debug_state(&view, offset, reply.data, n);
                     reply.length = (uint16_t)n;
                     reply.ok = 1;
                 }
@@ -402,7 +447,9 @@ static bool engine_scan(void*ctx, uint64_t ms)
     if (h->input_count) h->inputs = h->input_sequence[h->input_index];
     r.inputs = h->inputs;
     if (!rpc(h, &r) || r.index) return false;
-    if (h->input_index + 1 < h->input_count) ++h->input_index;
+    h->halt_reason = r.data[0];
+    if (h->halt_reason != TZ_HALT_BREAK && h->halt_reason != TZ_HALT_STEP &&
+        h->input_index + 1 < h->input_count) ++h->input_index;
     h->outputs = r.outputs;
     return true;
 }
@@ -413,6 +460,11 @@ static bool engine_debug(void*ctx, uint8_t op, uint16_t index, uint8_t*b, uint16
         0
     };
     if (*n > 264 || h->rpc < 0) return false;
+    if (h->mode == TZ_MODE_UCODE && op == 0x28) {
+        *b = h->halt_reason;
+        *n = 1;
+        return *b != TZ_HALT_NONE;
+    }
     r.op = 3;
     r.inputs = op;
     r.index = index;

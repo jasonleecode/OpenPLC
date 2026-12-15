@@ -69,6 +69,41 @@ END_FUNCTION
             with self.subTest(detail=detail), self.assertRaisesRegex(ValueError, detail):
                 compile_st(wrong)
 
+    def test_il_instruction_locations(self):
+        body = "LD counter\nADD 1\nST counter"
+        image, info = compile_st(source(body, "counter : INT;"))
+        equivalent = compile_st(source("counter := counter + 1;", "counter : INT;"))[0]
+        self.assertEqual(image, equivalent)
+        self.assertEqual([row["line"] for row in info["instructions"]], [7, 8, 9])
+
+    def test_il_expression_and_jump_locations(self):
+        body = "LD run\nANDN run\nSTN motor"
+        image, info = compile_st(source(body))
+        self.assertEqual(image, compile_st(source("motor := NOT (run AND NOT run);"))[0])
+        # NOT on the right is evaluated first and saved into a scratch bit.
+        self.assertEqual([r["line"] for r in info["instructions"]], [8, 8, 8, 7, 8, 9, 9])
+        _, info = compile_st(source("LD run\nJMPC ok\nST motor\nok:\nST motor"))
+        self.assertEqual([r["line"] for r in info["instructions"][:2]], [7, 8])
+
+    def test_inline_stack_per_call_site(self):
+        library = """FUNCTION inc : INT
+VAR_INPUT n : INT; END_VAR
+inc := n + 1;
+END_FUNCTION
+FUNCTION_BLOCK Counter
+VAR_OUTPUT total : INT; END_VAR
+total := inc(total);
+END_FUNCTION_BLOCK
+"""
+        _, info = compile_st(library + source("a();\na();", "a : Counter;"))
+        frames = info["frames"]
+        calls = [frames[r["frame"]] for r in info["instructions"] if r["line"] == 3]
+        self.assertEqual([call["pou"] for call in calls], ["INC", "INC"])
+        parents = [frames[call["parent"]] for call in calls]
+        self.assertEqual([row["path"] for row in parents], ["INST.A", "INST.A"])
+        self.assertEqual([row["line"] for row in parents], [15, 16])
+        self.assertTrue(all(frames[row["parent"]]["path"] == "INST" for row in parents))
+
     def test_task_and_il_validation(self):
         schedule = (Path(__file__).resolve().parents[2] / "runtime/tests/scheduled.st").read_text()
         for wrong, detail in (
