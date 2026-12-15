@@ -19,7 +19,7 @@ MODE = 8
 def check_program(client):
     assert struct.unpack_from("<I", client.status(), 25)[0] == 10
     digest = hashlib.sha256(assemble((ROOT / "runtime/examples/latch.tzil").read_text())).digest()
-    assert client.call(0x20) == bytes([1, 0x33, 0, 0]) + digest
+    assert client.call(0x20) == bytes([1, 0x73, 0, 0]) + digest
     client.call(0x34, b"x", status=1)
     client.call(0x22, bytes(3), status=1)
     client.call(0x25, b"\0")
@@ -37,6 +37,74 @@ def check_program(client):
     assert snap[16] == 0 and snap[52] == 3
     client.call(0x11, b"\0")
     assert client.call(0x12) == bytes([1, 0])
+
+
+def check_edits(binary, store):
+    image = compile_st(Path(__file__).with_name("retain.st").read_text())[0]
+    digest = hashlib.sha256(image).digest()
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        c.download(image, MODE)
+
+        def edit(action, bank, index, value=b"", status=0):
+            return c.call(0x38, digest + bytes([action, bank, index]) + value, status=status)
+
+        def total():
+            return struct.unpack_from("<h", c.call(0x34), 58)[0]
+
+        c.call(0x38, bytes(32) + bytes([2, 0, 0, 1, 0]), status=1)
+        for op, bank, index, value in [(1, 0, 0, b"x"), (1, 0, 254, bytes(2)), (2, 18, 0, b""),
+                                        (3, 0, 0, b"x"), (2, 15, 0, b"\2"), (1, 16, 0, b"\1"),
+                                        (2, 3, 0, struct.pack("<f", float("nan")))]:
+            edit(op, bank, index, value, status=1)
+        assert total() == 7
+        assert edit(1, 0, 0, struct.pack("<h", -9)) == b"" and total() == -9
+        assert edit(2, 0, 0, struct.pack("<h", 20)) == bytes([0, 0])
+        edit(1, 0, 0, bytes(2), status=1)
+        c.call(0x25, b"\1")
+        assert total() == 20
+        # The forced read is 20. The program stores 21 underneath the overlay.
+        assert struct.unpack_from("<h", (store / "retain.bin").read_bytes(), 29)[0] == 21
+        assert edit(3, 0, 0) == b"" and total() == 21
+        edit(2, 16, 0, b"\0")
+        edit(2, 17, 0, b"\0")
+        c.call(0x25, b"\1")
+        assert total() == 21 and c.call(0x12)[1] == 0
+        assert c.call(0x34)[49] == 0
+        edit(2, 0, 0, struct.pack("<h", 222))
+        assert total() == 222
+        c.fd.close()  # No CLOSE command. The transport must release all overrides.
+        c = tcp(port)
+        c.hello()
+        assert total() == 21
+        c.call(0x25, b"\1")
+        assert total() == 22
+        edit(2, 0, 0, struct.pack("<h", 222))
+        c.call(0x11, b"\2")
+        assert total() == 222
+        c.call(0x11, b"\0")
+        assert total() == 22
+        edit(2, 0, 0, struct.pack("<h", 222))
+        c.call(0x25, b"\0")
+        assert total() == 7
+        wide, info = compile_st(Path(__file__).with_name("wide.st").read_text())
+        digest = hashlib.sha256(wide).digest()
+        c.download(wide, MODE)
+        edit(2, 14, 0, struct.pack("<d", float("inf")), status=1)
+        edit(2, 11, 0, struct.pack("<q", -2**44))
+        edit(2, 14, 0, struct.pack("<d", 42.25))
+        c.call(0x25, b"\1")
+        layout = info["memory"]["state"]["layout"]
+        snap = c.call(0x34)
+        assert struct.unpack_from("<q", snap, 52+layout["LI"]["offset"])[0] == -2**44
+        assert struct.unpack_from("<d", snap, 52+layout["LF"]["offset"])[0] == 42.25
+        edit(3, 11, 0)
+        edit(3, 14, 0)
+        snap = c.call(0x34)
+        assert struct.unpack_from("<q", snap, 52+layout["LI"]["offset"])[0] == -2**44-1
+        assert struct.unpack_from("<d", snap, 52+layout["LF"]["offset"])[0] == 43.25
+        c.close()
 
 
 def check_retain(binary, store):
@@ -136,6 +204,21 @@ def check_large(binary, store):
         # Force the live scan forward between freeze and page retrieval.
         assert read(c, advance=True) == (1, 1, 1.0, 1)
         assert read(c) == (2, 2, 2.0, 0)
+        m = int(info["symbols"]["INST.HIGHBIT"][1][1:])
+        # High M bits and numeric banks must survive paged snapshot assembly.
+        for bank, index, value in [(15, m, b"\1"), (1, 8, struct.pack("<i", -12)), (3, 8, struct.pack("<f", 4.25))]:
+            c.call(0x38, digest + bytes([2, bank, index]) + value)
+        assert read(c) == (2, -12, 4.25, 1)
+        for bank, index in [(15, m), (1, 8), (3, 8)]:
+            c.call(0x38, digest + bytes([3, bank, index]))
+        assert read(c) == (2, 2, 2.0, 0)
+        for index in range(16):
+            pairs = c.call(0x38, digest + bytes([2, 15, index, 1]))
+            assert len(pairs) == (index+1)*2
+        c.call(0x38, digest + bytes([2, 15, 16, 1]), status=1)
+        assert len(c.call(0x38, digest + bytes([2, 15, 0, 0]))) == 32
+        for index in range(16):
+            c.call(0x38, digest + bytes([3, 15, index]))
         c.call(0x25, b"\1")
         saved = (store / "retain.bin").read_bytes()
         assert len(saved) == info["memory"]["retain"]["record_bytes"] == 482
@@ -220,6 +303,7 @@ def check_values(binary, store):
 
 
 def run(binary, root):
+    check_edits(binary, root / "edits")
     check_values(binary, root / "values")
     check_wide(binary, root / "wide")
     check_large(binary, root / "large")

@@ -82,6 +82,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
     const TzScanLimits limits = {.now_us = tz_host_now,
         .timeout_us = watchdog_ms * 500u < TZ_SCAN_TIMEOUT_US ? watchdog_ms * 500u : TZ_SCAN_TIMEOUT_US};
     TzResource vm = {0};
+    TzForces forces = {0};
     TzRetainFile retain = {.store = store};
     uint8_t digest[SHA256_DIGEST_LENGTH], prior_q = 0, prior_m = 0;
     /* One forked worker owns one VM. Keep the full image off its stack. */
@@ -170,8 +171,8 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
             }
 #ifdef TIZI_WITH_UCODE
             else if (mode == TZ_MODE_UCODE) {
-                prior_q = state[0];
-                prior_m = state[1];
+                prior_q = tz_resource_debug_bits(&vm, TZ_EDIT_Q, state[0]);
+                prior_m = tz_resource_debug_bits(&vm, TZ_EDIT_M, state[1]);
                 reply.ok = tz_resource_scan_limited(&vm, clock_ms, inputs, &outputs, &limits);
                 if (reply.ok && vm.retain && !tz_retain_save(&retain, &vm)) {
                     fprintf(stderr, "UCODE RETAIN storage failure, stopping worker\n");
@@ -181,6 +182,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                 if (!reply.ok && vm.fault) {
                     // The RPC completed. Keep this worker for fault inspection and reset.
                     reply.ok = 1;
+                    tz_resource_clear_forces(&vm);
                     reply.index = vm.fault;
                     outputs = 0;
                 }
@@ -216,11 +218,18 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
 #ifdef TIZI_WITH_UCODE
             if (mode == TZ_MODE_UCODE && q.inputs == 0x20) {
                 reply.data[0] = 1;
-                reply.data[1] = TZ_DEBUG_UCODE | TZ_DEBUG_UCODE_FAULT | 3; /* step and reset, no writes */
+                reply.data[1] = TZ_DEBUG_UCODE | TZ_DEBUG_UCODE_FAULT | TZ_DEBUG_UCODE_EDIT | 3;
                 tz_p16(reply.data + 2, 0);
                 memcpy(reply.data + 4, digest, sizeof digest);
                 reply.length = 36;
                 reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == 0x29) {
+                tz_resource_clear_forces(&vm);
+                reply.ok = 1;
+            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_EDIT &&
+                       q.length >= 35 && !memcmp(q.data, digest, sizeof digest)) {
+                vm.forces = &forces;
+                reply.ok = tz_resource_edit(&vm, q.data + 32, q.length - 32, reply.data, &reply.length);
             } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_FAULT && vm.fault) {
                 memcpy(reply.data, digest, sizeof digest);
                 reply.data[32] = vm.fault;
@@ -236,7 +245,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                 /* The runtime thread collects these pages between two scans. */
                 if (!q.index) {
                     memcpy(reply.data, digest, sizeof digest);
-                    reply.data[32] = inputs;
+                    reply.data[32] = tz_resource_debug_bits(&vm, TZ_EDIT_I, inputs);
                     reply.data[33] = prior_q;
                     reply.data[34] = prior_m;
                     tz_p16(reply.data + 35, vm.state_size);
@@ -246,17 +255,17 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                     unsigned offset = q.index - 1;
                     unsigned n = vm.state_size - offset;
                     if (n > sizeof reply.data) n = sizeof reply.data;
-                    memcpy(reply.data, state + offset, n);
+                    tz_resource_debug_state(&vm, offset, reply.data, n);
                     reply.length = (uint16_t)n;
                     reply.ok = 1;
                 }
             } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_SNAPSHOT &&
                        vm.state_size <= TZ_PAYLOAD - TZ_UCODE_HEADER) {
                 memcpy(reply.data, digest, sizeof digest);
-                reply.data[32] = inputs;
+                reply.data[32] = tz_resource_debug_bits(&vm, TZ_EDIT_I, inputs);
                 reply.data[33] = prior_q;
                 reply.data[34] = prior_m;
-                memcpy(reply.data + 35, state, vm.state_size);
+                tz_resource_debug_state(&vm, 0, reply.data + 35, vm.state_size);
                 reply.length = 35 + vm.state_size;
                 reply.ok = 1;
             } else

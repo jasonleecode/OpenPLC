@@ -156,6 +156,7 @@ class Frontend:
     """Typed expressions and scan-ordered instructions, independent of byte encoding."""
     def __init__(self, source):
         self.probes = []
+        self.probe_writes = {}
         self.paths = {}
         self.tokens = tokenize(source, self.probes)
         self.current = next(self.tokens)
@@ -815,9 +816,15 @@ class Backend:
                 probes[name] = {"constant": (signal == "TRUE") != bool(inverted)}
                 continue
             kind, addr = self.src.symbols.get(signal, (None, None))
+            changes = self.src.probe_writes.get(name, writes.get(signal, []))
             if kind != "BOOL":
+                # Numeric values have no pre-scan copy. Only point to a symbol
+                # if the final slot value is still the value at this wire.
+                if not inverted and kind in BANK and (not changes or max(changes) <= line):
+                    probes[name] = dict(symbol=signal)
+                elif not inverted and re.fullmatch(r"[+-]?[0-9]+(?:[.][0-9]+)?", signal):
+                    probes[name] = dict(literal=signal)
                 continue
-            changes = writes.get(signal, [])
             if changes and changes[0] < line < changes[-1]:
                 continue
             probes[name] = dict(address=addr, before=bool(changes and line < changes[0]),

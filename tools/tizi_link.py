@@ -86,6 +86,8 @@ class Linker(Frontend):
         self.constants = set()
         self.types = {}
         self.debug_probes = []
+        self.probe_instances = {}
+        self.call_lines = {}
         self.serial = 0
         self.calls = 0
 
@@ -366,7 +368,11 @@ class Linker(Frontend):
                 def lookup(match):
                     return self.resolve(frame, match[0].split("."), unit.name, probe=True)
                 value = re.sub(r"[A-Z_][A-Z_0-9]*(?:\.[A-Z_][A-Z_0-9]*)*", lookup, signal)
-                self.debug_probes.append((line, path + "." + probe, value))
+                key = path + "." + probe
+                self.debug_probes.append((line, key, value))
+                child = frame.children.get(signal.partition(".")[0])
+                if child:
+                    self.probe_instances[key] = child.path
         return frame
 
     def members(self, variables, root):
@@ -519,6 +525,7 @@ class Linker(Frontend):
         return expanded
 
     def invoke(self, caller, child, at, parts, stack):
+        self.call_lines.setdefault(child.path, []).append(at.line)
         unit = child.unit
         inputs = [key for key, var in unit.variables.items() if var.group in ("VAR_INPUT", "VAR_IN_OUT")]
         if self.compound_roots:
@@ -665,6 +672,10 @@ class Linker(Frontend):
         front.current, front.following = next(front.tokens), next(front.tokens)
         front.values = self.values
         front.probes = self.debug_probes
+        # Compare an FB output probe to call sites in the caller, not to the
+        # line numbers of assignments in the FB definition (a different POU).
+        front.probe_writes = {key: self.call_lines.get(path, [])
+                              for key, path in self.probe_instances.items()}
         front.paths = self.paths
         self.schedule = tasks
 
@@ -675,6 +686,11 @@ class Linker(Frontend):
             return self.paths.get(base, base) + dot + rest
         for field in ("symbols", "locations", "presets"):
             info[field] = {external(key): value for key, value in info[field].items()}
+        for probe in info["probes"].values():
+            if "symbol" in probe:
+                probe["symbol"] = external(probe["symbol"])
+        if self.constants:
+            info["read_only"] = sorted(external(key) for key in self.constants)
         info["instances"] = self.instances
         info["tasks"] = self.schedule
 

@@ -34,6 +34,8 @@ UCODE（Universal Code）是 TiZi 的跨平台 PLC 字节码。Resource 是存�
 
 新建工程选择随附的 Linux 驱动时默认使用 UCODE，支持[多 POU 联合编译、用户函数与功能块、混合语言和多周期任务](docs/ucode-projects.md)。旧工程保留原模式。
 
+[UCODE 在线调试](docs/ucode-online.md)支持标量写入、强制、释放、趋势采样及 FBD 连线数值显示。SmartSim 和启用编辑能力的 Linux Runtime 共用同一套变量映射。LPC824 当前支持 NCC，移植评估见[固件容量测量](docs/ucode-lpc824-budget.md)。
+
 [UCODE v16](docs/ucode-loops.md) 支持动态 FOR、WHILE、REPEAT 和 EXIT。打开[循环样例](editor/tests/fixtures/ucode_loops.tizi)，可在 SmartSim 中单步验证执行结果、扫描保护和故障复位。
 
 [UCODE v15](docs/ucode-wide.md) 支持 LINT、ULINT、LWORD、LREAL、定长数组和结构体。打开[结构体数组样例](editor/tests/fixtures/ucode_compound.tizi)可逐拍查看三个独立计数器。另可打开[状态切换样例](editor/tests/fixtures/ucode_values.tizi)，验证[枚举、STRING、DATE、TOD、DT、CASE 和固定次数的 FOR](docs/ucode-values.md)。

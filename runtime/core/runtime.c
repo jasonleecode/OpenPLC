@@ -143,7 +143,10 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
             r->state = TZ_RUNNING;
             r->next_us = now(r) + (uint64_t)r->period_ms * 1000;
         }
-        else stop(r, r->fault ? TZ_ERROR : p[0] == 2 ? TZ_PAUSED : TZ_STOPPED);
+        else {
+            if (!p[0] && mode(r) == TZ_MODE_UCODE) release(r);
+            stop(r, r->fault ? TZ_ERROR : p[0] == 2 ? TZ_PAUSED : TZ_STOPPED);
+        }
         return TZ_OK;
     case 0x25:
         if (len != 1 || p[0] > 1) return TZ_INVALID;
@@ -192,6 +195,16 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         tz_p32(b + 4, r->platform.ucode.image_bytes);
         tz_p32(b + 8, r->platform.ucode.state_bytes);
         a->length = TZ_UCODE_LIMITS_SIZE;
+        return TZ_OK;
+    case TZ_UCODE_EDIT:
+        if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
+        if (r->fault) return TZ_FAULT;
+        if (len < 35 || len > 43) return TZ_INVALID;
+        memcpy(b, p, len);
+        n = (uint16_t)len;
+        if (!debug(r, TZ_UCODE_EDIT, 0, b, &n)) return r->fault ? TZ_FAULT : TZ_INVALID;
+        if (n > 2 * TZ_FORCE_MAX || n % 2) return TZ_FAULT;
+        a->length = n;
         return TZ_OK;
     case TZ_UCODE_FAULT:
         if (len || !r->fault) return TZ_INVALID;

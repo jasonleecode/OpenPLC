@@ -236,7 +236,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_deviceDebug,&DeviceDebugSession::connectionChanged,this,[this](bool online){
         if(m_plcUri=="SIM://SmartSim")return;
         setPlcConnState(online?PlcConnState::Connected:PlcConnState::Disconnected);
-        if (online && m_deviceDebug->readOnly()) {
+        if (online && (m_deviceDebug->ucodeActive() || m_deviceDebug->programMismatch())) {
             refreshDebugInstances(m_deviceDebug->ucodeManifest());
             if (m_deviceDebug->programMismatch()) m_plcControls->setEnabled(false);
         } else if(online && m_project) {
@@ -1150,6 +1150,9 @@ void MainWindow::setupLibraryPanel()
     auto* forceButton = caption<QPushButton>(QT_TR_NOOP("Force"));
     auto* releaseButton = caption<QPushButton>(QT_TR_NOOP("Release"));
     for(auto* button:{writeButton,forceButton,releaseButton}){button->setProperty("debugCapability","symbolic");button->setEnabled(false);}
+    writeButton->setObjectName("debugWrite");
+    forceButton->setObjectName("debugForce");
+    releaseButton->setObjectName("debugRelease");
     connect(forceButton, &QPushButton::clicked, this, &MainWindow::forceDebuggerVariable);
     connect(releaseButton, &QPushButton::clicked, this, &MainWindow::releaseDebuggerVariable);
     debuggerActions->addWidget(forceButton);
@@ -1174,6 +1177,7 @@ void MainWindow::setupLibraryPanel()
     auto* condition=caption<QPushButton>(QT_TR_NOOP("Pause when…"));condition->setProperty("debugCapability","condition");condition->setEnabled(false);connect(condition,&QPushButton::clicked,this,&MainWindow::configurePauseCondition);debuggerLayout->addWidget(condition);
     m_traceView=new DebugTraceView(debuggerWidget);debuggerLayout->addWidget(m_traceView);
     connect(m_debuggerTable,&QTableWidget::itemSelectionChanged,this,[this]{
+        updateEditButtons();
         const auto name=selectedDebuggerVariable();m_traceView->setVariable(name);m_deviceHistory={};
         if(m_deviceDebug && m_plcUri!="SIM://SmartSim")m_deviceDebug->watchVariable(name);
         if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables(name.isEmpty()?QStringList():QStringList{name});
@@ -1553,8 +1557,7 @@ void MainWindow::createSmartSimWindow()
     connect(m_smartSimWindow,&SmartSimWidget::debugValidityChanged,this,[this](bool valid,const QString& reason){
         if (m_plcUri != "SIM://SmartSim") return;
         m_plcControls->setEnabled(valid && m_connState == PlcConnState::Connected);
-        const bool writable = valid && m_project && m_project->mode != "UCODE";
-        setDebugCapabilities(writable, valid, valid, writable);
+        setDebugCapabilities(valid, valid, valid, valid && m_project && m_project->mode != "UCODE");
         if(!valid){updateDebuggerValues({});appendPlcLog(reason);}
     });
     connect(m_smartSimWindow, &SmartSimWidget::debugValuesChanged,
@@ -1646,12 +1649,18 @@ void MainWindow::updateDebuggerValues(const QVector<SimDebugValue>& vars)
         m_debuggerTable->selectRow(0);const auto name=selectedDebuggerVariable();if(m_traceView)m_traceView->setVariable(name);
         if(m_smartSimWindow && m_plcUri=="SIM://SmartSim")m_smartSimWindow->setTraceVariables({name});
     }
+    updateEditButtons();
     if(vars.isEmpty()){if(m_traceView)m_traceView->setSamples({});m_deviceHistory={};}
     else if(m_plcUri!="SIM://SmartSim" && m_traceView) {
         QJsonArray values;for(const auto& v:vars)if(v.value.isValid())values.append(QJsonObject{{"name",v.name},{"value",QJsonValue::fromVariant(v.value)}});
         if(m_deviceDebug && m_deviceDebug->coherentSnapshots() && !m_deviceHistory.isEmpty() && m_deviceHistory.last().toObject()["timeNs"].toString().toULongLong()>m_deviceDebug->snapshotTimeNs())m_deviceHistory={};
-        m_deviceHistory.append(QJsonObject{{"timeNs",QString::number(m_deviceDebug && m_deviceDebug->coherentSnapshots()?m_deviceDebug->snapshotTimeNs():QDateTime::currentMSecsSinceEpoch()*1000000LL)},{"vars",values}});
-        if(m_deviceHistory.size()>256)m_deviceHistory.removeFirst();m_traceView->setSamples(m_deviceHistory);
+        const auto timestamp = QString::number(m_deviceDebug && m_deviceDebug->coherentSnapshots()
+            ? m_deviceDebug->snapshotTimeNs() : quint64(QDateTime::currentMSecsSinceEpoch())*1000000);
+        if (!m_deviceHistory.isEmpty() && m_deviceHistory.last().toObject()["timeNs"].toString() == timestamp)
+            m_deviceHistory.removeLast();
+        m_deviceHistory.append(QJsonObject{{"timeNs", timestamp}, {"vars", values}});
+        if (m_deviceHistory.size() > 256) m_deviceHistory.removeFirst();
+        m_traceView->setSamples(m_deviceHistory);
     }
     refreshGraphDebug();
 }
@@ -3976,12 +3985,24 @@ void MainWindow::applyTheme(const QString& qrcPath)
         scene->update();
 }
 
+void MainWindow::updateEditButtons()
+{
+    if (!m_debuggerTable) return;
+    const int row = m_debuggerTable->currentRow();
+    const auto* v = m_debugWritable && row >= 0 && row < m_lastDebugValues.size() ? &m_lastDebugValues[row] : nullptr;
+    if (auto* button = findChild<QPushButton*>("debugWrite")) button->setEnabled(v && v->writable);
+    if (auto* button = findChild<QPushButton*>("debugForce")) button->setEnabled(v && v->forceable);
+    if (auto* button = findChild<QPushButton*>("debugRelease")) button->setEnabled(v && v->forceable && v->forced);
+}
+
 void MainWindow::setDebugCapabilities(bool symbolic,bool step,bool reset,bool condition) {
+    m_debugWritable = symbolic;
     for(auto* button:findChildren<QPushButton*>()) {
         const auto capability=button->property("debugCapability").toString();if(capability.isEmpty())continue;
         const bool enabled=capability=="symbolic"?symbolic:capability=="step"?step:capability=="reset"?reset:capability=="condition"?condition:m_plcControls->isEnabled();
         button->setEnabled(enabled);button->setToolTip(enabled?QString():tr("Unavailable for the current connection or program"));
     }
+    updateEditButtons();
 }
 
 void MainWindow::refreshDebugInstances(const QJsonObject& manifest) {

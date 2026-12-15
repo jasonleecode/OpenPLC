@@ -726,6 +726,10 @@
 <context>
     <name>DeviceDebugSession</name>
     <message>
+        <source>Cannot edit %1. Check the type, address and active forces.</source>
+        <translation>无法修改 %1，请检查数据类型、地址和当前强制状态。</translation>
+    </message>
+    <message>
         <source>No matching UCODE build. Monitoring is disabled. Build and download the current project.</source>
         <translation>没有匹配的 UCODE 构建产物，已禁用监视。请构建并下载当前工程。</translation>
     </message>
@@ -2907,6 +2911,10 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>SmartSimWidget</name>
+    <message>
+        <source>Cannot edit %1. Check the type, address and active forces.</source>
+        <translation>无法修改 %1，请检查数据类型、地址和当前强制状态。</translation>
+    </message>
     <message>
         <source>Run</source>
         <translation>运行</translation>

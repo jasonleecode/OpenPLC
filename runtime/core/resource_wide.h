@@ -15,7 +15,10 @@ static uint64_t read_wide(const TzResource *vm, uint8_t arg, const uint8_t **p)
 {
     const uint8_t *bytes = *p;
     if (arg & LITERAL) *p += 8;
-    else bytes = vm->state + vm->offsets[slot_type(operand_bank(arg))] + 8u * *(*p)++;
+    else {
+        unsigned slot = slot_type(operand_bank(arg)), index = *(*p)++;
+        bytes = effective(vm, slot, index, vm->state + vm->offsets[slot] + 8u * index);
+    }
     return tz_u64(bytes);
 }
 

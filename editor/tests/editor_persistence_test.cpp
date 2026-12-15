@@ -3223,6 +3223,36 @@ msg := 'REPEAT $' UNTIL END_REPEAT'; name_repeat := "UNTIL"; {REPEAT}
     w.downloadProject();
     auto* sim = w.m_smartSimWindow;
     QVERIFY(sim && sim->programReady());
+    auto sample = [&](const QString& key) {
+        for (const auto& v : w.m_lastDebugValues)
+            if (v.name == "MAIN_INSTANCE." + key) return v;
+        return SimDebugValue{};
+    };
+    QSignalSpy history(sim, &SmartSimWidget::traceUpdated);
+    sim->setTraceVariables({"MAIN_INSTANCE.TOTAL"});
+    QVERIFY(!sample("HOLD").writable && sample("HOLD").forceable);
+    QVERIFY(sample("TOTAL").writable);
+    sim->writeVariable("MAIN_INSTANCE.TOTAL", -7);
+    QCOMPARE(sample("TOTAL").value.toInt(), -7);
+    sim->forceVariable("MAIN_INSTANCE.TOTAL", 42);
+    QVERIFY(sample("TOTAL").forced && !sample("TOTAL").writable);
+    sim->writeVariable("MAIN_INSTANCE.TOTAL", 17);
+    QCOMPARE(sample("TOTAL").value.toInt(), 42);
+    QVERIFY(sim->stepProgram());
+    QCOMPARE(sample("TOTAL").value.toInt(), 42);
+    QVERIFY(!sample("VALID").value.toBool());
+    QVERIFY(!history.isEmpty());
+    const auto trace = history.last().first().toJsonArray();
+    QCOMPARE(trace.size(), 1);
+    QCOMPARE(trace[0].toObject()["timeNs"].toString(), QString("10000000"));
+    QCOMPARE(trace[0].toObject()["vars"].toArray()[0].toObject()["value"].toInt(), 42);
+    sim->releaseVariable("MAIN_INSTANCE.TOTAL");
+    QVERIFY(!sample("TOTAL").forced);
+    QCOMPARE(sample("TOTAL").value.toInt(), 43);
+    sim->forceVariable("MAIN_INSTANCE.HOLD", true);
+    QVERIFY(sample("HOLD").forced);
+    QVERIFY(sim->resetProgram());
+    QVERIFY(!sample("HOLD").forced);
     QCOMPARE(int(quint8(image[5])), 16);
     UcodeDebug debug;
     QVERIFY(debug.load(image, w.m_lastUcodeMap));
@@ -3392,6 +3422,10 @@ void EditorPersistenceTest::ucodeProjects()
         MainWindow w;
         QVERIFY(w.m_projectManager->openProject(path));
         w.openPouTab(w.m_project->pous.first());
+        if (name == "plcc") {
+            for (auto* pou : w.m_project->pous)
+                if (pou->name.compare("plc_prg", Qt::CaseInsensitive) == 0) w.openPouTab(pou);
+        }
         if (tasks) {
             auto* spin = w.findChild<QSpinBox*>("taskPeriodMs");
             QVERIFY(spin);
@@ -3434,6 +3468,28 @@ void EditorPersistenceTest::ucodeProjects()
                 for (int n = 1; n <= 5; ++n)
                     QCOMPARE(values.value(QString("PLC_TASK_INSTANCE.CNT%1").arg(n)).toInt(), i+1);
                 QCOMPARE(values.value("PLC_TASK_INSTANCE.AVCNT").toFloat(), float(i+1));
+                for (int id : {1, 4, 7, 9, 14})
+                    QCOMPARE(values.value(QString("PLC_TASK_INSTANCE.TIZI_DEBUG_%1_OUT").arg(id)).toInt(), i+1);
+                QCOMPARE(values.value("PLC_TASK_INSTANCE.TIZI_DEBUG_3").toInt(), i+1);
+                QCOMPARE(values.value("PLC_TASK_INSTANCE.TIZI_DEBUG_17_OUT").toFloat(), float(i+1));
+                if (!i) {
+                    PlcOpenViewer* scene = nullptr;
+                    for (auto* pou : w.m_project->pous)
+                        if (pou->name.compare("plc_prg", Qt::CaseInsensitive) == 0) scene = w.m_sceneMap.value(pou);
+                    QVERIFY(scene);
+                    const auto area = scene->itemsBoundingRect().adjusted(-20,-20,20,25).toAlignedRect();
+                    QImage frame(area.size(), QImage::Format_RGB32);
+                    frame.fill(Qt::white);
+                    QPainter painter(&frame);
+                    scene->render(&painter, QRectF(frame.rect()), QRectF(area));
+                    painter.end();
+                    if (!dir.isEmpty()) QVERIFY(frame.save(dir + "/fbd-scan.png"));
+                    int label = 0;
+                    for (int y = 0; y < frame.height(); ++y)
+                        for (int x = 0; x < frame.width(); ++x)
+                            if (frame.pixelColor(x,y) == QColor("#f0f9ff")) ++label;
+                    QVERIFY(label > 30);
+                }
                 QCOMPARE(values.value("PLC_TASK_INSTANCE.COUNTERIL0.CNT").toInt(), i+1);
             } else if (tasks) {
                 const int fast = i / 2 + 1;

@@ -1510,14 +1510,48 @@ void PlcOpenViewer::paintOnline(QPainter* painter) const {
         painter->setPen(pen);painter->setBrush(Qt::NoBrush);painter->drawRoundedRect(bounds,3,3);
         painter->setPen(QColor("#0369a1"));painter->drawText(bounds.bottomLeft()+QPointF(0,14),labels.join("  "));
     }
+    QList<QRectF> occupied;
+    QSet<QString> labelled;
     for(const auto& c:m_connections) {
         if(!c.wire || c.wire->scene()!=this)continue;
         QString key=QString("TIZI_DEBUG_%1").arg(c.srcId);
         if(!c.srcParam.isEmpty())key+="_"+c.srcParam.toUpper();
+        if (c.srcParam.isEmpty() && !m_onlineValues.contains(key) && m_onlineValues.contains(key + "_OUT"))
+            key += "_OUT";
         if(!m_onlineValues.contains(key))continue;
-        const auto value=m_onlineValues[key];if(value.metaType().id()!=QMetaType::Bool)continue;
-        pen.setColor(value.toBool()?QColor("#16a34a"):QColor("#6b7280"));painter->setPen(pen);
-        painter->drawPath(c.wire->sceneTransform().map(c.wire->path()));
+        const auto value = m_onlineValues[key];
+        const auto path = c.wire->sceneTransform().map(c.wire->path());
+        const bool logic = value.metaType().id() == QMetaType::Bool;
+        pen.setColor(logic ? (value.toBool() ? QColor("#16a34a") : QColor("#6b7280")) : QColor("#0284c7"));
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(path);
+        if (logic || labelled.contains(key)) continue;
+        const auto label = DebugValue::text(value);
+        const QFontMetricsF metrics(painter->font());
+        QRectF box(0, 0, metrics.horizontalAdvance(label) + 8, metrics.height() + 2);
+        if (path.length() < box.width() + 6) continue;
+        for (double part : {0.5, 0.32, 0.68}) {
+            box.moveCenter(path.pointAtPercent(part));
+            if (std::any_of(occupied.begin(), occupied.end(), [&](const auto& rect){return rect.intersects(box);}))
+                continue;
+            bool overlaps = false;
+            for (auto* item : m_items) {
+                if (item && item->scene() == this && item->sceneBoundingRect().intersects(box)) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (overlaps) continue;
+            painter->setPen(QColor("#7dd3fc"));
+            painter->setBrush(QColor("#f0f9ff"));
+            painter->drawRoundedRect(box, 3, 3);
+            painter->setPen(QColor("#075985"));
+            painter->drawText(box, Qt::AlignCenter, label);
+            occupied.append(box);
+            labelled.insert(key);
+            break;
+        }
     }
     painter->restore();
 }

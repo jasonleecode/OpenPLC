@@ -42,7 +42,8 @@ public:
         return m_symbolic;
     }
     bool programMismatch() const { return m_mismatch; }
-    bool readOnly() const { return m_ucodeActive || m_mismatch; }
+    bool ucodeActive() const { return m_ucodeActive; }
+    bool readOnly() const;
     QJsonObject ucodeManifest() const { return m_ucodeActive ? m_ucode.manifest() : QJsonObject(); }
     QString uri()const
     {
@@ -72,7 +73,7 @@ private:
     QString m_uri;
     QByteArray m_expectedBuild;
     UcodeDebug m_ucode;
-    bool m_ucodeActive = false, m_mismatch = false;
+    bool m_ucodeActive = false, m_mismatch = false, m_discardCapture = false;
     QVector<Symbol> m_symbols;
     QVector<SimDebugValue> m_values;
     int m_count = 0, m_index = 0, m_readIndex = -1;

@@ -946,8 +946,9 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
                 const QString hint=QString("TIZI_DEBUG_%1").arg(id)+(port.isEmpty()?QString():"_"+port.toUpper());
                 if(context.variables.contains(hint))throw QString("Reserved debug variable name: ")+hint;
                 if (g_graphLocations) {
-                    // Keep the PC probes out of the device's eight M bits.
-                    if (type == "BOOL" && !value.contains("*)"))
+                    // Reuse the signal's existing slot. Never allocate PLC RAM for a PC label.
+                    if (!value.contains("*)") && !value.contains('\n') &&
+                        (type == "BOOL" || !value.contains('\'')))
                         result.lines << QString("  (* TIZI_PROBE %1 %2 *)").arg(hint, value);
                     return;
                 }

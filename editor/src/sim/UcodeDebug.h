@@ -1,5 +1,6 @@
 #pragma once
 #include "simdebugsession.h"
+#include <QSet>
 extern "C" {
 #include "../../../runtime/include/tizi_resource.h"
 }
@@ -18,10 +19,14 @@ public:
     const QByteArray& digest() const { return m_digest; }
     int stateSize() const { return m_size; }
     QJsonObject manifest() const;
+    QByteArray edit(const QString& name, int action, const QVariant& value = {}) const;
+    bool setForces(QByteArrayView pairs);
     QString faultMessage(quint8 code, quint16 pc, qint32 index, quint8 count) const;
 
 private:
     QByteArray m_digest;
+    QSet<QString> m_forced;
+    QHash<QString, QByteArray> m_editSlots;
     QJsonObject m_mapping;
     int m_memoryBits = 0, m_size = 0, m_cvOffset = 0, m_counters = 0;
     quint16 m_offsets[TZ_RESOURCE_BANKS]{};

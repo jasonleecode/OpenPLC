@@ -66,6 +66,31 @@ static void test_limits(void)
     step(30, 0, 0);
 }
 
+static void test_edits(void)
+{
+    assert(load(make_image(latch, sizeof latch)) == TZ_RES_OK);
+    TzForces forces = {0};
+    vm.forces = &forces;
+    uint8_t reply[2 * TZ_FORCE_MAX], snapshot[8];
+    uint16_t n;
+    uint8_t edit[] = {TZ_FORCE, TZ_EDIT_M, 0, 1};
+    assert(tz_resource_edit(&vm, edit, sizeof edit, reply, &n) && n == 2);
+    step(0, 2, 0); /* Stop resets the underlying latch, forced read stays on. */
+    tz_resource_debug_state(&vm, 0, snapshot, sizeof snapshot);
+    assert(!state[1] && snapshot[1] == 1);
+    edit[0] = TZ_RELEASE;
+    assert(tz_resource_edit(&vm, edit, 3, reply, &n) && n == 0);
+    step(10, 0, 0);
+    edit[0] = TZ_FORCE;
+    edit[1] = TZ_EDIT_I;
+    assert(tz_resource_edit(&vm, edit, 4, reply, &n));
+    step(20, 0, 1);
+    tz_resource_reset(&vm);
+    assert(!forces.count);
+    step(30, 0, 0);
+    vm.forces = NULL;
+}
+
 static void test_scans(void)
 {
     size_t n = make_image(latch, sizeof latch);
@@ -144,6 +169,7 @@ static void test_boolean(void)
 int main(void)
 {
     test_limits();
+    test_edits();
     test_scans();
     test_validation();
     test_boolean();

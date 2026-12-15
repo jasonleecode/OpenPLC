@@ -15,6 +15,21 @@ void *memcpy(void *dest, const void *src, size_t n) {
     return dest;
 }
 
+/* Snapshot framing may shift payload bytes in place. */
+void *memmove(void *dest, const void *src, size_t n) {
+    unsigned char *d = dest;
+    const unsigned char *s = src;
+    if ((uintptr_t)d > (uintptr_t)s) {
+        while (n) {
+            --n;
+            d[n] = s[n];
+        }
+    } else if (d != s) {
+        for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    }
+    return dest;
+}
+
 /* memset implementation */
 void *memset(void *s, int c, size_t n) {
     unsigned char *p = (unsigned char *)s;

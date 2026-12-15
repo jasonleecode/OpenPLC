@@ -515,6 +515,7 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
 
 void tz_resource_reset(TzResource *vm)
 {
+    tz_resource_clear_forces(vm);
     memset(vm->state, 0, vm->state_size);
     vm->state[M] = vm->initial_memory;
     unsigned first = vm->initial_offset;
@@ -621,8 +622,109 @@ static unsigned bit_offset(const TzResource *vm, uint8_t arg)
     return vm->state_size - (vm->memory_bits - 1u) / 8 + (arg - 32u) / 8;
 }
 
+void tz_resource_clear_forces(TzResource *vm)
+{
+    if (vm->forces) vm->forces->count = 0;
+}
+
+static const uint8_t *effective(const TzResource *vm, unsigned bank, unsigned index, const uint8_t *raw)
+{
+    if (vm->forces) {
+        for (unsigned i = 0; i < vm->forces->count; ++i) {
+            const TzOverride *e = vm->forces->entries + i;
+            if (e->bank == bank && e->index == index) return e->value;
+        }
+    }
+    return raw;
+}
+
+static unsigned edit_offset(const TzResource *vm, unsigned bank, unsigned index)
+{
+    if (bank == TZ_EDIT_Q) return Q;
+    if (bank == TZ_EDIT_M) return memory_offset(vm, index / 8);
+    return vm->offsets[bank] + index * slot_width[bank];
+}
+
+bool tz_resource_edit(TzResource *vm, const uint8_t *request, size_t size,
+                      uint8_t reply[2 * TZ_FORCE_MAX], uint16_t *length)
+{
+    if (!vm || !vm->forces || vm->fault || !request || !reply || !length || size < 3) return false;
+    unsigned op = request[0], bank = request[1], index = request[2];
+    if (op < TZ_WRITE_ONCE || op > TZ_RELEASE || bank > TZ_EDIT_Q) return false;
+    unsigned count = bank == TZ_EDIT_I ? vm->inputs : bank == TZ_EDIT_Q ? vm->outputs :
+                     bank == TZ_EDIT_M ? (vm->memory_bits ? vm->memory_bits : 8) : vm->slot_counts[bank];
+    unsigned width = bank >= TZ_EDIT_M ? 1 : slot_width[bank];
+    if (index >= count || size != 3 + (op == TZ_RELEASE ? 0 : width)) return false;
+    const uint8_t *v = request + 3;
+    if (op != TZ_RELEASE && ((bank >= TZ_EDIT_M && *v > 1) ||
+        (bank == REAL_SLOT && !finite_real(tz_u32(v))) ||
+        (bank == LREAL_SLOT && !finite_lreal(tz_u64(v))))) return false;
+
+    TzForces *f = vm->forces;
+    unsigned k = 0;
+    while (k < f->count && (f->entries[k].bank != bank || f->entries[k].index != index)) ++k;
+    if (op == TZ_WRITE_ONCE) {
+        if (bank == TZ_EDIT_I || k != f->count) return false;
+        uint8_t *target = vm->state + edit_offset(vm, bank, index);
+        if (bank >= TZ_EDIT_M) set_bit(target, 1u << (index & 7), *v);
+        else memcpy(target, v, width);
+    } else if (op == TZ_FORCE) {
+        if (k == TZ_FORCE_MAX) return false;
+        if (k == f->count) ++f->count;
+        TzOverride *entry = f->entries + k;
+        entry->bank = (uint8_t)bank;
+        entry->index = (uint8_t)index;
+        memcpy(entry->value, v, width);
+    } else if (k < f->count) {
+        f->entries[k] = f->entries[--f->count];
+    }
+    for (unsigned i = 0; i < f->count; ++i) {
+        reply[2*i] = f->entries[i].bank;
+        reply[2*i+1] = f->entries[i].index;
+    }
+    *length = (uint16_t)(2*f->count);
+    return true;
+}
+
+uint8_t tz_resource_debug_bits(const TzResource *vm, unsigned bank, uint8_t bits)
+{
+    if (vm->forces) {
+        for (unsigned i = 0; i < vm->forces->count; ++i) {
+            const TzOverride *e = vm->forces->entries + i;
+            if (e->bank == bank && e->index < 8) set_bit(&bits, 1u << e->index, e->value[0]);
+        }
+    }
+    return bits;
+}
+
+void tz_resource_debug_state(const TzResource *vm, unsigned offset, uint8_t *dst, unsigned size)
+{
+    if (offset > vm->state_size || size > vm->state_size - offset) return;
+    memcpy(dst, vm->state + offset, size);
+    if (!vm->forces) return;
+    for (unsigned i = 0; i < vm->forces->count; ++i) {
+        const TzOverride *e = vm->forces->entries + i;
+        if (e->bank == TZ_EDIT_I) continue;
+        unsigned start = edit_offset(vm, e->bank, e->index);
+        if (e->bank >= TZ_EDIT_M) {
+            if (start >= offset && start < offset + size)
+                set_bit(dst + (start-offset), 1u << (e->index & 7), e->value[0]);
+        } else {
+            /* A numeric slot can straddle two snapshot pages. */
+            for (unsigned j = 0; j < slot_width[e->bank]; ++j)
+                if (start+j >= offset && start+j < offset+size) dst[start+j-offset] = e->value[j];
+        }
+    }
+}
+
 static bool read_bit(const TzResource *vm, uint8_t inputs, uint8_t arg)
 {
+    if (vm->forces && vm->forces->count) {
+        unsigned bank = arg < 8 ? TZ_EDIT_I : arg < 16 ? TZ_EDIT_Q : TZ_EDIT_M;
+        unsigned index = arg < 16 ? arg & 7 : arg < 24 ? arg - 16 : arg - 24;
+        const uint8_t *v = effective(vm, bank, index, NULL);
+        if (v) return *v;
+    }
     uint8_t area = arg < 8 ? inputs : vm->state[bit_offset(vm, arg)];
     return (area & (1u << (arg & 7))) != 0;
 }
@@ -698,6 +800,7 @@ static int64_t read_number(const TzResource *vm, uint8_t arg, const uint8_t **cu
         unsigned base = bank == CV_BANK ? counter_start(vm) : vm->offsets[slot_type(bank)];
         unsigned index = (wide_slot(arg) || arg == WIDE_CV) ? *(*cursor)++ : arg & 7;
         src = vm->state + base + index * width;
+        if (bank != CV_BANK) src = effective(vm, slot_type(bank), index, src);
     }
     if (width == 1) return slot_type(bank) == SINT_SLOT && *src >= 128 ? (int)*src - 256 : *src;
     int64_t value = width == 2 ? tz_u16(src) : tz_u32(src);
@@ -1008,7 +1111,7 @@ bool tz_resource_scan_limited(TzResource *vm, uint32_t logical_ms, uint8_t input
         }
 #endif
         if (op == END) {
-            *outputs = state[Q];
+            *outputs = tz_resource_debug_bits(vm, TZ_EDIT_Q, state[Q]);
             return true;
         }
         if (op == IF || op == ELSE) {

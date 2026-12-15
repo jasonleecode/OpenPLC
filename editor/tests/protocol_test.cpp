@@ -521,7 +521,7 @@ private slots:
                 QTest::qWait(30);
                 QVERIFY(session.connectTo(uri, {}, debug));
                 QTRY_VERIFY(session.symbolsAvailable());
-                QVERIFY(session.readOnly());
+                QVERIFY(!session.readOnly());
                 QTRY_COMPARE(session.snapshotTick(), 3u);
                 QCOMPARE(session.snapshotTimeNs(), 30000000u);
                 QCOMPARE(values.value("HOLD"), QVariant(true));
@@ -546,7 +546,13 @@ private slots:
                     }
                 }
                 QVERIFY(errors.isEmpty());
+                session.writeVariable("MAIN_INSTANCE.HOLD", true, false);
+                QTRY_COMPARE(values.value("HOLD"), QVariant(true));
                 session.writeVariable("MAIN_INSTANCE.HOLD", false, true);
+                QTRY_COMPARE(values.value("HOLD"), QVariant(false));
+                session.releaseVariable("MAIN_INSTANCE.HOLD");
+                QTRY_COMPARE(values.value("HOLD"), QVariant(true));
+                session.writeVariable("MAIN_INSTANCE.START", false, false);
                 QCOMPARE(errors.size(), 1);
                 session.disconnectDevice();
                 QVERIFY(values.isEmpty());

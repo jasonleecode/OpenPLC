@@ -22,7 +22,7 @@
 
 ## UCODE 只读调试
 
-UCODE 需先执行 Build。SmartSim 和支持命令 `0x34` 的 Linux Runtime 共用 PC 端的变量和 LD 监视点映射。设备握手及扫描快照的镜像摘要必须匹配本地构建。试用步骤见[UCODE 编辑器说明](ucode-editor.md)，快照布局见[Runtime v2](runtime-v2.md#ucode-只读监视)。下文的写入、强制、条件暂停和 20 种标量调试适用于 NCC 与 XCODE。
+UCODE 需先执行 Build。SmartSim 和支持命令 `0x34` 的 Linux Runtime 共用 PC 端的变量和 LD 监视点映射。设备握手及扫描快照的镜像摘要必须匹配本地构建。试用步骤见[UCODE 编辑器说明](ucode-editor.md)，快照布局见[Runtime v2](runtime-v2.md#ucode-在线调试)。UCODE 的标量编辑、强制、释放和趋势采样见[在线调试](ucode-online.md)。下文的条件暂停和 20 种标量调试适用于 NCC 与 XCODE。
 
 ## 使用与行为
 

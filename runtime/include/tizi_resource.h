@@ -42,7 +42,20 @@ static inline bool tz_resource_fault_detail(uint8_t fault)
     return fault == TZ_VM_MUX_RANGE || fault == TZ_VM_SHIFT_RANGE;
 }
 
+/* Debug addresses are typed slots, never arbitrary state offsets. Banks 0..14
+ * follow slot_counts. A force overlays reads without changing retained RAM. */
+enum { TZ_EDIT_M = 15, TZ_EDIT_I, TZ_EDIT_Q, TZ_FORCE_MAX = 16 };
+enum { TZ_WRITE_ONCE = 1, TZ_FORCE, TZ_RELEASE };
 typedef struct {
+    uint8_t bank, index, value[8];
+} TzOverride;
+typedef struct {
+    unsigned count;
+    TzOverride entries[TZ_FORCE_MAX];
+} TzForces;
+
+typedef struct {
+    TzForces *forces; /* optional caller-owned table, zero-initialized after load */
     const uint8_t *code;
     const uint8_t *retain; /* NULL unless the image selects RETAIN slots */
     const uint8_t *extra_masks;
@@ -71,6 +84,13 @@ TzResourceResult tz_resource_load(TzResource *vm, const uint8_t *image, size_t s
                                   uint8_t di_count, uint8_t do_count,
                                   uint8_t *state, size_t capacity);
 void tz_resource_reset(TzResource *vm);
+/* Request is action, bank, index, then the exact little-endian value (none for release).
+ * Reply is the active list of (bank,index) pairs. Call only between scans. */
+bool tz_resource_edit(TzResource *vm, const uint8_t *request, size_t size,
+                      uint8_t reply[2 * TZ_FORCE_MAX], uint16_t *length);
+void tz_resource_clear_forces(TzResource *vm);
+uint8_t tz_resource_debug_bits(const TzResource *vm, unsigned bank, uint8_t bits);
+void tz_resource_debug_state(const TzResource *vm, unsigned offset, uint8_t *dst, unsigned size);
 /* Checkpoint after a successful scan only. Zero means no record was produced.
  * Warm start validates before resetting. On rejection the VM remains untouched. */
 size_t tz_resource_checkpoint(const TzResource *vm, uint8_t *record, size_t capacity);

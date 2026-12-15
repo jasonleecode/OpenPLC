@@ -101,6 +101,8 @@ private:
     void updateDebuggerValues(const QVector<SimDebugValue>& vars);
     void appendPlcLog(const QString& message);
     QString selectedDebuggerVariable() const;
+    void updateEditButtons();
+    bool m_debugWritable = false;
     void forceDebuggerVariable();
     void releaseDebuggerVariable();
     QString debuggerForceTarget(const QString& name) const;

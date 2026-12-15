@@ -1,9 +1,18 @@
 #include "UcodeDebug.h"
+#include "DebugValue.h"
 #include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QtEndian>
 #include <QDateTime>
 #include <cstring>
+
+namespace {
+const QStringList editBanks{"W","D","MS","F","B","UW","UD","SI","USI","UI","UDI",
+                            "LI","ULI","LW","LF","M","I","Q"};
+const QStringList editTypes{"INT","DINT","TIME","REAL","BYTE","WORD","DWORD","SINT","USINT","UINT",
+                            "UDINT","LINT","ULINT","LWORD","LREAL","BOOL","BOOL","BOOL"};
+constexpr int editWidths[] = {2,4,4,4,1,2,4,1,1,2,4,8,8,8,8,1,1,1};
+}
 
 bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
 {
@@ -18,6 +27,27 @@ bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
         return false;
     m_digest = digest;
     m_mapping = mapping;
+    QSet<QString> readOnly;
+    for (auto item : mapping["read_only"].toArray()) readOnly.insert(item.toString());
+    const auto prefix = mapping.contains("instances") ? QString() : mapping["instance"].toString() + ".";
+    const auto symbols = mapping["symbols"].toObject();
+    for (auto it = symbols.begin(); it != symbols.end(); ++it) {
+        const auto key = it.key(), leaf = key.section('.', -1);
+        if (readOnly.contains(key) || leaf.startsWith("TIZI_") || leaf.startsWith("_AUTOVAR") ||
+            key.contains('$')) continue;
+        const auto spec = it.value().toArray();
+        if (spec.size() != 2) continue;
+        const auto addr = spec[1].toString();
+        int split = 0;
+        while (split < addr.size() && addr[split].isLetter()) ++split;
+        const int bank = editBanks.indexOf(addr.left(split));
+        bool ok = false;
+        const int index = addr.mid(split).toInt(&ok);
+        if (!ok || bank < 0 || index < 0 || spec[0].toString() != editTypes[bank]) continue;
+        const int count = bank == TZ_EDIT_I ? vm.inputs : bank == TZ_EDIT_Q ? vm.outputs :
+                          bank == TZ_EDIT_M ? qMax(8, int(vm.memory_bits)) : vm.slot_counts[bank];
+        if (index < count) m_editSlots.insert(prefix + key, QByteArray(1, char(bank)) + char(index));
+    }
     m_size = vm.state_size;
     m_memoryBits = vm.memory_bits;
     m_counters = vm.counters;
@@ -27,6 +57,53 @@ bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
         m_offsets[i] = vm.offsets[i];
         m_counts[i] = vm.slot_counts[i];
     }
+    return true;
+}
+
+QByteArray UcodeDebug::edit(const QString& name, int action, const QVariant& value) const
+{
+    const auto slot = m_editSlots.value(name);
+    if (slot.isEmpty()) return {};
+    const int bank = quint8(slot[0]);
+    const auto type = editTypes[bank];
+    if (action == TZ_WRITE_ONCE && (bank == TZ_EDIT_I ||
+        m_forced.contains(editBanks[bank] + QString::number(quint8(slot[1]))))) return {};
+    QByteArray request = QByteArray(1, char(action)) + slot;
+    if (action == TZ_RELEASE) return request;
+    bool ok = false;
+    const auto parsed = DebugValue::parse(type, DebugValue::text(value), &ok);
+    if (!ok) return {};
+    quint64 bits;
+    if (type == "TIME") {
+        const qint64 ns = parsed.toLongLong(), ms = ns / 1000000;
+        if (ns % 1000000 || ms < INT32_MIN || ms > INT32_MAX) return {};
+        bits = quint64(ms);
+    } else if (type == "REAL") {
+        const float v = parsed.toFloat();
+        quint32 raw;
+        std::memcpy(&raw, &v, sizeof raw);
+        bits = raw;
+    } else if (type == "LREAL") {
+        const double v = parsed.toDouble();
+        std::memcpy(&bits, &v, sizeof bits);
+    } else if (type == "BOOL") bits = parsed.toBool();
+    else if (type == "LINT" || type == "INT" || type == "SINT" || type == "DINT")
+        bits = quint64(parsed.toLongLong());
+    else bits = parsed.toULongLong();
+    for (int i = 0; i < editWidths[bank]; ++i) request.append(char(bits >> (8 * i)));
+    return request;
+}
+
+bool UcodeDebug::setForces(QByteArrayView pairs)
+{
+    if (pairs.size() % 2 || pairs.size() > 2 * TZ_FORCE_MAX) return false;
+    QSet<QString> active;
+    for (int i = 0; i < pairs.size(); i += 2) {
+        const int bank = quint8(pairs[i]);
+        if (bank >= editBanks.size()) return false;
+        active.insert(editBanks[bank] + QString::number(quint8(pairs[i+1])));
+    }
+    m_forced = active;
     return true;
 }
 
@@ -68,7 +145,7 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
             if (type != "BOOL") continue; // SR/RS share their M slot with Q1.
             if (index >= 8) {
                 if (bank == "M" && index < m_memoryBits)
-                    result.append({prefix + it.key(), type, memoryBit(index), false});
+                    result.append({prefix + it.key(), type, memoryBit(index), m_forced.contains(addr)});
                 continue;
             }
             const auto bits = bank == "I" ? scan.inputs : bank == "Q" ? scan.outputs : quint8(scan.state[1]);
@@ -149,7 +226,7 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
         } else if (type == "DT") {
             value = QDateTime::fromMSecsSinceEpoch(value.toLongLong(), Qt::UTC).toString("yyyy-MM-dd HH:mm:ss.zzz");
         }
-        result.append({prefix + it.key(), type, value, false});
+        result.append({prefix + it.key(), type, value, m_forced.contains(addr)});
     }
     const auto presets = m_mapping["presets"].toObject();
     for (auto it = presets.begin(); it != presets.end(); ++it) {
@@ -159,9 +236,24 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
         const qint64 scale = type == "TIME" ? 1000000 : 1;
         result.append({prefix + it.key(), type, spec[1].toInt() * scale, false});
     }
-    if (scan.showProbes) {
+    if (scan.showProbes && !probes.isEmpty()) {
+        QHash<QString, int> locations;
+        for (int i = 0; i < result.size(); ++i) locations.insert(result[i].name, i);
         for (auto it = probes.begin(); it != probes.end(); ++it) {
             const auto probe = it.value().toObject();
+            if (probe.contains("symbol")) {
+                const int i = locations.value(prefix + probe["symbol"].toString(), -1);
+                if (i >= 0) {
+                    auto sample = result[i];
+                    sample.name = prefix + it.key();
+                    result.append(sample);
+                }
+                continue;
+            }
+            if (probe.contains("literal")) {
+                result.append({prefix + it.key(), "CONSTANT", probe["literal"].toString(), false});
+                continue;
+            }
             bool value = probe["constant"].toBool();
             if (!probe.contains("constant")) {
                 const auto addr = probe["address"].toString();
@@ -184,6 +276,11 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
             }
             result.append({prefix + it.key(), "BOOL", value, false});
         }
+    }
+    for (auto& var : result) {
+        const auto slot = m_editSlots.value(var.name);
+        var.forceable = !slot.isEmpty();
+        var.writable = var.forceable && !var.forced && quint8(slot[0]) != TZ_EDIT_I;
     }
     return result;
 }

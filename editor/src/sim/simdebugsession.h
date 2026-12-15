@@ -12,6 +12,7 @@ struct SimDebugValue {
     QString type;
     QVariant value;
     bool forced = false;
+    bool writable = true, forceable = true;
 };
 class SimDebugSession : public QObject {
     Q_OBJECT

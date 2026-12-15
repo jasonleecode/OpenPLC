@@ -42,6 +42,8 @@
   - [x] R6o 验证 [UCODE v15](../docs/ucode-wide.md) 的 64 位标量、结构体数组、越界诊断和 TZR4 保持。
   - [x] R6p 验证 [UCODE 枚举、STRING、日期和控制流](../docs/ucode-values.md)，覆盖有界 FOR、CASE、ELSIF、保持恢复和在线监视。
   - [x] R6q 验证 [UCODE v16](../docs/ucode-loops.md) 的动态循环、执行预算、超时、故障定位和复位。
+  - [x] R6r 接通 [UCODE 在线调试](../docs/ucode-online.md)、趋势、FBD 数值连线和断线清理。
+  - [x] R6s 交叉编译 LPC824 NCC 固件并[测量加入 VM 的链接开销](../docs/ucode-lpc824-budget.md)。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
 
 ## 既有任务与复核基线

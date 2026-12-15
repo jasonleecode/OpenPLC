@@ -42,7 +42,7 @@ void DeviceDebugSession::disconnectDevice()
     delete m_transport;
     m_transport = nullptr;
     m_connected = m_symbolic = false;
-    m_ucodeActive = m_mismatch = false;
+    m_ucodeActive = m_mismatch = m_discardCapture = false;
     m_ucode = {};
     m_capabilities = 0;
     m_startAfterReset = false;
@@ -122,6 +122,7 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
             return; // Reset or a failed worker can leave no instruction record.
         if (error.startsWith("Runtime error 9:")) {
             m_readIndex = -1;
+            m_ucode.setForces({});
             m_symbolic = false;
             m_capabilities = (m_capabilities & TZ_DEBUG_UCODE_FAULT) | 2;
             m_values.clear();
@@ -152,7 +153,7 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
         if(m_connected && (cmd==0x11 || cmd==0x25) && (error.startsWith("Runtime error 3:") || error.startsWith("Runtime error 2:"))){
             m_startAfterReset=false;emit errorOccurred(error);return;
         }
-        if (cmd >= 0x22 && cmd <= 0x27 &&
+        if ((cmd == TZ_UCODE_EDIT || (cmd >= 0x22 && cmd <= 0x27)) &&
             (error == "Command rejected by target" || error.startsWith("Runtime error 1:") ||
              error.startsWith("Runtime error 9:"))) {
             m_startAfterReset = false;
@@ -192,10 +193,10 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
                             m_count == 0 && data.mid(4, 32) == m_ucode.digest();
             m_mismatch = !m_ucodeActive;
             m_symbolic = m_ucodeActive;
-            m_capabilities = m_ucodeActive ? (m_capabilities & (TZ_DEBUG_UCODE_FAULT | 3)) : 0;
+            m_capabilities = m_ucodeActive ? (m_capabilities & (TZ_DEBUG_UCODE_FAULT | TZ_DEBUG_UCODE_EDIT | 3)) : 0;
             m_connected = true;
             emit connectionChanged(true);
-            emit capabilitiesChanged(false, m_capabilities & 1, m_capabilities & 2);
+            emit capabilitiesChanged(!readOnly(), m_capabilities & 1, m_capabilities & 2);
             if (m_mismatch) {
                 emit valuesChanged({});
                 emit logMessage(tr("No matching UCODE build. Monitoring is disabled. Build and download the current project."));
@@ -212,6 +213,17 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         m_index = 0;
         m_symbols.clear();
         nextSymbol();
+        return;
+    }
+    if (cmd == TZ_UCODE_EDIT) {
+        if (!m_ucodeActive || !m_ucode.setForces(data)) {
+            fail(tr("UCODE snapshot does not match the current build."));
+            return;
+        }
+        // Finish any paged snapshot that started before this edit without
+        // combining old values with the new force indicators.
+        m_discardCapture = m_readIndex >= 0;
+        poll();
         return;
     }
     if (cmd == TZ_UCODE_FAULT) {
@@ -241,6 +253,11 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
     }
     if (cmd == TZ_UCODE_SNAPSHOT) {
         m_readIndex = -1;
+        if (m_discardCapture) {
+            m_discardCapture = false;
+            poll();
+            return;
+        }
         if (!m_ucodeActive || !m_symbolic) return;
         if (data.size() != int(TZ_UCODE_HEADER) + m_ucode.stateSize() ||
             data.mid(17, 32) != m_ucode.digest()) {
@@ -479,10 +496,20 @@ void DeviceDebugSession::control(const QString& command)
             }
             m_protocol->requestCommand(0x11, QByteArray(1, 2));
         }
-        else m_protocol->sendSetRun(command == "start");
+        else {
+            if (command == "stop" && m_ucodeActive) {
+                m_ucode.setForces({});
+                m_discardCapture = m_readIndex >= 0;
+            }
+            m_protocol->sendSetRun(command == "start");
+        }
         return;
     }
     if ((command == "reset" || command == "coldStart") && (m_capabilities & 2)) {
+        if (m_ucodeActive) {
+            m_ucode.setForces({});
+            m_discardCapture = m_readIndex >= 0;
+        }
         m_startAfterReset = command == "coldStart";
         m_protocol->requestCommand(0x25, QByteArray(1, 0));
         return;
@@ -591,6 +618,11 @@ QVariant DeviceDebugSession::decode(const Symbol& s, const QByteArray& b)const
     }
     return b.size() == 8 ? QVariant(QString::number(bits)) : QVariant(bits);
 }
+bool DeviceDebugSession::readOnly() const
+{
+    return m_mismatch || (m_ucodeActive && !(m_capabilities & TZ_DEBUG_UCODE_EDIT));
+}
+
 void DeviceDebugSession::writeVariable(const QString& name, const QVariant& value, bool force)
 {
     if (readOnly()) {
@@ -599,6 +631,12 @@ void DeviceDebugSession::writeVariable(const QString& name, const QVariant& valu
     }
     if (!m_symbolic || !m_connected) {
         emit errorOccurred("Symbolic debugging is unavailable");
+        return;
+    }
+    if (m_ucodeActive) {
+        const auto request = m_ucode.edit(name, force ? TZ_FORCE : TZ_WRITE_ONCE, value);
+        if (request.isEmpty()) emit errorOccurred(tr("Cannot edit %1. Check the type, address and active forces.").arg(name));
+        else m_protocol->requestCommand(TZ_UCODE_EDIT, m_ucode.digest() + request);
         return;
     }
     for (int i = 0; i < m_symbols.size(); i++) if (m_symbols[i].name == name) {
@@ -616,6 +654,12 @@ void DeviceDebugSession::writeVariable(const QString& name, const QVariant& valu
 void DeviceDebugSession::releaseVariable(const QString& name)
 {
     if (readOnly() || !m_symbolic || !m_connected) return;
+    if (m_ucodeActive) {
+        const auto request = m_ucode.edit(name, TZ_RELEASE);
+        if (request.isEmpty()) emit errorOccurred(tr("UCODE variables are read-only."));
+        else m_protocol->requestCommand(TZ_UCODE_EDIT, m_ucode.digest() + request);
+        return;
+    }
     for (int i = 0; i < m_symbols.size(); i++) if (m_symbols[i].name == name) {
             m_protocol->requestCommand(0x24, indexBytes(i));
             return;

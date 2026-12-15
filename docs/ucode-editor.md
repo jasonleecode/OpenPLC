@@ -59,7 +59,7 @@ cmake --build /tmp/tizi-ucode -j4
 
 ### 在线监视和诊断定位
 
-连接后，编辑器核对 Linux Runtime 正在执行的镜像与本地构建的 SHA-256。匹配时，Debugger 显示只读变量以及功能块的 Q、Q1、QU、QD、ET、CV、PT 和 PV，Monitor / Edit 可打开 LD 画布监视。每次轮询使用一份[完整扫描快照](runtime-v2.md#ucode-只读监视)，连续运行时可能跳过中间周期，逐次对照请使用 Step。镜像不匹配时仍可下载，旧值不会显示。不同源码有可能生成完全相同的字节码，变量名以当前 PC 工程为准。
+连接后，编辑器核对 Linux Runtime 正在执行的镜像与本地构建的 SHA-256。匹配时，Debugger 显示变量以及功能块的 Q、Q1、QU、QD、ET、CV、PT 和 PV，Monitor / Edit 可打开 LD 和 FBD 画布监视。[在线调试](ucode-online.md)说明标量写入、强制和释放。每次轮询使用一份[完整扫描快照](runtime-v2.md#ucode-在线调试)，连续运行时可能跳过中间周期，逐次对照请使用 Step。镜像不匹配时仍可下载，旧值不会显示。不同源码有可能生成完全相同的字节码，变量名以当前 PC 工程为准。
 
 运行中发生除零或溢出时，双击 PLC 日志中的 `UCODE PC=` 行定位出错的语句。可复位后重试。参见[功能块和故障定位](ucode-blocks.md)。
 
@@ -93,7 +93,7 @@ cmake --build /tmp/tizi-ucode -j4
 - [整数余数 MOD](ucode-mod.md)要求指令版本 11。支持 INT 和 DINT，余数与被除数同号或为零，除数为零时返回零。
 - [四种新增整数和显式转换](ucode-integers.md)要求指令版本 12。支持 SINT、USINT、UINT、UDINT 的运算、MOD、初值、保持和在线监视。
 - [Linux 驱动](../editor/tests/drivers/linux/driver.json)配置 4 路输入和 4 路输出，镜像最多 64 KiB，状态区最多 8 KiB。[指令 v14](ucode-capacity.md) 支持每类数值 255 槽、内部 M 位 232 个，局部 BOOL、图形临时变量、功能块布尔输出和表达式中间结果共用该空间。容量不足会拒绝构建。
-- SmartSim 和 Linux Runtime 均支持变量只读监视及简单的 LD 布尔通断。无法从扫描前后状态还原的中间信号不显示。写值、强制、条件暂停、设备端符号存储仍待实现。支持 ST、LD、FBD、IL、SFC 子集。支持 [64 位类型、定长数组和结构体](ucode-wide.md)，以及[枚举、STRING、DATE、TOD、DT、CASE、ELSIF 和有界 FOR](ucode-values.md)。[v16 循环样例](ucode-loops.md)覆盖动态 FOR、WHILE、REPEAT、EXIT、扫描故障和复位。
+- SmartSim 和 Linux Runtime 均支持标量在线编辑、趋势、LD 布尔通断和 FBD 数值监视。无法从扫描前后状态还原的中间信号不显示。条件暂停、设备端符号存储仍待实现。支持 ST、LD、FBD、IL、SFC 子集。支持 [64 位类型、定长数组和结构体](ucode-wide.md)，以及[枚举、STRING、DATE、TOD、DT、CASE、ELSIF 和有界 FOR](ucode-values.md)。[v16 循环样例](ucode-loops.md)覆盖动态 FOR、WHILE、REPEAT、EXIT、扫描故障和复位。
 
 ## 回归
 

@@ -69,6 +69,7 @@ private:
     QString m_retainProject;
     bool loadUcode(const QByteArray& image, const QJsonObject& mapping);
     bool scanUcode();
+    void editUcode(int action, const QString& name, const QVariant& value = {});
     void publishUcode();
     bool ensureSimulator();
     QByteArray fingerprint() const;
