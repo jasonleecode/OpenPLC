@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:ns1="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <fileHeader author="" companyName="Beremiz" creationDateTime="2016-10-24T18:09:22" productName="Beremiz" productVersion="1"/>
-  <contentHeader comment="" modificationDateTime="2026-11-04T17:54:40" name="First Steps">
+  <contentHeader comment="" modificationDateTime="2026-12-15T11:19:23" name="First Steps">
     <coordinateInfo>
       <fbd>
         <scaling x="0" y="0"/>
@@ -537,32 +537,30 @@ Out := Cnt;</xhtml:p>
         <body>
           <FBD>
             <inVariable executionOrderId="0" height="30" localId="1" negated="false" width="61">
-              <position x="321" y="58"/>
+              <position x="324" y="50"/>
               <connectionPointOut>
                 <relPosition x="61" y="15"/>
               </connectionPointOut>
               <expression>Reset</expression>
             </inVariable>
             <outVariable executionOrderId="0" height="30" localId="2" negated="false" width="39">
-              <position x="675" y="137"/>
+              <position x="680" y="112.5"/>
               <connectionPointIn>
                 <relPosition x="0" y="15"/>
                 <connection refLocalId="3">
-                  <position x="675" y="152"/>
-                  <position x="594" y="152"/>
+                  <position x="680" y="127.5"/>
+                  <position x="592.5" y="127.5"/>
                 </connection>
               </connectionPointIn>
               <expression>OUT</expression>
             </outVariable>
             <inOutVariable executionOrderId="0" height="30" localId="3" negatedIn="false" negatedOut="false" width="37">
-              <position x="557" y="137"/>
+              <position x="555.5" y="112.5"/>
               <connectionPointIn>
                 <relPosition x="0" y="15"/>
                 <connection formalParameter="OUT" refLocalId="7">
-                  <position x="557" y="152"/>
-                  <position x="527" y="152"/>
-                  <position x="527" y="130"/>
-                  <position x="517" y="130"/>
+                  <position x="555.5" y="127.5"/>
+                  <position x="521.5" y="127.5"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut>
@@ -571,14 +569,14 @@ Out := Cnt;</xhtml:p>
               <expression>Cnt</expression>
             </inOutVariable>
             <block executionOrderId="0" height="80" localId="4" typeName="ADD" width="69">
-              <position x="328" y="115"/>
+              <position x="330" y="112.5"/>
               <inputVariables>
                 <variable formalParameter="IN1">
                   <connectionPointIn>
                     <relPosition x="0" y="35"/>
                     <connection refLocalId="6">
-                      <position x="328" y="150"/>
-                      <position x="275" y="150"/>
+                      <position x="330" y="147.5"/>
+                      <position x="275" y="147.5"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -586,12 +584,12 @@ Out := Cnt;</xhtml:p>
                   <connectionPointIn>
                     <relPosition x="0" y="65"/>
                     <connection refLocalId="3">
-                      <position x="328" y="180"/>
-                      <position x="317" y="180"/>
+                      <position x="330" y="177.5"/>
+                      <position x="317" y="177.5"/>
                       <position x="317" y="213"/>
                       <position x="604" y="213"/>
-                      <position x="604" y="152"/>
-                      <position x="594" y="152"/>
+                      <position x="604" y="127.5"/>
+                      <position x="592.5" y="127.5"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -613,23 +611,23 @@ Out := Cnt;</xhtml:p>
               <expression>ResetCounterValue</expression>
             </inVariable>
             <inVariable executionOrderId="0" height="30" localId="6" negated="false" width="21">
-              <position x="254" y="135"/>
+              <position x="254" y="132.5"/>
               <connectionPointOut>
                 <relPosition x="21" y="15"/>
               </connectionPointOut>
               <expression>1</expression>
             </inVariable>
             <block executionOrderId="0" height="80" localId="7" typeName="SEL" width="69">
-              <position x="448" y="100"/>
+              <position x="452.5" y="97.5"/>
               <inputVariables>
                 <variable formalParameter="G">
                   <connectionPointIn>
                     <relPosition x="0" y="30"/>
                     <connection refLocalId="1">
-                      <position x="448" y="130"/>
-                      <position x="415" y="130"/>
-                      <position x="415" y="73"/>
-                      <position x="382" y="73"/>
+                      <position x="452.5" y="127.5"/>
+                      <position x="415" y="127.5"/>
+                      <position x="415" y="65"/>
+                      <position x="385" y="65"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -637,8 +635,8 @@ Out := Cnt;</xhtml:p>
                   <connectionPointIn>
                     <relPosition x="0" y="50"/>
                     <connection formalParameter="OUT" refLocalId="4">
-                      <position x="448" y="150"/>
-                      <position x="397" y="150"/>
+                      <position x="452.5" y="147.5"/>
+                      <position x="399" y="147.5"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -646,8 +644,8 @@ Out := Cnt;</xhtml:p>
                   <connectionPointIn>
                     <relPosition x="0" y="70"/>
                     <connection refLocalId="5">
-                      <position x="448" y="170"/>
-                      <position x="414" y="170"/>
+                      <position x="452.5" y="167.5"/>
+                      <position x="414" y="167.5"/>
                       <position x="414" y="271"/>
                       <position x="385" y="271"/>
                     </connection>
@@ -1029,8 +1027,8 @@ ST Out
                 <relPosition x="0" y="15"/>
                 <connection formalParameter="OUT" refLocalId="7">
                   <position x="409" y="102"/>
-                  <position x="409" y="102.5"/>
-                  <position x="367" y="102.5"/>
+                  <position x="409" y="105"/>
+                  <position x="362" y="105"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut>
@@ -1039,15 +1037,14 @@ ST Out
               <expression>Cnt</expression>
             </inOutVariable>
             <block executionOrderId="0" height="80" localId="4" typeName="ADD" width="67">
-              <position x="182.5" y="87.5"/>
+              <position x="182.5" y="90"/>
               <inputVariables>
                 <variable formalParameter="IN1">
                   <connectionPointIn>
                     <relPosition x="0" y="35"/>
                     <connection refLocalId="6">
-                      <position x="182.5" y="122.5"/>
-                      <position x="154" y="122.5"/>
-                      <position x="138.5" y="122.5"/>
+                      <position x="182.5" y="125"/>
+                      <position x="138.5" y="125"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -1055,8 +1052,8 @@ ST Out
                   <connectionPointIn>
                     <relPosition x="0" y="65"/>
                     <connection refLocalId="3">
-                      <position x="182.5" y="152.5"/>
-                      <position x="150" y="152.5"/>
+                      <position x="182.5" y="155"/>
+                      <position x="150" y="155"/>
                       <position x="150" y="205"/>
                       <position x="482" y="205"/>
                       <position x="482" y="102"/>
@@ -1082,22 +1079,22 @@ ST Out
               <expression>ResetCounterValue</expression>
             </inVariable>
             <inVariable executionOrderId="0" height="30" localId="6" negated="false" width="21">
-              <position x="117.5" y="107.5"/>
+              <position x="117.5" y="110"/>
               <connectionPointOut>
                 <relPosition x="21" y="15"/>
               </connectionPointOut>
               <expression>1</expression>
             </inVariable>
             <block executionOrderId="0" height="80" localId="7" typeName="SEL" width="67">
-              <position x="300" y="72.5"/>
+              <position x="295" y="75"/>
               <inputVariables>
                 <variable formalParameter="G">
                   <connectionPointIn>
                     <relPosition x="0" y="30"/>
                     <connection refLocalId="9">
-                      <position x="300" y="102.5"/>
-                      <position x="217" y="102.5"/>
-                      <position x="217" y="62.5"/>
+                      <position x="295" y="105"/>
+                      <position x="265" y="105"/>
+                      <position x="265" y="62.5"/>
                       <position x="136" y="62.5"/>
                     </connection>
                   </connectionPointIn>
@@ -1106,9 +1103,8 @@ ST Out
                   <connectionPointIn>
                     <relPosition x="0" y="50"/>
                     <connection formalParameter="OUT" refLocalId="4">
-                      <position x="300" y="122.5"/>
-                      <position x="274" y="122.5"/>
-                      <position x="249.5" y="122.5"/>
+                      <position x="295" y="125"/>
+                      <position x="249.5" y="125"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -1116,8 +1112,8 @@ ST Out
                   <connectionPointIn>
                     <relPosition x="0" y="70"/>
                     <connection refLocalId="5">
-                      <position x="300" y="142.5"/>
-                      <position x="266" y="142.5"/>
+                      <position x="295" y="145"/>
+                      <position x="266" y="145"/>
                       <position x="266" y="243"/>
                       <position x="232" y="243"/>
                     </connection>
@@ -1134,7 +1130,7 @@ ST Out
               </outputVariables>
             </block>
             <leftPowerRail height="40" localId="8" width="3">
-              <position x="46" y="42"/>
+              <position x="46" y="42.5"/>
               <connectionPointOut formalParameter="">
                 <relPosition x="3.5" y="20"/>
               </connectionPointOut>
@@ -1145,8 +1141,7 @@ ST Out
                 <relPosition x="0" y="7.5"/>
                 <connection refLocalId="8">
                   <position x="115" y="62.5"/>
-                  <position x="115" y="62"/>
-                  <position x="49.5" y="62"/>
+                  <position x="49.5" y="62.5"/>
                 </connection>
               </connectionPointIn>
               <connectionPointOut>
@@ -1159,7 +1154,7 @@ ST Out
       </pou>
     </pous>
   </types>
-  <TiZiBuild cflags="" compiler="gcc" driver="linux" ldflags="" linker="gcc" mode="XCODE" targetType="Linux"/>
+  <TiZiBuild cflags="" compiler="gcc" driver="linux" ldflags="" linker="gcc" mode="UCODE" targetType="Linux"/>
   <instances>
     <configurations>
       <configuration name="config">
