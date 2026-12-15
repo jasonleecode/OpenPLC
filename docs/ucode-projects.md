@@ -12,7 +12,41 @@
 |---|---|---|
 | [plcc.tizi](../editor/tests/first_steps/plcc.tizi) | FBD 主程序调用 ST、FBD、SFC、IL、LD 五个计数器和一个求平均值的函数 | Reset 为 FALSE 时，第 n 拍 Cnt1～Cnt5 与 AVCnt 都是 n |
 | [traffic.tizi](../editor/tests/first_steps/traffic.tizi) | FBD 主程序调用 SFC 信号灯功能块 | 默认开关关闭，橙灯闪烁。SwitchButton 为内部变量，测试用副本将它映射到 I0 后可切换至正常灯序 |
+| [elevator.tizi](../editor/tests/first_steps/elevator.tizi) | 三层电梯仿真，五种语言配合，覆盖 DI、DO、AI、AO | 在 SmartSim 中打开 DI3 自动往返，在二楼登记呼叫可途中停靠 |
 | [ucode_tasks.tizi](../editor/tests/fixtures/ucode_tasks.tizi) | 两个 PROGRAM 和 AddStep 的两个独立实例 | 单步 7 次后 CountSlow 为 3，两个 Total 分别为 4 和 12，SumValue 为 16 |
+
+## 三层电梯仿真
+
+打开 [elevator.tizi](../editor/tests/first_steps/elevator.tizi)，按 **Ctrl+B** 构建，连接 **SmartSim**，下载后点击 **Run**。轿厢初始停在一楼。点击 **DI3** 就能自动往返，不需要先绑定模拟量。此工程用软件模拟轿厢与门的运动，仅供教学和仿真，不可用于控制真实电梯。
+
+**观察一次途中停靠**　打开 DI3 后，DO0 亮起表示上行。在经过二楼之前点击 DI1 登记呼叫，随后可再次点击将它复位。轿厢在二楼停靠，DO2 在开门、等待和关门期间亮起。关门后继续前往三楼，到站后再返回一楼。关闭 DI3 会完成当前行程，保留人工呼叫。
+
+### 通道与变量
+
+前四路数字输入和输出已经在工程里设置了地址。其余通道在 **Debugger** 中右键对应的主程序变量，选择同编号的 SmartSim 通道。变量名前可能带有 `MAIN_INSTANCE.` 前缀，调试器中名称会显示为大写。
+
+| 通道 | 变量 | 使用方法 |
+|---|---|---|
+| DI0、DI1、DI2 | DI0_Call1、DI1_Call2、DI2_Call3 | 分别请求一、二、三楼。仅登记上升沿，长按不重复呼叫，再次请求同层须先关闭再打开。 |
+| DI3 | DI3_Auto | 自动往返一楼和三楼。空闲时优先处理人工呼叫。 |
+| DI4、DI5 | DI4_Hold、DI5_Pause | 可选手动绑定。DI4 在楼层保持开门，关门过程中打开可重新开门。DI5 暂停轿厢和门，仍可登记呼叫。 |
+| DO0、DO1、DO2、DO3 | DO0_Up、DO1_Down、DO2_Door、DO3_Overload | 依次指示上行、下行、门未关严、超载。 |
+| AI0 | AI0_LoadMv | 载荷信号。输入 8000 mV 或以上会禁止移动，停层时保持开门。调回 7999 mV 或以下解除超载。 |
+| AI1 | AI1_DwellMv | 输入 0～10000 mV 设置开门停留时间。每增加 200 mV 增加 0.1 秒，默认 2 秒，最长 7 秒。 |
+| AO0 | AO0_PositionMv | 一楼 0、二楼 5000、三楼 10000 mV，层间连续变化。 |
+| AO1 | AO1_SpeedMv | 停止 0、接近目的层时 5000、巡航 10000 mV。方向看 DO0 和 DO1。 |
+| AO2 | AO2_DoorMv | 0 表示关严，10000 mV 表示全开。 |
+
+### 五种语言如何配合
+
+主程序每 100 ms 执行一次。`LiftMain`（ST）模拟轿厢位置并选择目标楼层。它调用四个功能块。
+
+- **CallLatch（IL）** 使用三个独立实例，保存各楼层的呼叫，直到该层得到响应。
+- **AnalogScale（FBD）** 比较载荷阈值，将停留时间设定换算成扫描次数。
+- **DoorCycle（SFC）** 控制关门到位、开门、等待和关门四个步骤，关门途中可以转回开门步骤。
+- **TravelGate（LD）** 通过两个梯级检查门锁、暂停、超载和方向请求，输出上行或下行命令。
+
+可在 Debugger 中监视 FloorNow 和 TargetFloor。FloorNow 为 0 表示轿厢在层间，TargetFloor 为 0 表示当前没有目的层。自动化用例 [elevatorExample](../editor/tests/editor_persistence_test.cpp) 用临时副本打开全部五个 POU，构建后通过 SmartSim 的输入灯和模拟量面板验证行程。
 
 ## 编辑资源、任务和实例
 

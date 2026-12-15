@@ -1,0 +1,671 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="Elevator_SmartSim" version="1" targetType="Linux" driver="linux" mode="UCODE"
+             description="三层电梯仿真教学示例，内置轿厢和门运动模型，仅用于 SmartSim。DI0～2 选层，DI3 自动往返。">
+  <pou name="LiftMain" type="program" language="ST" taskPeriodMs="100">
+    <description>选层、调度与虚拟轿厢。DI3 开启自动往返。Debugger 中将 AI0、AI1 和 AO0～2 的同名前缀变量绑定到 SmartSim。</description>
+    <variables>
+      <var name="DI0_Call1" class="Local" type="BOOL" address="%IX0.0" comment="一楼呼叫，上升沿登记"/>
+      <var name="DI1_Call2" class="Local" type="BOOL" address="%IX0.1" comment="二楼呼叫，上升沿登记"/>
+      <var name="DI2_Call3" class="Local" type="BOOL" address="%IX0.2" comment="三楼呼叫，上升沿登记"/>
+      <var name="DI3_Auto" class="Local" type="BOOL" address="%IX0.3" comment="自动往返一楼与三楼，关闭后完成当前行程"/>
+      <var name="DI4_Hold" class="Local" type="BOOL" comment="可选绑定 DI4，停层时保持开门或重新开门"/>
+      <var name="DI5_Pause" class="Local" type="BOOL" comment="可选绑定 DI5，暂停轿厢和门，保留呼叫"/>
+      <var name="DO0_Up" class="Local" type="BOOL" address="%QX0.0" comment="上行"/>
+      <var name="DO1_Down" class="Local" type="BOOL" address="%QX0.1" comment="下行"/>
+      <var name="DO2_Door" class="Local" type="BOOL" address="%QX0.2" comment="门有开度"/>
+      <var name="DO3_Overload" class="Local" type="BOOL" address="%QX0.3" comment="载荷信号达到 8000 mV"/>
+      <var name="AI0_LoadMv" class="Local" type="INT" comment="AI0 模拟载荷，0～10000 mV"/>
+      <var name="AI1_DwellMv" class="Local" type="INT" comment="AI1 开门停留设定，0～10000 mV 对应 2～7 s"/>
+      <var name="AO0_PositionMv" class="Local" type="INT" comment="AO0 位置，一楼 0、二楼 5000、三楼 10000 mV"/>
+      <var name="AO1_SpeedMv" class="Local" type="INT" comment="AO1 速度幅值，停止 0、减速 5000、巡航 10000 mV"/>
+      <var name="AO2_DoorMv" class="Local" type="INT" comment="AO2 门开度，关严 0、全开 10000 mV"/>
+      <var name="FloorNow" class="Local" type="INT" comment="1～3 为楼层，0 表示层间"/>
+      <var name="TargetFloor" class="Local" type="INT" comment="当前目的层，0 表示空闲"/>
+      <var name="TargetMv" class="Local" type="INT"/>
+      <var name="StepMv" class="Local" type="INT" comment="每个 100 ms 扫描的位置增量"/>
+      <var name="ServedFloor" class="Local" type="INT" comment="上一拍已响应的楼层"/>
+      <var name="OpenHere" class="Local" type="BOOL"/>
+      <var name="Call1" class="Local" type="CallLatch"/>
+      <var name="Call2" class="Local" type="CallLatch"/>
+      <var name="Call3" class="Local" type="CallLatch"/>
+      <var name="Scale" class="Local" type="AnalogScale"/>
+      <var name="Door" class="Local" type="DoorCycle"/>
+      <var name="Drive" class="Local" type="TravelGate"/>
+    </variables>
+    <code><![CDATA[(* 仅供 SmartSim 仿真。每拍 100 ms，点击 DI3 可在一楼和三楼间自动往返。 *)
+Scale(LoadMv := AI0_LoadMv, DwellMv := AI1_DwellMv);
+DO3_Overload := Scale.Heavy;
+
+(* 每层独立登记呼叫，暂停期间也能记住新请求。 *)
+Call1(Pressed := DI0_Call1, Served := ServedFloor = 1);
+Call2(Pressed := DI1_Call2, Served := ServedFloor = 2);
+Call3(Pressed := DI2_Call3, Served := ServedFloor = 3);
+ServedFloor := 0;
+
+(* 按上一拍的方向和速度更新轿厢位置。每层间隔 5000，步长 250 或 125。 *)
+IF NOT DI5_Pause AND NOT DO3_Overload THEN
+    IF DO0_Up THEN
+        AO0_PositionMv := AO0_PositionMv + StepMv;
+    ELSIF DO1_Down THEN
+        AO0_PositionMv := AO0_PositionMv - StepMv;
+    END_IF;
+END_IF;
+
+FloorNow := 0;
+IF AO0_PositionMv = 0 THEN
+    FloorNow := 1;
+ELSIF AO0_PositionMv = 5000 THEN
+    FloorNow := 2;
+ELSIF AO0_PositionMv = 10000 THEN
+    FloorNow := 3;
+END_IF;
+
+(* 只在平层时开门。途中停靠时保留原目的层。 *)
+OpenHere := (FloorNow <> 0) AND
+    ((FloorNow = TargetFloor) OR DI4_Hold OR DO3_Overload
+     OR ((FloorNow = 1) AND Call1.Pending)
+     OR ((FloorNow = 2) AND Call2.Pending)
+     OR ((FloorNow = 3) AND Call3.Pending));
+
+IF NOT DI5_Pause THEN
+    IF OpenHere THEN
+        ServedFloor := FloorNow;
+        IF TargetFloor = FloorNow THEN TargetFloor := 0; END_IF;
+    END_IF;
+    Door(Request := OpenHere, DwellTicks := Scale.WaitTicks);
+
+    (* 优先处理人工呼叫，队列为空才启动自动往返。 *)
+    IF Door.Locked AND (TargetFloor = 0) AND NOT OpenHere THEN
+        IF Call2.Pending THEN
+            TargetFloor := 2;
+        ELSIF Call1.Pending THEN
+            TargetFloor := 1;
+        ELSIF Call3.Pending THEN
+            TargetFloor := 3;
+        ELSIF DI3_Auto THEN
+            IF FloorNow = 1 THEN TargetFloor := 3; ELSE TargetFloor := 1; END_IF;
+        END_IF;
+    END_IF;
+END_IF;
+AO2_DoorMv := Door.GapMv;
+DO2_Door := AO2_DoorMv > 0;
+
+(* 空闲时保持当前位置，实际运行方向由 LD 的两个互锁梯级给出。 *)
+TargetMv := AO0_PositionMv;
+IF TargetFloor > 0 THEN TargetMv := (TargetFloor - 1) * 5000; END_IF;
+Drive(Locked := Door.Locked, Paused := DI5_Pause, Heavy := DO3_Overload,
+      WantUp := AO0_PositionMv < TargetMv, WantDown := AO0_PositionMv > TargetMv);
+DO0_Up := Drive.RunUp;
+DO1_Down := Drive.RunDown;
+StepMv := 0;
+IF DO0_Up OR DO1_Down THEN
+    IF ABS(TargetMv - AO0_PositionMv) <= 1000 THEN
+        StepMv := 125;
+    ELSE
+        StepMv := 250;
+    END_IF;
+END_IF;
+AO1_SpeedMv := StepMv * 40;]]></code>
+  </pou>
+  <pou name="CallLatch" type="functionBlock" language="IL">
+    <description>上升沿登记呼叫，响应后清除。长按一次只登记一次，每层使用独立实例。</description>
+    <variables>
+      <var name="Pressed" class="Input" type="BOOL"/>
+      <var name="Served" class="Input" type="BOOL"/>
+      <var name="Pending" class="Output" type="BOOL"/>
+      <var name="WasDown" class="Local" type="BOOL"/>
+      <var name="Rising" class="Local" type="BOOL"/>
+    </variables>
+    <code><![CDATA[LD Pressed
+ANDN WasDown
+ST Rising
+
+LD Pending
+ANDN Served
+OR Rising
+ST Pending
+
+LD Pressed
+ST WasDown]]></code>
+  </pou>
+  <pou name="AnalogScale" type="functionBlock" language="FBD">
+    <description>载荷阈值比较和门停留时间换算，两个输入均为 0～10000 mV。</description>
+    <variables>
+      <var name="LoadMv" class="Input" type="INT"/>
+      <var name="DwellMv" class="Input" type="INT"/>
+      <var name="Heavy" class="Output" type="BOOL"/>
+      <var name="WaitTicks" class="Output" type="INT"/>
+    </variables>
+    <graphical><![CDATA[FBD
+<FBD>
+  <inVariable localId="1" width="82" height="24">
+    <position x="40" y="68" />
+    <connectionPointOut>
+      <relPosition x="82" y="12" />
+    </connectionPointOut>
+    <expression>LoadMv</expression>
+    <addData>
+      <data name="urn:tizi:network-note" handleUnknown="preserve">
+        <networkNote xmlns="urn:tizi:network-note">载荷 ≥ 8000 mV 时禁止运行</networkNote>
+      </data>
+    </addData>
+  </inVariable>
+  <inVariable localId="2" width="82" height="24">
+    <position x="40" y="103" />
+    <connectionPointOut>
+      <relPosition x="82" y="12" />
+    </connectionPointOut>
+    <expression>8000</expression>
+  </inVariable>
+  <block localId="3" width="95" height="78" typeName="GE">
+    <position x="175" y="50" />
+    <inputVariables>
+      <variable formalParameter="IN1">
+        <connectionPointIn>
+          <relPosition x="0" y="30" />
+          <connection refLocalId="1" />
+        </connectionPointIn>
+      </variable>
+      <variable formalParameter="IN2">
+        <connectionPointIn>
+          <relPosition x="0" y="65" />
+          <connection refLocalId="2" />
+        </connectionPointIn>
+      </variable>
+    </inputVariables>
+    <outputVariables>
+      <variable formalParameter="OUT">
+        <connectionPointOut>
+          <relPosition x="95" y="30" />
+        </connectionPointOut>
+      </variable>
+    </outputVariables>
+  </block>
+  <outVariable localId="4" width="82" height="24">
+    <position x="320" y="68" />
+    <connectionPointIn>
+      <relPosition x="0" y="12" />
+      <connection refLocalId="3" formalParameter="OUT" />
+    </connectionPointIn>
+    <expression>Heavy</expression>
+  </outVariable>
+  <inVariable localId="5" width="82" height="24">
+    <position x="40" y="223" />
+    <connectionPointOut>
+      <relPosition x="82" y="12" />
+    </connectionPointOut>
+    <expression>DwellMv</expression>
+    <addData>
+      <data name="urn:tizi:network-note" handleUnknown="preserve">
+        <networkNote xmlns="urn:tizi:network-note">停留时间 2～7 秒，每拍 100 ms</networkNote>
+      </data>
+    </addData>
+  </inVariable>
+  <inVariable localId="6" width="82" height="24">
+    <position x="40" y="258" />
+    <connectionPointOut>
+      <relPosition x="82" y="12" />
+    </connectionPointOut>
+    <expression>200</expression>
+  </inVariable>
+  <block localId="7" width="95" height="78" typeName="DIV">
+    <position x="175" y="205" />
+    <inputVariables>
+      <variable formalParameter="IN1">
+        <connectionPointIn>
+          <relPosition x="0" y="30" />
+          <connection refLocalId="5" />
+        </connectionPointIn>
+      </variable>
+      <variable formalParameter="IN2">
+        <connectionPointIn>
+          <relPosition x="0" y="65" />
+          <connection refLocalId="6" />
+        </connectionPointIn>
+      </variable>
+    </inputVariables>
+    <outputVariables>
+      <variable formalParameter="OUT">
+        <connectionPointOut>
+          <relPosition x="95" y="30" />
+        </connectionPointOut>
+      </variable>
+    </outputVariables>
+  </block>
+  <inVariable localId="8" width="82" height="24">
+    <position x="305" y="258" />
+    <connectionPointOut>
+      <relPosition x="82" y="12" />
+    </connectionPointOut>
+    <expression>20</expression>
+  </inVariable>
+  <block localId="9" width="95" height="78" typeName="ADD">
+    <position x="435" y="205" />
+    <inputVariables>
+      <variable formalParameter="IN1">
+        <connectionPointIn>
+          <relPosition x="0" y="30" />
+          <connection refLocalId="7" formalParameter="OUT" />
+        </connectionPointIn>
+      </variable>
+      <variable formalParameter="IN2">
+        <connectionPointIn>
+          <relPosition x="0" y="65" />
+          <connection refLocalId="8" />
+        </connectionPointIn>
+      </variable>
+    </inputVariables>
+    <outputVariables>
+      <variable formalParameter="OUT">
+        <connectionPointOut>
+          <relPosition x="95" y="30" />
+        </connectionPointOut>
+      </variable>
+    </outputVariables>
+  </block>
+  <outVariable localId="10" width="82" height="24">
+    <position x="580" y="223" />
+    <connectionPointIn>
+      <relPosition x="0" y="12" />
+      <connection refLocalId="9" formalParameter="OUT" />
+    </connectionPointIn>
+    <expression>WaitTicks</expression>
+  </outVariable>
+</FBD>]]></graphical>
+  </pou>
+  <pou name="TravelGate" type="functionBlock" language="LD">
+    <description>两条梯级分别产生上行和下行命令。方向请求冲突时两路均关闭。</description>
+    <variables>
+      <var name="Locked" class="Input" type="BOOL"/>
+      <var name="Paused" class="Input" type="BOOL"/>
+      <var name="Heavy" class="Input" type="BOOL"/>
+      <var name="WantUp" class="Input" type="BOOL"/>
+      <var name="WantDown" class="Input" type="BOOL"/>
+      <var name="RunUp" class="Output" type="BOOL"/>
+      <var name="RunDown" class="Output" type="BOOL"/>
+    </variables>
+    <graphical><![CDATA[LD
+<LD>
+  <leftPowerRail localId="1" width="10" height="175">
+    <position x="30" y="35" />
+    <connectionPointOut>
+      <relPosition x="10" y="35" />
+    </connectionPointOut>
+    <connectionPointOut>
+      <relPosition x="10" y="140" />
+    </connectionPointOut>
+  </leftPowerRail>
+  <contact localId="2" width="40" height="20" negated="false">
+    <position x="85" y="60" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="1" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>Locked</variable>
+    <addData>
+      <data name="urn:tizi:network-note" handleUnknown="preserve">
+        <networkNote xmlns="urn:tizi:network-note">上行许可 · 门锁、暂停、载荷和方向互锁</networkNote>
+      </data>
+    </addData>
+  </contact>
+  <contact localId="3" width="40" height="20" negated="true">
+    <position x="177" y="60" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="2" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>Paused</variable>
+  </contact>
+  <contact localId="4" width="40" height="20" negated="true">
+    <position x="269" y="60" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="3" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>Heavy</variable>
+  </contact>
+  <contact localId="5" width="40" height="20" negated="false">
+    <position x="361" y="60" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="4" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>WantUp</variable>
+  </contact>
+  <contact localId="6" width="40" height="20" negated="true">
+    <position x="453" y="60" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="5" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>WantDown</variable>
+  </contact>
+  <coil localId="7" width="40" height="20" negated="false">
+    <position x="545" y="60" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="6" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>RunUp</variable>
+  </coil>
+  <contact localId="8" width="40" height="20" negated="false">
+    <position x="85" y="165" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="1" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>Locked</variable>
+    <addData>
+      <data name="urn:tizi:network-note" handleUnknown="preserve">
+        <networkNote xmlns="urn:tizi:network-note">下行许可 · 门锁、暂停、载荷和方向互锁</networkNote>
+      </data>
+    </addData>
+  </contact>
+  <contact localId="9" width="40" height="20" negated="true">
+    <position x="177" y="165" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="8" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>Paused</variable>
+  </contact>
+  <contact localId="10" width="40" height="20" negated="true">
+    <position x="269" y="165" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="9" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>Heavy</variable>
+  </contact>
+  <contact localId="11" width="40" height="20" negated="false">
+    <position x="361" y="165" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="10" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>WantDown</variable>
+  </contact>
+  <contact localId="12" width="40" height="20" negated="true">
+    <position x="453" y="165" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="11" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>WantUp</variable>
+  </contact>
+  <coil localId="13" width="40" height="20" negated="false">
+    <position x="545" y="165" />
+    <connectionPointIn>
+      <relPosition x="0" y="10" />
+      <connection refLocalId="12" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="10" />
+    </connectionPointOut>
+    <variable>RunDown</variable>
+  </coil>
+</LD>]]></graphical>
+  </pou>
+  <pou name="DoorCycle" type="functionBlock" language="SFC">
+    <description>关门到位 → 开门 → 等待 → 关门。关门时再次收到请求会反向开门。</description>
+    <variables>
+      <var name="Request" class="Input" type="BOOL"/>
+      <var name="DwellTicks" class="Input" type="INT"/>
+      <var name="Locked" class="Output" type="BOOL"/>
+      <var name="GapMv" class="Output" type="INT"/>
+      <var name="Ticks" class="Local" type="INT"/>
+    </variables>
+    <graphical><![CDATA[SFC
+<SFC>
+  <step localId="1" width="80" height="28" name="Closed" initialStep="true">
+    <position x="75" y="26" />
+    <connectionPointOut>
+      <relPosition x="40" y="28" />
+    </connectionPointOut>
+    <connectionPointOutAction>
+      <relPosition x="80" y="14" />
+    </connectionPointOutAction>
+  </step>
+  <actionBlock localId="2" width="260" height="38">
+    <position x="192" y="21" />
+    <connectionPointIn>
+      <relPosition x="0" y="19" />
+      <connection refLocalId="1" />
+    </connectionPointIn>
+    <action localId="0" qualifier="N">
+      <inline>
+        <ST>
+          <p>Locked := TRUE; GapMv := 0;</p>
+        </ST>
+      </inline>
+    </action>
+  </actionBlock>
+  <transition localId="3" width="20" height="3" priority="0">
+    <position x="105" y="79" />
+    <connectionPointIn>
+      <relPosition x="10" y="0" />
+      <connection refLocalId="1" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="10" y="3" />
+    </connectionPointOut>
+    <condition>
+      <inline>
+        <ST>
+          <p>Request</p>
+        </ST>
+      </inline>
+    </condition>
+  </transition>
+  <step localId="4" width="80" height="28" name="Opening" initialStep="false">
+    <position x="75" y="112" />
+    <connectionPointIn>
+      <relPosition x="40" y="0" />
+      <connection refLocalId="3" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="28" />
+    </connectionPointOut>
+    <connectionPointOutAction>
+      <relPosition x="80" y="14" />
+    </connectionPointOutAction>
+  </step>
+  <actionBlock localId="5" width="260" height="38">
+    <position x="192" y="107" />
+    <connectionPointIn>
+      <relPosition x="0" y="19" />
+      <connection refLocalId="4" />
+    </connectionPointIn>
+    <action localId="0" qualifier="N">
+      <inline>
+        <ST>
+          <p>Locked := FALSE; GapMv := GapMv + 1000; Ticks := 0;</p>
+        </ST>
+      </inline>
+    </action>
+  </actionBlock>
+  <transition localId="6" width="20" height="3" priority="0">
+    <position x="105" y="165" />
+    <connectionPointIn>
+      <relPosition x="10" y="0" />
+      <connection refLocalId="4" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="10" y="3" />
+    </connectionPointOut>
+    <condition>
+      <inline>
+        <ST>
+          <p>GapMv &gt;= 10000</p>
+        </ST>
+      </inline>
+    </condition>
+  </transition>
+  <step localId="7" width="80" height="28" name="Holding" initialStep="false">
+    <position x="75" y="198" />
+    <connectionPointIn>
+      <relPosition x="40" y="0" />
+      <connection refLocalId="6" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="28" />
+    </connectionPointOut>
+    <connectionPointOutAction>
+      <relPosition x="80" y="14" />
+    </connectionPointOutAction>
+  </step>
+  <actionBlock localId="8" width="260" height="38">
+    <position x="192" y="193" />
+    <connectionPointIn>
+      <relPosition x="0" y="19" />
+      <connection refLocalId="7" />
+    </connectionPointIn>
+    <action localId="0" qualifier="N">
+      <inline>
+        <ST>
+          <p>IF Request THEN Ticks := 0; ELSE Ticks := Ticks + 1; END_IF;</p>
+        </ST>
+      </inline>
+    </action>
+  </actionBlock>
+  <transition localId="9" width="20" height="3" priority="0">
+    <position x="105" y="251" />
+    <connectionPointIn>
+      <relPosition x="10" y="0" />
+      <connection refLocalId="7" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="10" y="3" />
+    </connectionPointOut>
+    <condition>
+      <inline>
+        <ST>
+          <p>(Ticks &gt;= DwellTicks) AND NOT Request</p>
+        </ST>
+      </inline>
+    </condition>
+  </transition>
+  <step localId="10" width="80" height="28" name="Closing" initialStep="false">
+    <position x="75" y="284" />
+    <connectionPointIn>
+      <relPosition x="40" y="0" />
+      <connection refLocalId="9" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="40" y="28" />
+    </connectionPointOut>
+    <connectionPointOutAction>
+      <relPosition x="80" y="14" />
+    </connectionPointOutAction>
+  </step>
+  <actionBlock localId="11" width="260" height="38">
+    <position x="192" y="279" />
+    <connectionPointIn>
+      <relPosition x="0" y="19" />
+      <connection refLocalId="10" />
+    </connectionPointIn>
+    <action localId="0" qualifier="N">
+      <inline>
+        <ST>
+          <p>GapMv := GapMv - 1000;</p>
+        </ST>
+      </inline>
+    </action>
+  </actionBlock>
+  <selectionDivergence localId="12" width="200" height="3">
+    <position x="45" y="340" />
+    <connectionPointIn>
+      <relPosition x="70" y="0" />
+      <connection refLocalId="10" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="0" y="3" />
+    </connectionPointOut>
+    <connectionPointOut>
+      <relPosition x="200" y="3" />
+    </connectionPointOut>
+  </selectionDivergence>
+  <transition localId="13" width="20" height="3" priority="0">
+    <position x="35" y="372" />
+    <connectionPointIn>
+      <relPosition x="10" y="0" />
+      <connection refLocalId="12" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="10" y="3" />
+    </connectionPointOut>
+    <condition>
+      <inline>
+        <ST>
+          <p>Request</p>
+        </ST>
+      </inline>
+    </condition>
+  </transition>
+  <transition localId="14" width="20" height="3" priority="1">
+    <position x="235" y="372" />
+    <connectionPointIn>
+      <relPosition x="10" y="0" />
+      <connection refLocalId="12" />
+    </connectionPointIn>
+    <connectionPointOut>
+      <relPosition x="10" y="3" />
+    </connectionPointOut>
+    <condition>
+      <inline>
+        <ST>
+          <p>(GapMv = 0) AND NOT Request</p>
+        </ST>
+      </inline>
+    </condition>
+  </transition>
+  <jumpStep localId="15" width="14" height="12" targetName="Opening">
+    <position x="38" y="409" />
+    <connectionPointIn>
+      <relPosition x="7" y="0" />
+      <connection refLocalId="13" />
+    </connectionPointIn>
+  </jumpStep>
+  <jumpStep localId="16" width="14" height="12" targetName="Closed">
+    <position x="238" y="409" />
+    <connectionPointIn>
+      <relPosition x="7" y="0" />
+      <connection refLocalId="14" />
+    </connectionPointIn>
+  </jumpStep>
+</SFC>]]></graphical>
+  </pou>
+</TiZiProject>

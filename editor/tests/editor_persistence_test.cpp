@@ -202,6 +202,7 @@ private slots:
     void ucodeLoops();
     void ucodeFirmware();
     void ucodeProjects();
+    void elevatorExample();
     void ucodeIntegers();
     void ucodeRetain();
     void ucodeMath();
@@ -4462,6 +4463,133 @@ Precise := LREAL#4294967296.5;
         QCOMPARE(values.value("PRECISE").toDouble(), 4294967296.5);
         QCOMPARE(values.value("RESULT").toFloat(), float(i));
     }
+}
+
+void EditorPersistenceTest::elevatorExample()
+{
+    QTemporaryDir tmp;
+    const auto path=tmp.filePath("elevator.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR)+"/tests/first_steps/elevator.tizi",path));
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(path));
+    QSet<QString> languages;
+    for (auto* pou : w.m_project->pous) {
+        languages.insert(PouModel::langToString(pou->language));
+        w.openPouTab(pou);
+        if (auto* scene=w.m_sceneMap.value(pou)) QVERIFY(!scene->isReadOnly());
+    }
+    QCOMPARE(languages,QSet<QString>({"ST","IL","FBD","LD","SFC"}));
+    w.m_monitorEnabled=true;
+    w.buildProject();
+    QVERIFY2(!w.currentUcodeImage().isEmpty(),qPrintable(w.m_consoleEdit->toPlainText()));
+    QCOMPARE(w.m_lastUcodeMap["period_ms"].toInt(),100);
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim=w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+
+    // Route the sample's optional inputs and analog channels through Debugger.
+    auto bind=[&](QString signal) {
+        for (int i=0; i<w.m_lastDebugValues.size(); ++i) {
+            if (w.m_lastDebugValues.at(i).name!="MAIN_INSTANCE."+signal) continue;
+            w.m_debuggerTable->selectRow(i);
+            w.addDebuggerVariableToSimIo(signal.left(2),signal.mid(2,1).toInt());
+            return;
+        }
+        QFAIL(qPrintable(signal));
+    };
+    for (auto name : {"DI4_HOLD","DI5_PAUSE","AI0_LOADMV","AI1_DWELLMV",
+                      "AO0_POSITIONMV","AO1_SPEEDMV","AO2_DOORMV"}) bind(name);
+    auto analog=[&](int channel,int mv) {
+        auto* bar=sim->findChild<QProgressBar*>("simAI"+QString::number(channel));
+        QVERIFY(bar);
+        QTimer::singleShot(0,[mv] {
+            auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->setDoubleValue(mv);
+            dialog->accept();
+        });
+        QTest::mouseClick(bar,Qt::LeftButton);
+        QTRY_COMPARE(bar->value(),mv);
+    };
+    auto* position=sim->findChild<QProgressBar*>("simAO0");
+    auto* speed=sim->findChild<QProgressBar*>("simAO1");
+    auto* door=sim->findChild<QProgressBar*>("simAO2");
+    QVERIFY(position && speed && door);
+    QList<QLabel*> lamps;
+    for (int i=0; i<4; ++i) {
+        auto* lamp=sim->findChild<QLabel*>("simDO"+QString::number(i));
+        QVERIFY(lamp);
+        lamps.append(lamp);
+    }
+    auto lit=[&](int channel) { return lamps.at(channel)->styleSheet().contains("#38bdf8"); };
+    auto scan=[&](int count) {
+        for (int i=0; i<count; ++i) {
+            QVERIFY(sim->stepProgram());
+            QVERIFY(!(lit(0) && lit(1)));
+            QCOMPARE(lit(2),door->value()>0);
+            QCOMPARE(lit(0) || lit(1),speed->value()>0);
+            if (lit(2) || lit(3)) QCOMPARE(speed->value(),0);
+            if (lit(2)) QCOMPARE(position->value()%5000,0);
+        }
+    };
+    scan(1);
+    QCOMPARE(position->value(),0);
+    toggleUcodeInput(sim,2); // Third floor, keep the button held to test edge capture.
+    scan(5);
+    QVERIFY(lit(0));
+    QCOMPARE(position->value(),1000);
+    toggleUcodeInput(sim,5);
+    toggleUcodeInput(sim,1); // Queue a passing stop during the pause.
+    scan(3);
+    QCOMPARE(position->value(),1000);
+    QCOMPARE(speed->value(),0);
+    toggleUcodeInput(sim,1);
+    toggleUcodeInput(sim,5);
+    analog(0,8000);
+    scan(1);
+    QVERIFY(lit(3));
+    QCOMPARE(position->value(),1000);
+    analog(0,7999);
+    analog(1,2000); // 30 scans at full opening.
+    scan(17);
+    QCOMPARE(position->value(),5000);
+    QCOMPARE(door->value(),1000);
+    scan(9);
+    QCOMPARE(door->value(),10000);
+    scan(30);
+    QCOMPARE(door->value(),10000);
+    scan(1);
+    QCOMPARE(door->value(),9000);
+    toggleUcodeInput(sim,4); // Re-open during closing.
+    scan(3);
+    QCOMPARE(door->value(),10000);
+    toggleUcodeInput(sim,4);
+    analog(1,0);
+    scan(31);
+    QVERIFY(lit(0)); // Resume trip to floor 3.
+    scan(16);
+    QCOMPARE(speed->value(),5000);
+    scan(8);
+    QCOMPARE(position->value(),10000);
+    QVERIFY(lit(2));
+    scan(45);
+    QCOMPARE(door->value(),0); // A held call does not keep reopening the door.
+    toggleUcodeInput(sim,3);
+    scan(1);
+    QVERIFY(lit(1));
+    scan(44);
+    QCOMPARE(position->value(),0);
+    QVERIFY(lit(2));
+    scan(40);
+    QVERIFY(lit(0)); // Automatic return from floor 1.
+    toggleUcodeInput(sim,3); // Finish this trip, then stop shuttling.
+    scan(85);
+    QCOMPARE(position->value(),10000);
+    QCOMPARE(speed->value(),0);
+    toggleUcodeInput(sim,0);
+    scan(1);
+    QVERIFY(lit(1)); // A new manual call still works after leaving auto mode.
 }
 
 void EditorPersistenceTest::ucodeProjects()
