@@ -1930,38 +1930,70 @@ void EditorPersistenceTest::plcConnections()
     MainWindow w;
     QVERIFY(w.m_projectManager->openProject(file));
     const auto clean=qScopeGuard([] { for (const auto& p : PlcConnection::all()) p.remove(); });
-    auto* add=w.findChild<QAction*>("addPlcAction");
     auto* manage=w.findChild<QAction*>("plcConnectionsAction");
-    QVERIFY(add && manage);
-    QTimer::singleShot(0,[] {
-        auto* dlg=QApplication::activeModalWidget();
-        auto* transport=dlg->findChild<QComboBox*>("plcTransport");
-        auto* driver=dlg->findChild<QComboBox*>("plcDriver");
-        auto* hardware=dlg->findChild<QLabel*>("plcHardware");
-        auto* baud=dlg->findChild<QComboBox*>("plcBaud");
-        auto* host=dlg->findChild<QLineEdit*>("plcHost");
-        auto* save=dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
-        QCOMPARE(driver->currentData().toString(),QString("linux"));
-        QVERIFY(hardware->text().contains("64 KiB"));
-        QVERIFY(hardware->text().contains("8 KiB"));
-        driver->setCurrentIndex(driver->findData("lpc824"));
-        QCOMPARE(transport->count(),1);
-        QCOMPARE(transport->currentData().toString(),QString("serial"));
-        QVERIFY(baud->isVisible() && !host->isVisible());
-        QCOMPARE(baud->currentData().toInt(),115200);
-        for (auto text : {"Cortex-M0+","30 MHz","32 KiB","4 KiB","16128 B","arm-none-eabi-gcc"})
-            QVERIFY2(hardware->text().contains(text),text);
-        driver->setCurrentIndex(driver->findData("linux"));
-        QVERIFY(host->isVisible() && !baud->isVisible());
-        dlg->findChild<QLineEdit*>("plcName")->setText("Line A");
-        host->setText("192.168.9.999");
-        save->click();
-        QVERIFY(!dlg->findChild<QLabel*>("plcProfileError")->text().isEmpty());
-        host->setText("plc-a.local");
-        dlg->findChild<QSpinBox*>("plcTcpPort")->setValue(12345);
-        save->click();
-    });
-    add->trigger();
+    auto* props=w.findChild<QAction*>("resourcePropertiesAction");
+    auto* menu=w.findChild<QMenu*>("plcMenu");
+    QVERIFY(manage && props && menu);
+    QCOMPARE(menu->actions().first()->objectName(),QString("plcOnlineAction"));
+    QCOMPARE(menu->actions().indexOf(manage),menu->actions().indexOf(props)+1);
+    QCOMPARE(props->shortcut(),QKeySequence("Alt+Return"));
+    QVERIFY(!w.m_aTransfer->isEnabled());
+    QVERIFY(UiLanguage::instance().select("zh_CN"));
+    QCOMPARE(manage->text(),QString("连接…"));
+    QCOMPARE(props->text(),QString("资源属性…"));
+    QVERIFY(UiLanguage::instance().select("en"));
+    auto modal=[]() {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) qFatal("Expected modal dialog");
+        QTimer::singleShot(4000,dialog,&QDialog::reject);
+        return dialog;
+    };
+    auto addConnection=[&](bool tcp) {
+        QTimer::singleShot(0,[&] {
+            auto* manager=modal();
+            auto* table=manager->findChild<QTableWidget*>("plcList");
+            QCOMPARE(table->item(table->rowCount()-1,0)->text(),QString("SmartSim"));
+            QTimer::singleShot(0,[&] {
+                auto* edit=modal();
+                edit->findChild<QLineEdit*>("plcName")->setText(tcp ? "Line A" : "Line B");
+                auto* settings=edit->findChild<QPushButton*>("plcSettingsButton");
+                QVERIFY(!settings->isEnabled());
+                QTimer::singleShot(0,[&] {
+                    auto* dialog=modal();
+                    auto* list=dialog->findChild<QListWidget*>("plcTransport");
+                    QCOMPARE(list->count(),2);
+                    list->setCurrentRow(tcp ? 0 : 1);
+                    dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+                });
+                edit->findChild<QPushButton*>("plcSelect")->click();
+                QVERIFY(settings->isEnabled());
+                QTimer::singleShot(0,[&] {
+                    auto* dlg=modal();
+                    auto* ok=dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+                    if (tcp) {
+                        auto* host=dlg->findChild<QLineEdit*>("plcHost");
+                        host->setText("192.168.9.999");
+                        ok->click();
+                        QVERIFY(!dlg->findChild<QLabel*>("plcSettingsError")->text().isEmpty());
+                        host->setText("plc-a.local");
+                        dlg->findChild<QSpinBox*>("plcTcpPort")->setValue(12345);
+                    } else {
+                        dlg->findChild<QComboBox*>("plcSerialPort")->setEditText("/dev/ttyCustom");
+                        auto* baud=dlg->findChild<QComboBox*>("plcBaud");
+                        baud->setCurrentIndex(baud->findData(38400));
+                    }
+                    ok->click();
+                });
+                settings->click();
+                edit->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            });
+            manager->findChild<QPushButton*>("plcAdd")->click();
+            QCOMPARE(table->item(table->currentRow(),1)->text(),tcp ? "TCP" : "RS232");
+            manager->reject();
+        });
+        manage->trigger();
+    };
+    addConnection(true);
     QCOMPARE(PlcConnection::all().size(),1);
     auto tcp=PlcConnection::all().first();
     QCOMPARE(tcp.uri(),QString("tcp://plc-a.local:12345"));
@@ -1990,17 +2022,28 @@ void EditorPersistenceTest::plcConnections()
     download.lockTarget();
     QVERIFY(!download.m_transportTabs->isEnabled());
 
-    QTimer::singleShot(0,[] {
-        auto* dlg=QApplication::activeModalWidget();
-        dlg->findChild<QLineEdit*>("plcName")->setText("Line B");
-        auto* transport=dlg->findChild<QComboBox*>("plcTransport");
-        transport->setCurrentIndex(transport->findData("serial"));
-        dlg->findChild<QComboBox*>("plcSerialPort")->setEditText("/dev/ttyCustom");
-        auto* baud=dlg->findChild<QComboBox*>("plcBaud");
-        baud->setCurrentIndex(baud->findData(38400));
-        dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+    QVERIFY(tcp.driver.isEmpty());
+    QTimer::singleShot(0,[&] {
+        auto* dlg=modal();
+        auto* driver=dlg->findChild<QComboBox*>("resourceHardware");
+        auto* hardware=dlg->findChild<QLabel*>("plcHardware");
+        auto* network=dlg->findChild<QComboBox*>("resourceConnection");
+        auto* ok=dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+        QCOMPARE(driver->currentData().toString(),QString("linux"));
+        QVERIFY(hardware->text().contains("64 KiB"));
+        QVERIFY(hardware->text().contains("8 KiB"));
+        network->setCurrentIndex(network->findData(tcp.id));
+        QVERIFY(ok->isEnabled());
+        driver->setCurrentIndex(driver->findData("lpc824"));
+        QVERIFY(!ok->isEnabled());
+        for (auto text : {"Cortex-M0+","30 MHz","32 KiB","4 KiB","16128 B","arm-none-eabi-gcc"})
+            QVERIFY2(hardware->text().contains(text),text);
+        dlg->reject();
     });
-    add->trigger();
+    props->trigger();
+    QVERIFY(!w.m_project->isDirty());
+    QVERIFY(PlcConnection::preferred(w.m_project).isEmpty());
+    addConnection(false);
     QCOMPARE(PlcConnection::all().size(),2);
     auto serial=PlcConnection::all().last();
     QCOMPARE(serial.uri(),QString("serial:///dev/ttyCustom?baud=38400"));
@@ -2020,8 +2063,19 @@ void EditorPersistenceTest::plcConnections()
     w.openProjectProperties();
     auto* selection=w.findChild<QComboBox*>("projectPlcConnection");
     QVERIFY(selection && selection->isEnabled());
-    selection->setCurrentIndex(selection->findData(tcp.id));
-    emit selection->activated(selection->currentIndex());
+    QTimer::singleShot(0,[&] {
+        auto* dlg=modal();
+        QTimer::singleShot(0,[&] {
+            auto* manager=modal();
+            manager->findChild<QTableWidget*>("plcList")->setCurrentCell(0,0);
+            manager->findChild<QPushButton*>("plcConnect")->click();
+        });
+        dlg->findChild<QPushButton*>("resourceManage")->click();
+        QCOMPARE(dlg->findChild<QComboBox*>("resourceConnection")->currentData().toString(),tcp.id);
+        dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    });
+    props->trigger();
+    QCOMPARE(selection->currentData().toString(),tcp.id);
     QCOMPARE(PlcConnection::preferred(w.m_project),tcp.id);
     QVERIFY(!w.m_project->isDirty());
     QTimer::singleShot(0,[&] {
@@ -2040,14 +2094,21 @@ void EditorPersistenceTest::plcConnections()
         QTimer::singleShot(0,[] {
             auto* dlg=QApplication::activeModalWidget();
             dlg->findChild<QLineEdit*>("plcName")->setText("Line A renamed");
-            dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+            QTimer::singleShot(0,[] {
+                auto* settings=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                settings->findChild<QLineEdit*>("plcHost")->setText("wrong-host");
+                settings->reject();
+            });
+            dlg->findChild<QPushButton*>("plcSettingsButton")->click();
+            dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });
         manager->findChild<QPushButton*>("plcEdit")->click();
         auto* table=manager->findChild<QTableWidget*>("plcList");
         QCOMPARE(table->item(table->currentRow(),0)->text(),QString("Line A renamed"));
+        QCOMPARE(PlcConnection::all().first().address,QString("plc-a.local"));
         chooseMessage(QMessageBox::Yes);
         manager->findChild<QPushButton*>("plcRemove")->click();
-        QCOMPARE(table->rowCount(),1);
+        QCOMPARE(table->rowCount(),2);
         manager->close();
     });
     manage->trigger();

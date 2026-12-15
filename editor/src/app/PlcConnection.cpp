@@ -149,9 +149,19 @@ QList<int> PlcConnection::baudRates(const QJsonObject& config)
 
 QString PlcConnection::validationError(const ProjectModel* project) const
 {
-    const auto info=config();
+    // Connections created before the hardware/transport split stay pinned.
+    const auto hardware=project ? projectDriver(project) : driver;
+    if (project && !driver.isEmpty() && driver!=hardware)
+        return tr("Select %1 and a supported build mode in Resource Properties before connecting.")
+            .arg(config()["name"].toString(driver));
+    const auto info=driver.isEmpty() && project
+        ? DriverModes::read(DriverModes::directory(hardware,project->targetType)) : config();
     const auto modes=DriverModes::supported(info);
-    if (modes.isEmpty()) return tr("Install the target driver for %1 first.").arg(driver);
+    if ((project || !driver.isEmpty()) && modes.isEmpty())
+        return tr("Install the target driver for %1 first.").arg(hardware);
+    if (project && !modes.contains(project->mode))
+        return tr("Select %1 and a supported build mode in Resource Properties before connecting.")
+            .arg(info["name"].toString(hardware));
     if (!transports(info).contains(transport)) return tr("Select a communication method supported by the driver.");
     if (transport=="tcp") {
         if (!validHost(address)) return tr("Enter an IP address or host name without a port or URI scheme.");
@@ -159,11 +169,8 @@ QString PlcConnection::validationError(const ProjectModel* project) const
     } else {
         if (address.isEmpty() || address.contains("://") || address.contains('?') || address.contains('#'))
             return tr("Select or enter a serial port, e.g. COM3 or /dev/ttyUSB0.");
-        if (!baudRates(info).contains(baud)) return tr("Select a baud rate supported by the driver.");
+        if (baud<=0 || (!info.isEmpty() && !baudRates(info).contains(baud))) return tr("Select a baud rate supported by the driver.");
     }
-    if (project && (projectDriver(project)!=driver || !modes.contains(project->mode)))
-        return tr("Select %1 and a supported build mode in Project Settings before connecting.")
-            .arg(info["name"].toString(driver));
     return {};
 }
 

@@ -96,7 +96,12 @@ private:
     void downloadProject();  // 下载：打开下载对话框
     void installPlcDriver();
     bool editPlc(PlcConnection& profile);
-    void managePlcs();
+    bool selectConnectionDriver(PlcConnection& draft,QWidget* parent);
+    bool connectionSettings(PlcConnection& draft,QWidget* parent);
+    QString managePlcs(bool selecting=false);
+    void resourceProperties();
+    void addPouDialog();
+    Q_SIGNAL void resourceSettingsChanged();
     void choosePlc(const QString& selection = {});
     void setupPlcPreference(QComboBox* selection, QComboBox* driver, QComboBox* target);
     Q_SIGNAL void plcConnectionsChanged();
@@ -232,6 +237,7 @@ private:
     PlcRunState     m_runState  = PlcRunState::Unknown;
     QString         m_plcUri;
     QString         m_activePlc;
+    QString         m_connectedDriver;
 
     // 状态栏永久控件
     QLabel* m_projectPath = nullptr;

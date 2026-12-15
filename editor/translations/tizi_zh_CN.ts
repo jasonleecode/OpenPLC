@@ -1154,30 +1154,70 @@ Runtime is stopped; use Run to start.</source>
 </context>
 <context>
     <name>MainWindow</name>
-    <message><source>Add PLC</source><translation>添加 PLC</translation></message>
-    <message><source>Add PLC...</source><translation>添加 PLC…</translation></message>
-    <message><source>Add a PLC to save its driver and communication settings.</source><translation>添加 PLC 后可保存型号、驱动和通信参数。</translation></message>
-    <message><source>Baud rate (8N1):</source><translation>波特率（8N1）：</translation></message>
+    <message><source>View(&amp;V)</source><translation>视图(&amp;V)</translation></message>
+    <message><source>Project(&amp;J)</source><translation>项目(&amp;J)</translation></message>
+    <message><source>Build Active Resource</source><translation>构建当前资源</translation></message>
+    <message><source>PC → PLC (Download)</source><translation>PC → PLC（下载）</translation></message>
+    <message><source>Resource Properties...</source><translation>资源属性…</translation></message>
+    <message><source>Connections...</source><translation>连接…</translation></message>
+    <message><source>Watch list</source><translation>监视列表</translation></message>
+    <message><source>Toggle breakpoint</source><translation>设置或取消断点</translation></message>
+    <message><source>Single instruction</source><translation>单指令执行</translation></message>
+    <message><source>Info</source><translation>信息</translation></message>
+    <message><source>Insert(&amp;I)</source><translation>插入(&amp;I)</translation></message>
+    <message><source>Window(&amp;W)</source><translation>窗口(&amp;W)</translation></message>
+    <message><source>Next window</source><translation>下一个窗口</translation></message>
+    <message><source>Previous window</source><translation>上一个窗口</translation></message>
+    <message><source>Close window</source><translation>关闭窗口</translation></message>
+    <message><source>Close all windows</source><translation>关闭所有窗口</translation></message>
+    <message><source>Select Driver</source><translation>选择驱动</translation></message>
+    <message><source>Available drivers</source><translation>可用驱动</translation></message>
+    <message><source>TCP/IP
+
+Connect over a network using an IP address or host name and a TCP port.</source><translation>TCP/IP
+
+通过网络连接，需设置 IP 地址或主机名以及 TCP 端口。</translation></message>
+    <message><source>RS232
+
+Connect using a serial port and baud rate. 8 data bits, no parity, 1 stop bit.</source><translation>RS232
+
+通过串口连接，需设置串口号和波特率。使用 8 个数据位、无校验、1 个停止位。</translation></message>
+    <message><source>TCP Settings</source><translation>TCP 设置</translation></message>
+    <message><source>RS232 Settings</source><translation>RS232 设置</translation></message>
+    <message><source>Baud rate:</source><translation>波特率：</translation></message>
+    <message><source>Data bits:</source><translation>数据位：</translation></message>
+    <message><source>Parity:</source><translation>校验：</translation></message>
+    <message><source>None</source><translation>无</translation></message>
+    <message><source>Stop bits:</source><translation>停止位：</translation></message>
+    <message><source>Edit Connection</source><translation>编辑连接</translation></message>
+    <message><source>Connection</source><translation>连接</translation></message>
+    <message><source>Driver</source><translation>驱动</translation></message>
+    <message><source>Select...</source><translation>选择…</translation></message>
+    <message><source>Settings...</source><translation>设置…</translation></message>
+    <message><source>Any compatible hardware module</source><translation>任意兼容的硬件模块</translation></message>
+    <message><source>Optional hardware restriction. Select the project hardware in Resource Properties.</source><translation>可选的硬件限制。请在资源属性中选择项目使用的硬件。</translation></message>
+    <message><source>Select a communication driver.</source><translation>请选择通信驱动。</translation></message>
+    <message><source>Connection Setup</source><translation>连接设置</translation></message>
+    <message><source>Available connections</source><translation>可用连接</translation></message>
+    <message><source>New...</source><translation>新建…</translation></message>
+    <message><source>Select</source><translation>选择</translation></message>
+    <message><source>Close</source><translation>关闭</translation></message>
+    <message><source>PC simulation</source><translation>本机仿真</translation></message>
+    <message><source>Edit Resource Specifications</source><translation>编辑资源属性</translation></message>
+    <message><source>Hardware module:</source><translation>硬件模块：</translation></message>
+    <message><source>Network connection:</source><translation>网络连接：</translation></message>
+    <message><source>Hardware specifications</source><translation>硬件参数</translation></message>
+
     <message><source>Cannot save PLC connections.</source><translation>无法保存 PLC 连接。</translation></message>
     <message><source>Choose when connecting</source><translation>连接时选择</translation></message>
-    <message><source>Comment:</source><translation>备注：</translation></message>
-    <message><source>Communication</source><translation>通信方式</translation></message>
-    <message><source>Communication:</source><translation>通信方式：</translation></message>
-    <message><source>Connection name:</source><translation>连接名称：</translation></message>
     <message><source>Disconnect this PLC before editing or removing it.</source><translation>请先断开此 PLC，再编辑或删除连接。</translation></message>
-    <message><source>Edit PLC</source><translation>编辑 PLC</translation></message>
     <message><source>Edit...</source><translation>编辑…</translation></message>
     <message><source>IP address or host:</source><translation>IP 地址或主机名：</translation></message>
     <message><source>Install a compatible TiZi driver to add this PLC.</source><translation>请安装兼容的 TiZi 驱动后再添加此 PLC。</translation></message>
     <message><source>Install driver...</source><translation>安装驱动…</translation></message>
     <message><source>Legacy protocol</source><translation>旧版协议</translation></message>
-    <message><source>Network (TCP/IP)</source><translation>网络（TCP/IP）</translation></message>
     <message><source>Optional, not saved</source><translation>可选，仅本次会话使用</translation></message>
-    <message><source>PLC Connections</source><translation>PLC 连接管理</translation></message>
-    <message><source>PLC Connections...</source><translation>PLC 连接管理…</translation></message>
     <message><source>PLC connection:</source><translation>PLC 连接：</translation></message>
-    <message><source>PLC model / driver</source><translation>PLC 型号 / 驱动</translation></message>
-    <message><source>PLC model / driver:</source><translation>PLC 型号 / 驱动：</translation></message>
     <message><source>PLC settings changed. Reconnect to the target before downloading.</source><translation>PLC 设置已变化，请重新连接目标后再下载。</translation></message>
     <message><source>Protocol:</source><translation>协议：</translation></message>
     <message><source>Refresh ports</source><translation>刷新串口</translation></message>
@@ -1186,8 +1226,6 @@ Runtime is stopped; use Run to start.</source>
     <message><source>Remove the saved connection %1?</source><translation>确定删除已保存的连接 %1 吗？</translation></message>
     <message><source>Save the project to remember a connection on this computer.</source><translation>保存工程后，可在本机记住此工程使用的连接。</translation></message>
     <message><source>Saved PLC connection %1.</source><translation>已保存 PLC 连接 %1。</translation></message>
-    <message><source>Serial</source><translation>串口</translation></message>
-    <message><source>Serial (RS-232)</source><translation>串口（RS-232）</translation></message>
     <message><source>Serial port:</source><translation>串口号：</translation></message>
     <message><source>Session token:</source><translation>会话令牌：</translation></message>
     <message><source>Settings</source><translation>参数</translation></message>
@@ -1333,10 +1371,6 @@ Runtime is stopped; use Run to start.</source>
         <translation>PLC(&amp;P)</translation>
     </message>
     <message>
-        <source>Build Active Resource	Ctrl+B</source>
-        <translation>构建当前资源	Ctrl+B</translation>
-    </message>
-    <message>
         <source>Rebuild Active Resource</source>
         <translation>重新构建当前资源</translation>
     </message>
@@ -1347,10 +1381,6 @@ Runtime is stopped; use Run to start.</source>
     <message>
         <source>Online</source>
         <translation>在线</translation>
-    </message>
-    <message>
-        <source>Download...</source>
-        <translation>下载…</translation>
     </message>
     <message>
         <source>Cold Start</source>
@@ -1543,10 +1573,6 @@ Runtime: OpenPLC Runtime</source>
     <message>
         <source>Options saved.</source>
         <translation>选项已保存。</translation>
-    </message>
-    <message>
-        <source>Display(&amp;D)</source>
-        <translation>显示(&amp;D)</translation>
     </message>
     <message>
         <source>Zoom In</source>
@@ -4441,6 +4467,8 @@ Active %6</source><translation>镜像 %1/%2 B · 状态区 %3/%4 B · 源码 %5 
 </context>
 <context>
     <name>PlcConnection</name>
+    <message><source>Select %1 and a supported build mode in Resource Properties before connecting.</source><translation>请先在资源属性中选择 %1 和受支持的构建模式，再连接。</translation></message>
+
     <message><source>%1 · %2    Image limit: %3</source><translation>%1 · %2    镜像上限：%3</translation></message>
     <message><source>A PLC named %1 already exists.</source><translation>已存在名为 %1 的 PLC。</translation></message>
     <message><source>Cannot save PLC connections.</source><translation>无法保存 PLC 连接。</translation></message>
@@ -4455,7 +4483,6 @@ Active %6</source><translation>镜像 %1/%2 B · 状态区 %3/%4 B · 源码 %5 
     <message><source>Program partition: %1    Reserved: %2</source><translation>程序分区：%1    预留：%2</translation></message>
     <message><source>RAM: %1    Flash: %2</source><translation>内存 RAM：%1    Flash：%2</translation></message>
     <message><source>Runtime flash: %1    Runtime RAM: %2</source><translation>运行时 Flash：%1    运行时 RAM：%2</translation></message>
-    <message><source>Select %1 and a supported build mode in Project Settings before connecting.</source><translation>请在工程设置中选择 %1 及其支持的编译模式后再连接。</translation></message>
     <message><source>Select a baud rate supported by the driver.</source><translation>请选择驱动支持的波特率。</translation></message>
     <message><source>Select a communication method supported by the driver.</source><translation>请选择驱动支持的通信方式。</translation></message>
     <message><source>Select or enter a serial port, e.g. COM3 or /dev/ttyUSB0.</source><translation>请选择或输入串口号，例如 COM3 或 /dev/ttyUSB0。</translation></message>

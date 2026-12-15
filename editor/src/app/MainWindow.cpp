@@ -215,6 +215,8 @@ MainWindow::MainWindow(QWidget *parent)
 
         delete m_project;
         m_project = newProj;
+        findChild<QMenu*>("projectMenu")->setEnabled(true);
+        findChild<QAction*>("resourcePropertiesAction")->setEnabled(true);
         m_watched.clear();
         updateWatch();
         m_project->setParent(this);
@@ -357,7 +359,7 @@ void MainWindow::setupMenuBar()
     fileMenu->addAction(QT_TR_NOOP("Import variables from CSV..."), this, [this]{ exchangeFile(true, true); });
     fileMenu->addAction(QT_TR_NOOP("Export variables to CSV..."), this, [this]{ exchangeFile(true, false); });
     fileMenu->addSeparator();
-    fileMenu->addAction(QIcon(":/images/Properties.png"),
+    auto* projectSettings=fileMenu->addAction(QIcon(":/images/Properties.png"),
                         QT_TR_NOOP("Project Settings..."), this, &MainWindow::openProjectProperties);
     fileMenu->addSeparator();
     fileMenu->addAction(QT_TR_NOOP("Exit"), this, &QWidget::close);
@@ -383,17 +385,105 @@ void MainWindow::setupMenuBar()
     editMenu->addAction(QT_TR_NOOP("Rename symbol..."), QKeySequence(Qt::Key_F2), this, [this]{ renameSymbol(); });
     editMenu->addAction(QT_TR_NOOP("Networks..."), this, &MainWindow::editNetwork);
 
+    QMenu* displayMenu = menuBar()->addMenu(QT_TR_NOOP("View(&V)"));
+    displayMenu->addAction(makeLdIcon("zoom_in"),  QT_TR_NOOP("Zoom In"),
+                           this, &MainWindow::zoomIn,  QKeySequence(Qt::CTRL | Qt::Key_Equal));
+    displayMenu->addAction(makeLdIcon("zoom_out"), QT_TR_NOOP("Zoom Out"),
+                           this, &MainWindow::zoomOut, QKeySequence(Qt::CTRL | Qt::Key_Minus));
+    displayMenu->addAction(makeLdIcon("fit"),      QT_TR_NOOP("Fit to Window"),
+                           this, &MainWindow::zoomFit, QKeySequence(Qt::CTRL | Qt::Key_0));
+
+    displayMenu->addSeparator();
+
+    // ── 主题切换 ──────────────────────────────────────────────
+    QMenu* themeMenu = displayMenu->addMenu(QT_TR_NOOP("Theme"));
+
+    auto* aLightTheme = themeMenu->addAction(QT_TR_NOOP("Light"));
+    aLightTheme->setCheckable(true);
+    aLightTheme->setChecked(true);
+
+    auto* aDarkTheme = themeMenu->addAction(QT_TR_NOOP("Dark"));
+    aDarkTheme->setCheckable(true);
+    aDarkTheme->setChecked(false);
+
+    // 互斥：切到浅色
+    connect(aLightTheme, &QAction::triggered, this, [this, aLightTheme, aDarkTheme]() {
+        applyTheme(":/light_theme.qss");
+        aLightTheme->setChecked(true);
+        aDarkTheme->setChecked(false);
+    });
+
+    // 互斥：切到深色
+    connect(aDarkTheme, &QAction::triggered, this, [this, aLightTheme, aDarkTheme]() {
+        applyTheme(":/dark_theme.qss");
+        aDarkTheme->setChecked(true);
+        aLightTheme->setChecked(false);
+    });
+
+    auto* languages = displayMenu->addMenu(QT_TR_NOOP("Language"));
+    languages->setObjectName("languageMenu");
+    auto* group = new QActionGroup(languages);
+    for (const auto& code : {QStringLiteral("en"), QStringLiteral("zh_CN")}) {
+        auto* action = languages->addAction(code == "en" ? "English" : "简体中文");
+        action->setObjectName("language_" + code);
+        action->setCheckable(true);
+        group->addAction(action);
+        UiLanguage::bind(action, [action, code] { action->setChecked(UiLanguage::instance().current() == code); });
+        connect(action, &QAction::triggered, this, [this, action, code] {
+            if (!UiLanguage::instance().select(code)) {
+                action->setChecked(false);
+                QMessageBox::warning(this, tr("Language"), tr("Could not load the translation file."));
+            }
+        });
+    }
+
+    auto* projectMenu=menuBar()->addMenu(QT_TR_NOOP("Project(&J)"));
+    projectMenu->addAction(projectSettings);
+    projectMenu->addAction(QT_TR_NOOP("Resources, tasks and global variables..."),this,[this] {
+        if (m_project) ProjectScheduleDialog(m_project,this).exec();
+    });
+    projectMenu->addAction(QT_TR_NOOP("User-defined types…"),this,[this] {
+        if (m_project) TypeEditor(m_project,this).exec();
+    });
+    projectMenu->setEnabled(false);
+    projectMenu->setObjectName("projectMenu");
+
     // ── PLC 菜单 ─────────────────────────────────────────────
     QMenu* plcMenu = menuBar()->addMenu(QT_TR_NOOP("PLC(&P)"));
 
+    plcMenu->setObjectName("plcMenu");
+    m_aConnect = new QAction(makeLdIcon("connect"), QT_TR_NOOP("Connect to PLC"), this);
+    connect(m_aConnect, &QAction::triggered, this, &MainWindow::connectToPlc);
+    auto* aOnline = plcMenu->addAction(
+        QIcon(":/images/Connect.png"), QT_TR_NOOP("Online"));
+    aOnline->setCheckable(true);aOnline->setObjectName("plcOnlineAction");
+    connect(aOnline,&QAction::triggered,this,[this,aOnline]{connectToPlc();aOnline->setChecked(m_connState==PlcConnState::Connected);});
+
+    auto* aMonitor = plcMenu->addAction(
+        QIcon(":/images/Debug.png"), QT_TR_NOOP("Monitor / Edit"));
+    aMonitor->setCheckable(true);
+    connect(aMonitor, &QAction::triggered, this, [this](bool checked){
+        if (m_connState != PlcConnState::Connected) {
+            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
+            return;
+        }
+        m_monitorEnabled=checked;refreshGraphDebug();
+        statusBar()->showMessage(checked?tr("Graph monitoring enabled."):tr("Graph monitoring disabled."),3000);
+    });
+
+    aMonitor->setObjectName("plcMonitor");
+    aMonitor->setEnabled(false);
+    plcMenu->addSeparator();
+
     // 编译组
     auto* aBuildActive = plcMenu->addAction(
-        QIcon(":/images/Build.png"), QT_TR_NOOP("Build Active Resource\tCtrl+B"));
-    aBuildActive->setShortcut(QKeySequence("Ctrl+B"));
+        QIcon(":/images/Build.png"), QT_TR_NOOP("Build Active Resource"));
+    aBuildActive->setShortcuts({QKeySequence(Qt::Key_F7),QKeySequence("Ctrl+B")});
     connect(aBuildActive, &QAction::triggered, this, &MainWindow::buildProject);
 
     auto* aRebuild = plcMenu->addAction(
         QIcon(":/images/Clean.png"), QT_TR_NOOP("Rebuild Active Resource"));
+    aRebuild->setShortcut(QKeySequence("Ctrl+F7"));
     aRebuild->setObjectName("rebuildAction");
     connect(aRebuild, &QAction::triggered, this, [this]{
         if (cleanBuild()) buildProject();
@@ -401,34 +491,14 @@ void MainWindow::setupMenuBar()
 
     plcMenu->addSeparator();
 
-    // 连接组
-    auto* addPlc=plcMenu->addAction(QT_TR_NOOP("Add PLC..."), this, [this] {
-        PlcConnection profile;
-        editPlc(profile);
-    });
-    addPlc->setObjectName("addPlcAction");
-    auto* manage=plcMenu->addAction(QT_TR_NOOP("PLC Connections..."), this, &MainWindow::managePlcs);
-    manage->setObjectName("plcConnectionsAction");
-    m_aConnect = plcMenu->addAction(makeLdIcon("connect"), QT_TR_NOOP("Connect to PLC"));
-    connect(m_aConnect, &QAction::triggered, this, &MainWindow::connectToPlc);
-
-    auto* aOnline = plcMenu->addAction(
-        QIcon(":/images/Connect.png"), QT_TR_NOOP("Online"));
-    aOnline->setCheckable(true);aOnline->setObjectName("plcOnlineAction");
-    connect(aOnline,&QAction::triggered,this,[this,aOnline]{connectToPlc();aOnline->setChecked(m_connState==PlcConnState::Connected);});
-
-    plcMenu->addSeparator();
-
-    // 传输/控制组
-    auto* aDownload = plcMenu->addAction(
-        QIcon(":/images/Transfer.png"), QT_TR_NOOP("Download..."));
-    connect(aDownload, &QAction::triggered, this, &MainWindow::downloadProject);
-
+    m_aTransfer=plcMenu->addAction(makeLdIcon("download"), QT_TR_NOOP("PC → PLC (Download)"));
+    connect(m_aTransfer,&QAction::triggered,this,&MainWindow::downloadProject);
     m_plcControls = new QActionGroup(this);
     m_plcControls->setExclusive(false);
     auto* deployment = plcMenu->addAction(QT_TR_NOOP("UCODE deployment and diagnostics…"));
     deployment->setObjectName("ucodeDeployment");
     connect(deployment, &QAction::triggered, this, &MainWindow::openDeployment);
+    plcMenu->addSeparator();
     using Restart = SmartSimWidget::Restart;
     auto restartAction = [this, plcMenu](const char* label, Restart kind) {
         auto* action = plcMenu->addAction(label);
@@ -461,27 +531,26 @@ void MainWindow::setupMenuBar()
 
     m_plcControls->addAction(aPlcStop);
 
-    auto* aSmartSim = plcMenu->addAction(
-        QIcon(":/images/Connect.png"), QT_TR_NOOP("SmartSim..."));
-    connect(aSmartSim, &QAction::triggered, this, &MainWindow::openSmartSim);
-
+    auto* properties=plcMenu->addAction(QIcon(":/images/Properties.png"),QT_TR_NOOP("Resource Properties..."),
+                                        this,&MainWindow::resourceProperties);
+    properties->setShortcuts({QKeySequence("Alt+Return"),QKeySequence("Alt+Enter")});
+    properties->setObjectName("resourcePropertiesAction");
+    properties->setEnabled(false);
+    auto* manage=plcMenu->addAction(QT_TR_NOOP("Connections..."),this,[this]{ managePlcs(); });
+    manage->setObjectName("plcConnectionsAction");
+    plcMenu->addAction(QIcon(":/images/Connect.png"),QT_TR_NOOP("SmartSim..."),this,&MainWindow::openSmartSim);
     plcMenu->addSeparator();
 
-    // 调试组
-    auto* aMonitor = plcMenu->addAction(
-        QIcon(":/images/Debug.png"), QT_TR_NOOP("Monitor / Edit"));
-    aMonitor->setCheckable(true);
-    connect(aMonitor, &QAction::triggered, this, [this](bool checked){
-        if (m_connState != PlcConnState::Connected) {
-            QMessageBox::warning(this, tr("Not Connected"), tr("Please connect to a PLC first."));
-            return;
-        }
-        m_monitorEnabled=checked;refreshGraphDebug();
-        statusBar()->showMessage(checked?tr("Graph monitoring enabled."):tr("Graph monitoring disabled."),3000);
-    });
-
-    auto* aBrowser = plcMenu->addAction(
-        QIcon(":/images/IO_VARIABLE.png"), QT_TR_NOOP("Browser"));
+    auto* watch=plcMenu->addMenu(QT_TR_NOOP("Watch"));
+    auto reveal=[this](int index) {
+        auto* dock=findChild<QDockWidget*>("libraryDock");
+        dock->show();
+        dock->raise();
+        m_libraryTabs->setCurrentIndex(index);
+    };
+    watch->addAction(QT_TR_NOOP("Watch list"),this,[reveal]{reveal(2);});
+    watch->addAction(QT_TR_NOOP("Debugger"),this,[reveal]{reveal(1);});
+    auto* aBrowser = watch->addAction(QIcon(":/images/IO_VARIABLE.png"), QT_TR_NOOP("Browser"));
     connect(aBrowser, &QAction::triggered, this, [this]{
         QDialog dlg(this);
         dlg.setWindowTitle(tr("Variable Browser"));
@@ -534,9 +603,19 @@ void MainWindow::setupMenuBar()
         dlg.exec();
     });
 
-    plcMenu->addSeparator();
-
-    auto* aPlcInfo = plcMenu->addAction(
+    auto* points=plcMenu->addMenu(QT_TR_NOOP("Breakpoint"));
+    auto debugAction=[points](const char* text, const char* id, const QKeySequence& key) {
+        auto* action=points->addAction(text);
+        action->setObjectName(id);
+        action->setEnabled(false);
+        action->setShortcut(key);
+        action->setAutoRepeat(false);
+    };
+    debugAction(QT_TR_NOOP("Toggle breakpoint"),"togglePoint",Qt::Key_F9);
+    debugAction(QT_TR_NOOP("Conditional breakpoint"),"conditionalPoint",QKeySequence("Shift+F9"));
+    debugAction(QT_TR_NOOP("Single instruction"),"stepInstruction",Qt::Key_F10);
+    auto* info=plcMenu->addMenu(QT_TR_NOOP("Info"));
+    auto* aPlcInfo = info->addAction(
         QIcon(":/images/LOG_INFO.png"), QT_TR_NOOP("PLC Info..."));
     connect(aPlcInfo, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
@@ -655,57 +734,15 @@ void MainWindow::setupMenuBar()
     });
 
     // ── Display 菜单 ─────────────────────────────────────────
-    QMenu* displayMenu = menuBar()->addMenu(QT_TR_NOOP("Display(&D)"));
-    displayMenu->addAction(makeLdIcon("zoom_in"),  QT_TR_NOOP("Zoom In"),
-                           this, &MainWindow::zoomIn,  QKeySequence(Qt::CTRL | Qt::Key_Equal));
-    displayMenu->addAction(makeLdIcon("zoom_out"), QT_TR_NOOP("Zoom Out"),
-                           this, &MainWindow::zoomOut, QKeySequence(Qt::CTRL | Qt::Key_Minus));
-    displayMenu->addAction(makeLdIcon("fit"),      QT_TR_NOOP("Fit to Window"),
-                           this, &MainWindow::zoomFit, QKeySequence(Qt::CTRL | Qt::Key_0));
-
-    displayMenu->addSeparator();
-
-    // ── 主题切换 ──────────────────────────────────────────────
-    QMenu* themeMenu = displayMenu->addMenu(QT_TR_NOOP("Theme"));
-
-    auto* aLightTheme = themeMenu->addAction(QT_TR_NOOP("Light"));
-    aLightTheme->setCheckable(true);
-    aLightTheme->setChecked(true);
-
-    auto* aDarkTheme = themeMenu->addAction(QT_TR_NOOP("Dark"));
-    aDarkTheme->setCheckable(true);
-    aDarkTheme->setChecked(false);
-
-    // 互斥：切到浅色
-    connect(aLightTheme, &QAction::triggered, this, [this, aLightTheme, aDarkTheme]() {
-        applyTheme(":/light_theme.qss");
-        aLightTheme->setChecked(true);
-        aDarkTheme->setChecked(false);
-    });
-
-    // 互斥：切到深色
-    connect(aDarkTheme, &QAction::triggered, this, [this, aLightTheme, aDarkTheme]() {
-        applyTheme(":/dark_theme.qss");
-        aDarkTheme->setChecked(true);
-        aLightTheme->setChecked(false);
-    });
-
-    auto* languages = displayMenu->addMenu(QT_TR_NOOP("Language"));
-    languages->setObjectName("languageMenu");
-    auto* group = new QActionGroup(languages);
-    for (const auto& code : {QStringLiteral("en"), QStringLiteral("zh_CN")}) {
-        auto* action = languages->addAction(code == "en" ? "English" : "简体中文");
-        action->setObjectName("language_" + code);
-        action->setCheckable(true);
-        group->addAction(action);
-        UiLanguage::bind(action, [action, code] { action->setChecked(UiLanguage::instance().current() == code); });
-        connect(action, &QAction::triggered, this, [this, action, code] {
-            if (!UiLanguage::instance().select(code)) {
-                action->setChecked(false);
-                QMessageBox::warning(this, tr("Language"), tr("Could not load the translation file."));
-            }
-        });
-    }
+    auto* insertMenu=menuBar()->addMenu(QT_TR_NOOP("Insert(&I)"));
+    insertMenu->setObjectName("insertMenu");
+    insertMenu->addAction(QT_TR_NOOP("Add POU..."),this,&MainWindow::addPouDialog);
+    auto* windowMenu=menuBar()->addMenu(QT_TR_NOOP("Window(&W)"));
+    windowMenu->addAction(QT_TR_NOOP("Next window"),this,[this]{ m_mdiArea->activateNextSubWindow(); });
+    windowMenu->addAction(QT_TR_NOOP("Previous window"),this,[this]{ m_mdiArea->activatePreviousSubWindow(); });
+    windowMenu->addSeparator();
+    windowMenu->addAction(QT_TR_NOOP("Close window"),this,[this]{ m_mdiArea->closeActiveSubWindow(); });
+    windowMenu->addAction(QT_TR_NOOP("Close all windows"),this,[this]{ m_mdiArea->closeAllSubWindows(); });
 
     QMenu* helpMenu = menuBar()->addMenu(QT_TR_NOOP("Help(&H)"));
     helpMenu->addAction(QT_TR_NOOP("About"), this, [this](){
@@ -914,13 +951,13 @@ void MainWindow::setupToolBar()
     // 第5组：PLC 连接与控制（Connect · Transfer · Run · Stop）
     // ══════════════════════════════════════════════════════════
     tb->addAction(m_aConnect);
-    m_aTransfer = tb->addAction(makeLdIcon("download"), QT_TR_NOOP("Download Program to PLC"));
+    tb->addAction(m_aTransfer);
+    UiLanguage::bind(m_aTransfer,[this]{ m_aTransfer->setToolTip(tr("Download Program to PLC")); });
     m_aRun  = tb->addAction(makeLdIcon("run"),  QT_TR_NOOP("Run PLC"));
     m_aStop = tb->addAction(makeLdIcon("stop"), QT_TR_NOOP("Stop PLC"));
 
     m_plcControls->addAction(m_aRun);
     m_plcControls->addAction(m_aStop);
-    connect(m_aTransfer, &QAction::triggered, this, &MainWindow::downloadProject);
     connect(m_aRun, &QAction::triggered, this, [this]{
         if (m_connState != PlcConnState::Connected) {
             statusBar()->showMessage(tr("Not connected to PLC."), 3000); return;
@@ -955,7 +992,7 @@ void MainWindow::setupToolBar()
         requestDeviceControl("stop");
     });
 
-    m_aConnect->setShortcut(QKeySequence("Ctrl+D"));
+    findChild<QAction*>("plcOnlineAction")->setShortcut(QKeySequence("Ctrl+D"));
     // 初始状态：Run/Stop/Transfer 需要已连接
     m_plcControls->setEnabled(false);
     m_aTransfer->setEnabled(false);
@@ -1043,6 +1080,7 @@ void MainWindow::setupToolBar()
     }
 
     // 初始状态：没有任何视图激活，先隐藏全部 LD 工具
+    findChild<QMenu*>("insertMenu")->addActions(m_ldToolActions);
     for (QAction* a : m_ldToolActions) a->setVisible(false);
 }
 
@@ -1209,11 +1247,8 @@ void MainWindow::setupLibraryPanel()
         button->setProperty("debugCapability", "execution");
         button->setEnabled(false);
         execution->addWidget(button);
-        auto* action = new QAction(this);
-        action->setShortcut(button == breakpoint ? Qt::Key_F9 : Qt::Key_F10);
-        action->setAutoRepeat(false);
+        auto* action = findChild<QAction*>(button==breakpoint ? "togglePoint" : "stepInstruction");
         connect(action, &QAction::triggered, button, &QPushButton::click);
-        addAction(action);
     }
     m_pcLabel = new QLabel;
     execution->addWidget(m_pcLabel);
@@ -1236,11 +1271,8 @@ void MainWindow::setupLibraryPanel()
     conditional->setProperty("debugCapability", "frames");
     conditional->setEnabled(false);
     connect(conditional, &QPushButton::clicked, this, [this] { configurePauseCondition(true); });
-    auto* shortcut = new QAction(this);
-    shortcut->setShortcut(Qt::SHIFT | Qt::Key_F9);
-    shortcut->setAutoRepeat(false);
+    auto* shortcut = findChild<QAction*>("conditionalPoint");
     connect(shortcut, &QAction::triggered, conditional, &QPushButton::click);
-    addAction(shortcut);
     debuggerLayout->addWidget(conditional);
     m_registerLabel = new QLabel;
     m_registerLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1490,9 +1522,18 @@ void MainWindow::onTreeContextMenu(const QPoint& pos)
     auto* item=m_projectTree->itemAt(pos);
     auto* selected=item ? static_cast<PouModel*>(item->data(0,Qt::UserRole).value<void*>()) : nullptr;
     auto* rename=selected ? menu.addAction(tr("Rename symbol...")) : nullptr;
+    if (item && item->data(0,Qt::UserRole).toString()=="project-root") {
+        menu.addSeparator();
+        menu.addAction(findChild<QAction*>("resourcePropertiesAction"));
+    }
     auto* action=menu.exec(m_projectTree->viewport()->mapToGlobal(pos));
     if (action && action==rename) renameSymbol(selected);
-    if (action!=addAct) return;
+    if (action==addAct) addPouDialog();
+}
+
+void MainWindow::addPouDialog()
+{
+    if (!m_project) return;
 
     // 对话框：输入名称 / 选择类型 / 选择语言
     QDialog dlg(this);
@@ -2158,6 +2199,14 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     connect(ldflagsEdit, &QLineEdit::textChanged, this,
             [this](const QString& v){ m_project->ldflags = v; m_project->markDirty(); });
 
+    connect(this, &MainWindow::resourceSettingsChanged, driverCombo,
+            [this, driverCombo, targetCombo, refreshModeCombo] {
+        const QSignalBlocker driverBlock(driverCombo), targetBlock(targetCombo);
+        driverCombo->setCurrentIndex(driverCombo->findData(m_project->driver));
+        if (targetCombo->findText(m_project->targetType)<0) targetCombo->addItem(m_project->targetType);
+        targetCombo->setCurrentText(m_project->targetType);
+        refreshModeCombo(m_project->driver);
+    });
     connect(this, &MainWindow::plcDriverInstalled, driverCombo, [this, driverCombo, refreshModeCombo] {
         const QSignalBlocker blocker(driverCombo);
         while (driverCombo->count()>1) driverCombo->removeItem(driverCombo->count()-1);
@@ -3456,7 +3505,7 @@ void MainWindow::downloadProject()
         for (const auto& p : PlcConnection::all())
             if (p.id==active && p.validationError(m_project).isEmpty() &&
                 QUrl(p.uri())==QUrl(PlcConnection::displayUri(targetUri))) matched=true;
-        if (!matched) {
+        if (!matched || m_connectedDriver!=PlcConnection::projectDriver(m_project)) {
             QMessageBox::warning(this,tr("Download"),tr("PLC settings changed. Reconnect to the target before downloading."));
             return;
         }
@@ -3814,6 +3863,7 @@ void MainWindow::setPlcConnState(PlcConnState state)
         online->setChecked(connected);
         online->setEnabled(!connecting);
     }
+    findChild<QAction*>("plcMonitor")->setEnabled(connected);
     m_aConnect->setIcon(makeLdIcon(connected ? "disconnect" : "connect"));
     m_aConnect->setEnabled(!connecting);
     const bool sim = m_plcUri == "SIM://SmartSim";
@@ -4043,6 +4093,7 @@ void MainWindow::connectToPlc()
 
 bool MainWindow::connectDevice(const QString& uri)
 {
+    m_connectedDriver=PlcConnection::projectDriver(m_project);
     m_deviceFingerprint = DebugSymbols::fingerprint(m_project);
     UcodeDebug debug;
     if (m_project && m_project->mode == "UCODE")
@@ -4191,6 +4242,9 @@ void MainWindow::setDebugCapabilities(bool symbolic,bool step,bool reset,bool co
     const bool execution = step && m_project && m_project->mode == "UCODE" &&
         (m_plcUri == "SIM://SmartSim" || (m_deviceDebug && m_deviceDebug->supportsExecution()));
     const bool frames = execution && (m_plcUri == "SIM://SmartSim" || m_deviceDebug->supportsFrames());
+    findChild<QAction*>("togglePoint")->setEnabled(execution);
+    findChild<QAction*>("stepInstruction")->setEnabled(execution);
+    findChild<QAction*>("conditionalPoint")->setEnabled(frames);
     if (!execution && m_pcLabel) showExecution(TZ_HALT_NONE, 0, {});
     for(auto* button:findChildren<QPushButton*>()) {
         const auto capability=button->property("debugCapability").toString();if(capability.isEmpty())continue;

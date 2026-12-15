@@ -5,8 +5,8 @@
 
 class ProjectModel;
 
-// A local connection references a driver by its installed directory ID. Read
-// hardware and compilation limits from that driver, never from the connection.
+// Hardware normally comes from the resource. A non-empty driver pins a
+// connection to a specific installed model, including older saved profiles.
 struct PlcConnection {
     Q_DECLARE_TR_FUNCTIONS(PlcConnection)
 public:

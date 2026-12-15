@@ -39,6 +39,9 @@ QMenu::item:selected {
     background-color: #0078D7;
     color: #FFFFFF;
 }
+QMenu::item:disabled, QPushButton:disabled {
+    color: #858585;
+}
 QMenu::separator {
     height: 1px;
     background-color: #454545;
@@ -244,6 +247,11 @@ QComboBox {
 }
 QComboBox:focus {
     border: 1px solid #0078D7;
+}
+QComboBox::down-arrow {
+    image: url(:/images/combo_arrow.svg);
+    width: 10px;
+    height: 6px;
 }
 QComboBox::drop-down {
     subcontrol-origin: padding;
