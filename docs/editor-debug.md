@@ -26,7 +26,7 @@ UCODE 需先执行 Build。SmartSim 和支持命令 `0x34` 的 Linux Runtime 共
 
 ## 使用与行为
 
-1. 保存项目，选择 SmartSim 或 `tcp://host:port` / `serial:///dev/ttyUSB0?baud=115200`。
+1. 保存项目，按 `Ctrl+D` 选择 SmartSim、[已保存的 PLC 连接](plc-connections.md)或自定义地址 `tcp://host:port` / `serial:///dev/ttyUSB0?baud=115200`。
 2. 选择 SmartSim 并确认后，仿真面板打开，状态栏显示 Connected 和 `SIM://SmartSim`。点击 Download 编译程序，运行时握手成功后才能运行和调试。设备端使用 Build 产物下载，身份不匹配时不显示符号值，Download 仍可用。
    工具栏只显示连接或断开图标，鼠标悬停时提示 Connect to PLC 或 Disconnect from PLC。连接期间按钮禁用，连接成功后切换为断开图标。确认断开或关闭 SmartSim 窗口后恢复连接图标。PLC 菜单和 `Ctrl+D` 同步切换操作。
 3. Run 继续；Stop 保留会话；Reset 复位并停住；Step 执行一个扫描周期。单步是扫描级，不是 ST 语句级。

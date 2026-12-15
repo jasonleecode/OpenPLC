@@ -14,6 +14,7 @@
 #include "ProjectScheduleDialog.h"
 #include "TypeEditor.h"
 #include "DriverModes.h"
+#include "PlcConnection.h"
 #include "UcodeDiagnostics.h"
 #include <QStandardItemModel>
 #include "../core/compiler/XcodeIo.h"
@@ -77,6 +78,7 @@
 #include <QMetaType>
 #include <QMimeData>
 #include <QSettings>
+#include <QUrlQuery>
 
 #include <utility>
 
@@ -244,6 +246,14 @@ MainWindow::MainWindow(QWidget *parent)
     });deviceValidity->start();
     connect(m_deviceDebug,&DeviceDebugSession::connectionChanged,this,[this](bool online){
         if(m_plcUri=="SIM://SmartSim")return;
+        if (online && !m_activePlc.isEmpty()) {
+            PlcConnection::prefer(m_project,m_activePlc);
+            emit plcConnectionsChanged();
+        }
+        if (!online) {
+            m_plcUri.clear();
+            m_activePlc.clear();
+        }
         setPlcConnState(online?PlcConnState::Connected:PlcConnState::Disconnected);
         if (online && (m_deviceDebug->ucodeActive() || m_deviceDebug->programMismatch())) {
             refreshDebugInstances(m_deviceDebug->ucodeManifest());
@@ -392,6 +402,13 @@ void MainWindow::setupMenuBar()
     plcMenu->addSeparator();
 
     // 连接组
+    auto* addPlc=plcMenu->addAction(QT_TR_NOOP("Add PLC..."), this, [this] {
+        PlcConnection profile;
+        editPlc(profile);
+    });
+    addPlc->setObjectName("addPlcAction");
+    auto* manage=plcMenu->addAction(QT_TR_NOOP("PLC Connections..."), this, &MainWindow::managePlcs);
+    manage->setObjectName("plcConnectionsAction");
     m_aConnect = plcMenu->addAction(makeLdIcon("connect"), QT_TR_NOOP("Connect to PLC"));
     connect(m_aConnect, &QAction::triggered, this, &MainWindow::connectToPlc);
 
@@ -530,7 +547,7 @@ void MainWindow::setupMenuBar()
         }
         QMessageBox::information(this, tr("PLC Info"),
             tr("URI: %1\nStatus: Connected\nRuntime: OpenPLC Runtime")
-                .arg(m_plcUri));
+                .arg(PlcConnection::displayUri(m_plcUri)));
     });
 
     // ── Extras 菜单 ──────────────────────────────────────────
@@ -539,13 +556,7 @@ void MainWindow::setupMenuBar()
     // Tools 子菜单
     QMenu* toolsMenu = extrasMenu->addMenu(QT_TR_NOOP("Tools"));
     auto* aDriverInstall = toolsMenu->addAction(QT_TR_NOOP("Driver Install..."));
-    connect(aDriverInstall, &QAction::triggered, this, [this]{
-        const QString path = QFileDialog::getOpenFileName(
-            this, tr("Select Driver Package"), QString(),
-            tr("TiZi Driver Packages (*.cab);;All Files (*)"));
-        if (!path.isEmpty())
-            installDriverCab(path, QCoreApplication::applicationDirPath() + "/drivers");
-    });
+    connect(aDriverInstall, &QAction::triggered, this, &MainWindow::installPlcDriver);
 
     auto* aLicenseEditor = extrasMenu->addAction(QT_TR_NOOP("License Editor"));
     connect(aLicenseEditor, &QAction::triggered, this, [this]{
@@ -1579,6 +1590,8 @@ void MainWindow::closeAllPouTabs()
         delete m_smartSimWindow;
         m_smartSimWindow = nullptr;
     }
+    m_plcUri.clear();
+    m_activePlc.clear();
     m_scene = nullptr;
     m_mdiArea->closeAllSubWindows();
 }
@@ -2076,6 +2089,8 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     auto* linkerEdit   = new QLineEdit(m_project->linker);
     auto* ldflagsEdit  = new QLineEdit(m_project->ldflags);
 
+    auto* plcSelection = new QComboBox;
+    buildForm->addRow(caption<QLabel>(QT_TR_NOOP("PLC connection:")), plcSelection);
     buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Driver:")), driverCombo);
     buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Mode:")),   modeCombo);
     buildForm->addRow(caption<QLabel>(QT_TR_NOOP("Target Type:")), targetCombo);
@@ -2143,6 +2158,16 @@ QWidget* MainWindow::createProjectPropertiesWidget()
     connect(ldflagsEdit, &QLineEdit::textChanged, this,
             [this](const QString& v){ m_project->ldflags = v; m_project->markDirty(); });
 
+    connect(this, &MainWindow::plcDriverInstalled, driverCombo, [this, driverCombo, refreshModeCombo] {
+        const QSignalBlocker blocker(driverCombo);
+        while (driverCombo->count()>1) driverCombo->removeItem(driverCombo->count()-1);
+        DriverModes::addDrivers(*driverCombo);
+        if (driverCombo->findData(m_project->driver)<0)
+            driverCombo->addItem(tr("%1 (unavailable)").arg(m_project->driver),m_project->driver);
+        driverCombo->setCurrentIndex(driverCombo->findData(m_project->driver));
+        refreshModeCombo(m_project->driver);
+    });
+    setupPlcPreference(plcSelection, driverCombo, targetCombo);
     return w;
 }
 
@@ -3379,7 +3404,7 @@ QByteArray MainWindow::currentUcodeImage() const
 
 void MainWindow::downloadProject()
 {
-    if (m_plcUri.isEmpty()) {
+    if (m_connState != PlcConnState::Connected || m_plcUri.isEmpty()) {
         QMessageBox::information(this, tr("Download"), tr("Please connect to a PLC before downloading."));
         statusBar()->showMessage(tr("Not connected to PLC."), 3000);
         return;
@@ -3425,8 +3450,20 @@ void MainWindow::downloadProject()
     }
 
     const QString targetUri=m_plcUri;
+    const QString active=m_activePlc;
+    if (!active.isEmpty()) {
+        bool matched=false;
+        for (const auto& p : PlcConnection::all())
+            if (p.id==active && p.validationError(m_project).isEmpty() &&
+                QUrl(p.uri())==QUrl(PlcConnection::displayUri(targetUri))) matched=true;
+        if (!matched) {
+            QMessageBox::warning(this,tr("Download"),tr("PLC settings changed. Reconnect to the target before downloading."));
+            return;
+        }
+    }
     if(m_deviceDebug)m_deviceDebug->disconnectDevice();
     { DownloadDialog dlg(this);dlg.setTargetUri(targetUri);
+    if (!active.isEmpty() || QUrlQuery(QUrl(targetUri)).hasQueryItem("token")) dlg.lockTarget();
     if(m_project) {
         const auto driver = DriverModes::read(DriverModes::directory(m_project->driver, m_project->targetType));
         const auto modes = DriverModes::supported(driver);
@@ -3445,6 +3482,8 @@ void MainWindow::downloadProject()
         statusBar()->showMessage(tr("No matching build output. Build the current project or select a matching binary."), 5000);
     }
     dlg.exec(); }
+    m_plcUri=targetUri;
+    m_activePlc=active;
     connectDevice(targetUri);
 }
 
@@ -3609,6 +3648,8 @@ void MainWindow::installDriverCab(const QString& cabPath, const QString& install
     }
     m_libraryPanel->setProject(m_project);
 
+    emit plcDriverInstalled(dirName);
+    emit plcConnectionsChanged();
     // ── 安装成功 ──────────────────────────────────────────────
     m_consoleEdit->appendPlainText(
         tr("[ Driver ] Installed \"%1\"  →  %2  (%3 files)")
@@ -3620,8 +3661,7 @@ void MainWindow::installDriverCab(const QString& cabPath, const QString& install
     QMessageBox::information(this, tr("Driver Install"),
         tr("Driver \"%1\" installed successfully.\n\n"
                 "Location: %2\n"
-                "Files: %3\n\n"
-                "Reopen Project Settings to use the new driver.")
+                "Files: %3")
         .arg(driverName, installDir).arg(extracted));
 }
 
@@ -3761,7 +3801,7 @@ void MainWindow::setPlcConnState(PlcConnState state)
 
     // URI 仅在已连接时显示
     if (state == PlcConnState::Connected && !m_plcUri.isEmpty()) {
-        m_uriLabel->setText(m_plcUri);
+        m_uriLabel->setText(PlcConnection::displayUri(m_plcUri));
         m_uriLabel->show();
     } else {
         m_uriLabel->hide();
@@ -3778,7 +3818,7 @@ void MainWindow::setPlcConnState(PlcConnState state)
     m_aConnect->setEnabled(!connecting);
     const bool sim = m_plcUri == "SIM://SmartSim";
     m_plcControls->setEnabled(connected && (!sim || (m_smartSimWindow && m_smartSimWindow->programReady())));
-    if (m_aTransfer) m_aTransfer->setEnabled(connected || !m_plcUri.isEmpty());
+    if (m_aTransfer) m_aTransfer->setEnabled(connected);
 
     // 未连接时重置运行状态
     if (state == PlcConnState::Disconnected) {
@@ -3982,13 +4022,14 @@ void MainWindow::connectToPlc()
         int ret = QMessageBox::question(
             this, tr("Disconnect"),
             tr("Disconnect from %1?").arg(
-                m_plcUri.isEmpty() ? "PLC" : m_plcUri),
+                m_plcUri.isEmpty() ? "PLC" : PlcConnection::displayUri(m_plcUri)),
             QMessageBox::Yes | QMessageBox::No);
         if (ret == QMessageBox::Yes) {
             const bool disconnectingSim = (m_plcUri == "SIM://SmartSim");
             if (disconnectingSim && m_smartSimWindow)
                 m_smartSimWindow->close();
             if(m_deviceDebug)m_deviceDebug->disconnectDevice();
+            m_activePlc.clear();
             m_plcUri.clear();updateDebuggerValues({});
             setPlcConnState(PlcConnState::Disconnected);
             setPlcRunState(PlcRunState::Unknown);
@@ -3997,60 +4038,7 @@ void MainWindow::connectToPlc()
         return;
     }
 
-    // 未连接 → 弹出连接对话框
-    QDialog dlg(this);
-    dlg.setWindowTitle(tr("Connect to PLC"));
-    dlg.setFixedWidth(380);
-
-    QFormLayout form(&dlg);
-
-    auto* targetCombo = new QComboBox(&dlg);
-    targetCombo->addItem(tr("SmartSim (PC Simulation)"), "sim");
-    targetCombo->addItem(tr("Custom PLC URI"), "uri");
-    form.addRow("PLC:", targetCombo);
-
-    const QString defaultUri =
-        (!m_plcUri.isEmpty() && m_plcUri != "SIM://SmartSim")
-            ? m_plcUri
-            : QStringLiteral("tcp://localhost:6699");
-    auto* uriEdit = new QLineEdit(defaultUri, &dlg);
-    form.addRow("PLC URI:", uriEdit);
-
-    const int defaultIndex = (m_plcUri == "SIM://SmartSim") ? 0 : 1;
-    targetCombo->setCurrentIndex(defaultIndex);
-    uriEdit->setEnabled(defaultIndex == 1);
-    connect(targetCombo,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            &dlg,
-            [targetCombo, uriEdit](int) {
-        const bool customUri = (targetCombo->currentData().toString() == "uri");
-        uriEdit->setEnabled(customUri);
-        if (customUri)
-            uriEdit->setFocus();
-    });
-
-    QDialogButtonBox btns(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
-                          Qt::Horizontal, &dlg);
-    form.addRow(&btns);
-    connect(&btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(&btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-
-    if (dlg.exec() != QDialog::Accepted) return;
-
-    if (targetCombo->currentData().toString() == "sim") {
-        openSmartSim();
-        return;
-    }
-
-    const QString uri = uriEdit->text().trimmed();
-    if (uri.isEmpty()) return;
-
-    if(!m_project || m_project->isDirty() || DebugSymbols::fingerprint(m_project).isEmpty()){statusBar()->showMessage(tr("Save the current project before connecting"),5000);return;}
-    m_plcUri = uri;
-
-    if(m_smartSimWindow)m_smartSimWindow->close();
-    setPlcConnState(PlcConnState::Connecting);
-    if (!connectDevice(uri)) setPlcConnState(PlcConnState::Disconnected);
+    choosePlc();
 }
 
 bool MainWindow::connectDevice(const QString& uri)
@@ -4059,7 +4047,14 @@ bool MainWindow::connectDevice(const QString& uri)
     UcodeDebug debug;
     if (m_project && m_project->mode == "UCODE")
         debug.load(currentUcodeImage(), m_lastUcodeMap);
-    return m_deviceDebug->connectTo(uri, m_deviceFingerprint, debug);
+    const bool started=m_deviceDebug->connectTo(uri, m_deviceFingerprint, debug);
+    if (started && !m_deviceDebug->isConnected()) setPlcConnState(PlcConnState::Connecting);
+    if (!started) {
+        m_plcUri.clear();
+        m_activePlc.clear();
+        setPlcConnState(PlcConnState::Disconnected);
+    }
+    return started;
 }
 
 // ============================================================

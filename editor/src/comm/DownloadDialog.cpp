@@ -402,7 +402,7 @@ bool DownloadDialog::validateBinary(const QString& path, const QByteArray& data)
 
 void DownloadDialog::setUiBusy(bool busy)
 {
-    m_transportTabs->setEnabled(!busy);
+    m_transportTabs->setEnabled(!busy && !m_targetLocked);
     m_binPathEdit->setEnabled(!busy);
     m_btnClose->setEnabled(!busy);
 }
@@ -455,11 +455,31 @@ void DownloadDialog::onDownloadFailed(const QString& reason)
     QMessageBox::critical(this, tr("Download Failed"), reason);
 }
 
-void DownloadDialog::setTargetUri(const QString& uri) {
-    QUrl url(uri);
-    m_legacy=QUrlQuery(url).queryItemValue("protocol")=="legacy";m_token=QUrlQuery(url).queryItemValue("token").toUtf8();
-    if(url.scheme().compare("tcp",Qt::CaseInsensitive)==0){m_transportTabs->setCurrentIndex(1);m_hostEdit->setText(url.host());m_tcpPortSpin->setValue(url.port(6699));}
-    else if(url.scheme().compare("serial",Qt::CaseInsensitive)==0){m_transportTabs->setCurrentIndex(0);const auto port=url.path().isEmpty()?url.host():url.path();if(m_portCombo->findText(port)<0)m_portCombo->addItem(port);m_portCombo->setCurrentText(port);const auto baud=QUrlQuery(url).queryItemValue("baud");if(!baud.isEmpty())m_baudCombo->setCurrentText(baud);}
+void DownloadDialog::lockTarget()
+{
+    m_targetLocked=true;
+    m_transportTabs->setEnabled(false);
+}
+
+void DownloadDialog::setTargetUri(const QString& uri)
+{
+    const QUrl url(uri);
+    const QUrlQuery query(url);
+    m_legacy=query.queryItemValue("protocol")=="legacy";
+    m_token=query.queryItemValue("token",QUrl::FullyDecoded).toUtf8();
+    if (url.scheme()=="tcp") {
+        m_transportTabs->setCurrentIndex(1);
+        m_hostEdit->setText(url.host());
+        m_tcpPortSpin->setValue(url.port(6699));
+    } else if (url.scheme()=="serial") {
+        m_transportTabs->setCurrentIndex(0);
+        const auto port=url.path().isEmpty() ? url.host() : url.path(QUrl::FullyDecoded);
+        if (m_portCombo->findText(port)<0) m_portCombo->addItem(port);
+        m_portCombo->setCurrentText(port);
+        const int baud=query.hasQueryItem("baud") ? query.queryItemValue("baud").toInt() : 115200;
+        if (m_baudCombo->findData(baud)<0) m_baudCombo->addItem(QString::number(baud),baud);
+        m_baudCombo->setCurrentIndex(m_baudCombo->findData(baud));
+    }
 }
 
 DownloadDialog::~DownloadDialog(){delete m_protocol;m_protocol=nullptr;if(m_transport)m_transport->close();}

@@ -4,6 +4,8 @@
   "mode": "NCC",
   "target_type": "Embedded",
   "mcu": "LPC824M201JDH20",
+  "clock_mhz": 30,
+  "communication": {"transports": ["serial"], "baud_rate": 115200, "baud_rates": [115200]},
   "arch": "ARM Cortex-M0+",
   "flash_total_kb": 32,
   "ram_total_kb": 8,

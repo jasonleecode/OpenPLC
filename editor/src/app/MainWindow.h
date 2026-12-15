@@ -12,6 +12,7 @@
 class QActionGroup;
 class ProjectManager;
 class ProjectEdits;
+struct PlcConnection;
 class DeviceDebugSession;
 class DebugTraceView;
 class QComboBox;
@@ -93,6 +94,13 @@ private:
     void buildProject();     // 编译当前模式的下载镜像
     void openDeployment();
     void downloadProject();  // 下载：打开下载对话框
+    void installPlcDriver();
+    bool editPlc(PlcConnection& profile);
+    void managePlcs();
+    void choosePlc(const QString& selection = {});
+    void setupPlcPreference(QComboBox* selection, QComboBox* driver, QComboBox* target);
+    Q_SIGNAL void plcConnectionsChanged();
+    Q_SIGNAL void plcDriverInstalled(const QString& id);
     void connectToPlc();     // 连接/断开 PLC
 
     // ---- 项目树 ----
@@ -222,7 +230,8 @@ private:
     void requestDeviceControl(const QString& command);
     PlcConnState    m_connState = PlcConnState::Disconnected;
     PlcRunState     m_runState  = PlcRunState::Unknown;
-    QString         m_plcUri;               // e.g. "PYRO://localhost:61131"
+    QString         m_plcUri;
+    QString         m_activePlc;
 
     // 状态栏永久控件
     QLabel* m_projectPath = nullptr;

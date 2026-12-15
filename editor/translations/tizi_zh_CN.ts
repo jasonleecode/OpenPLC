@@ -727,6 +727,9 @@
 </context>
 <context>
     <name>DeviceDebugSession</name>
+    <message><source>Cannot open %1. Check the serial port and permissions.</source><translation>无法打开 %1，请检查串口和访问权限。</translation></message>
+    <message><source>Invalid serial baud rate.</source><translation>串口波特率无效。</translation></message>
+
     <message><source>Connect to a Runtime v2 device first.</source><translation>请先连接 Runtime v2 设备。</translation></message>
 
     <message>
@@ -1151,6 +1154,45 @@ Runtime is stopped; use Run to start.</source>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>Add PLC</source><translation>添加 PLC</translation></message>
+    <message><source>Add PLC...</source><translation>添加 PLC…</translation></message>
+    <message><source>Add a PLC to save its driver and communication settings.</source><translation>添加 PLC 后可保存型号、驱动和通信参数。</translation></message>
+    <message><source>Baud rate (8N1):</source><translation>波特率（8N1）：</translation></message>
+    <message><source>Cannot save PLC connections.</source><translation>无法保存 PLC 连接。</translation></message>
+    <message><source>Choose when connecting</source><translation>连接时选择</translation></message>
+    <message><source>Comment:</source><translation>备注：</translation></message>
+    <message><source>Communication</source><translation>通信方式</translation></message>
+    <message><source>Communication:</source><translation>通信方式：</translation></message>
+    <message><source>Connection name:</source><translation>连接名称：</translation></message>
+    <message><source>Disconnect this PLC before editing or removing it.</source><translation>请先断开此 PLC，再编辑或删除连接。</translation></message>
+    <message><source>Edit PLC</source><translation>编辑 PLC</translation></message>
+    <message><source>Edit...</source><translation>编辑…</translation></message>
+    <message><source>IP address or host:</source><translation>IP 地址或主机名：</translation></message>
+    <message><source>Install a compatible TiZi driver to add this PLC.</source><translation>请安装兼容的 TiZi 驱动后再添加此 PLC。</translation></message>
+    <message><source>Install driver...</source><translation>安装驱动…</translation></message>
+    <message><source>Legacy protocol</source><translation>旧版协议</translation></message>
+    <message><source>Network (TCP/IP)</source><translation>网络（TCP/IP）</translation></message>
+    <message><source>Optional, not saved</source><translation>可选，仅本次会话使用</translation></message>
+    <message><source>PLC Connections</source><translation>PLC 连接管理</translation></message>
+    <message><source>PLC Connections...</source><translation>PLC 连接管理…</translation></message>
+    <message><source>PLC connection:</source><translation>PLC 连接：</translation></message>
+    <message><source>PLC model / driver</source><translation>PLC 型号 / 驱动</translation></message>
+    <message><source>PLC model / driver:</source><translation>PLC 型号 / 驱动：</translation></message>
+    <message><source>PLC settings changed. Reconnect to the target before downloading.</source><translation>PLC 设置已变化，请重新连接目标后再下载。</translation></message>
+    <message><source>Protocol:</source><translation>协议：</translation></message>
+    <message><source>Refresh ports</source><translation>刷新串口</translation></message>
+    <message><source>Remove</source><translation>删除</translation></message>
+    <message><source>Remove PLC</source><translation>删除 PLC</translation></message>
+    <message><source>Remove the saved connection %1?</source><translation>确定删除已保存的连接 %1 吗？</translation></message>
+    <message><source>Save the project to remember a connection on this computer.</source><translation>保存工程后，可在本机记住此工程使用的连接。</translation></message>
+    <message><source>Saved PLC connection %1.</source><translation>已保存 PLC 连接 %1。</translation></message>
+    <message><source>Serial</source><translation>串口</translation></message>
+    <message><source>Serial (RS-232)</source><translation>串口（RS-232）</translation></message>
+    <message><source>Serial port:</source><translation>串口号：</translation></message>
+    <message><source>Session token:</source><translation>会话令牌：</translation></message>
+    <message><source>Settings</source><translation>参数</translation></message>
+    <message><source>TCP port:</source><translation>TCP 端口：</translation></message>
+
     <message><source>State</source><translation>状态</translation></message>
 
     <message><source>Export PLCopen XML...</source><translation>导出 PLCopen XML…</translation></message>
@@ -2214,15 +2256,11 @@ Continue?</source>
         <source>Driver &quot;%1&quot; installed successfully.
 
 Location: %2
-Files: %3
-
-Reopen Project Settings to use the new driver.</source>
+Files: %3</source>
         <translation>驱动“%1”安装成功。
 
 位置：%2
-文件数：%3
-
-重新打开项目设置即可使用新驱动。</translation>
+文件数：%3</translation>
     </message>
     <message>
         <source>Disconnected</source>
@@ -4400,5 +4438,31 @@ Active %6</source><translation>镜像 %1/%2 B · 状态区 %3/%4 B · 源码 %5 
     <message><source>Diagram language mismatch in %1.</source><translation>%1 的图形与所选语言不符。</translation></message>
 
     <message><source>Choose a file other than the current project.</source><translation>请选择当前工程以外的文件。</translation></message>
+</context>
+<context>
+    <name>PlcConnection</name>
+    <message><source>%1 · %2    Image limit: %3</source><translation>%1 · %2    镜像上限：%3</translation></message>
+    <message><source>A PLC named %1 already exists.</source><translation>已存在名为 %1 的 PLC。</translation></message>
+    <message><source>Cannot save PLC connections.</source><translation>无法保存 PLC 连接。</translation></message>
+    <message><source>Chip: %1    Architecture: %2    Clock: %3</source><translation>芯片：%1    架构：%2    主频：%3</translation></message>
+    <message><source>Driver unavailable</source><translation>驱动不可用</translation></message>
+    <message><source>Enter a PLC name other than SmartSim.</source><translation>请输入 PLC 名称，SmartSim 为保留名称。</translation></message>
+    <message><source>Enter a TCP port from 1 to 65535.</source><translation>请输入 1～65535 范围内的 TCP 端口。</translation></message>
+    <message><source>Enter an IP address or host name without a port or URI scheme.</source><translation>请输入 IP 地址或主机名，不要包含端口或协议前缀。</translation></message>
+    <message><source>Install the target driver for %1 first.</source><translation>请先安装目标驱动 %1。</translation></message>
+    <message><source>Not specified</source><translation>未声明</translation></message>
+    <message><source>PLC program flash: %1    PLC RAM: %2</source><translation>PLC 程序区 Flash：%1    PLC 数据区 RAM：%2</translation></message>
+    <message><source>Program partition: %1    Reserved: %2</source><translation>程序分区：%1    预留：%2</translation></message>
+    <message><source>RAM: %1    Flash: %2</source><translation>内存 RAM：%1    Flash：%2</translation></message>
+    <message><source>Runtime flash: %1    Runtime RAM: %2</source><translation>运行时 Flash：%1    运行时 RAM：%2</translation></message>
+    <message><source>Select %1 and a supported build mode in Project Settings before connecting.</source><translation>请在工程设置中选择 %1 及其支持的编译模式后再连接。</translation></message>
+    <message><source>Select a baud rate supported by the driver.</source><translation>请选择驱动支持的波特率。</translation></message>
+    <message><source>Select a communication method supported by the driver.</source><translation>请选择驱动支持的通信方式。</translation></message>
+    <message><source>Select or enter a serial port, e.g. COM3 or /dev/ttyUSB0.</source><translation>请选择或输入串口号，例如 COM3 或 /dev/ttyUSB0。</translation></message>
+    <message><source>UCODE · TiZi    Image limit: %1    State limit: %2</source><translation>UCODE · TiZi    镜像上限：%1    状态区上限：%2</translation></message>
+</context>
+<context>
+    <name>TcpTransport</name>
+    <message><source>PLC connection timed out.</source><translation>PLC 连接超时。</translation></message>
 </context>
 </TS>

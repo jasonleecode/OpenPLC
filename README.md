@@ -87,6 +87,8 @@ cmake --build editor/build --parallel
 # Linux: ./editor/build/TiZi
 ```
 
+Linux 直接运行时使用内嵌窗口图标。要同时安装桌面启动器和图标，可执行 `cmake --install editor/build --prefix "$HOME/.local"`，并确保桌面会话的 `PATH` 包含 `$HOME/.local/bin`。
+
 需要 CMake 3.16+、C11、C++17 和 Qt 6（Widgets、Core、Gui、Xml、Svg、PrintSupport、SerialPort、Network、LinguistTools）。
 
 ### 在 Linux 上运行编辑器生成的程序
@@ -97,7 +99,7 @@ cmake --build runtime/build-host --parallel
 ./runtime/build-host/tizi-runtime --store /tmp/tizi-runtime --port 6699
 ```
 
-编辑器选择 Linux 驱动，构建程序后连接 `tcp://127.0.0.1:6699`，下载并点击 Run。上述命令同时启用 UCODE、NCC 和 XCODE。串口、存储、调试和平台适配见 [Runtime README](runtime/readme.md)。
+在 **PLC → 添加 PLC** 中选择 Linux 驱动，使用 TCP 地址 `127.0.0.1` 和端口 `6699`。构建程序后，按 `Ctrl+D` 选择已保存的连接，下载并点击 Run。也可直接输入 `tcp://127.0.0.1:6699`。详见[安装驱动与配置 PLC 连接](docs/plc-connections.md)。上述命令同时启用 UCODE、NCC 和 XCODE。串口、存储、调试和平台适配见 [Runtime README](runtime/readme.md)。
 
 ### 构建 LPC824 固件（NCC）
 

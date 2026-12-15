@@ -44,6 +44,7 @@ extern "C" {
 #include <QSettings>
 #include <QStandardPaths>
 #include "../src/app/MainWindow.h"
+#include "../src/app/PlcConnection.h"
 #include "../src/core/models/ProjectEdits.h"
 #include "../src/editor/scene/WireRouter.h"
 #include "../src/app/LibraryPanel.h"
@@ -209,6 +210,8 @@ private slots:
     void ucodeMux();
     void smartSimBackends();
     void smartSimConnection();
+    void plcConnections();
+    void plcRuntimeConnections();
     void smartSimRefresh();
     void debugReliability();
     void debugMultipleInstances();
@@ -1917,6 +1920,238 @@ void EditorPersistenceTest::smartSimRefresh()
     QVERIFY(sim->stepProgram());
     QCOMPARE(refreshes.size(), count + 1);
     QCOMPARE(history.last().first().toJsonArray().size(), trace.size() + 1);
+}
+
+void EditorPersistenceTest::plcConnections()
+{
+    QTemporaryDir tmp;
+    const auto file=tmp.filePath("plant.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR)+"/tests/fixtures/ucode_latch_st.tizi",file));
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(file));
+    const auto clean=qScopeGuard([] { for (const auto& p : PlcConnection::all()) p.remove(); });
+    auto* add=w.findChild<QAction*>("addPlcAction");
+    auto* manage=w.findChild<QAction*>("plcConnectionsAction");
+    QVERIFY(add && manage);
+    QTimer::singleShot(0,[] {
+        auto* dlg=QApplication::activeModalWidget();
+        auto* transport=dlg->findChild<QComboBox*>("plcTransport");
+        auto* driver=dlg->findChild<QComboBox*>("plcDriver");
+        auto* hardware=dlg->findChild<QLabel*>("plcHardware");
+        auto* baud=dlg->findChild<QComboBox*>("plcBaud");
+        auto* host=dlg->findChild<QLineEdit*>("plcHost");
+        auto* save=dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+        QCOMPARE(driver->currentData().toString(),QString("linux"));
+        QVERIFY(hardware->text().contains("64 KiB"));
+        QVERIFY(hardware->text().contains("8 KiB"));
+        driver->setCurrentIndex(driver->findData("lpc824"));
+        QCOMPARE(transport->count(),1);
+        QCOMPARE(transport->currentData().toString(),QString("serial"));
+        QVERIFY(baud->isVisible() && !host->isVisible());
+        QCOMPARE(baud->currentData().toInt(),115200);
+        for (auto text : {"Cortex-M0+","30 MHz","32 KiB","4 KiB","16128 B","arm-none-eabi-gcc"})
+            QVERIFY2(hardware->text().contains(text),text);
+        driver->setCurrentIndex(driver->findData("linux"));
+        QVERIFY(host->isVisible() && !baud->isVisible());
+        dlg->findChild<QLineEdit*>("plcName")->setText("Line A");
+        host->setText("192.168.9.999");
+        save->click();
+        QVERIFY(!dlg->findChild<QLabel*>("plcProfileError")->text().isEmpty());
+        host->setText("plc-a.local");
+        dlg->findChild<QSpinBox*>("plcTcpPort")->setValue(12345);
+        save->click();
+    });
+    add->trigger();
+    QCOMPARE(PlcConnection::all().size(),1);
+    auto tcp=PlcConnection::all().first();
+    QCOMPARE(tcp.uri(),QString("tcp://plc-a.local:12345"));
+    QVERIFY(tcp.validationError(w.m_project).isEmpty());
+    auto invalid=tcp;
+    invalid.address="host:1234";
+    QVERIFY(!invalid.validationError().isEmpty());
+    invalid.address="[::1]";
+    QCOMPARE(invalid.uri(),QString("tcp://[::1]:12345"));
+    invalid.port=65536;
+    QVERIFY(!invalid.validationError().isEmpty());
+    invalid=tcp;
+    invalid.driver="missing-driver";
+    QVERIFY(!invalid.validationError().isEmpty());
+    invalid=tcp;
+    invalid.id.clear();
+    invalid.name=" line a ";
+    QVERIFY(!invalid.save().isEmpty());
+    const QString token="test+&=?#% pass";
+    QCOMPARE(PlcConnection::displayUri(tcp.uri(token)),tcp.uri());
+    DownloadDialog download;
+    download.setTargetUri(tcp.uri(token));
+    QCOMPARE(download.m_token,token.toUtf8());
+    QCOMPARE(download.m_hostEdit->text(),tcp.address);
+    QCOMPARE(download.m_tcpPortSpin->value(),tcp.port);
+    download.lockTarget();
+    QVERIFY(!download.m_transportTabs->isEnabled());
+
+    QTimer::singleShot(0,[] {
+        auto* dlg=QApplication::activeModalWidget();
+        dlg->findChild<QLineEdit*>("plcName")->setText("Line B");
+        auto* transport=dlg->findChild<QComboBox*>("plcTransport");
+        transport->setCurrentIndex(transport->findData("serial"));
+        dlg->findChild<QComboBox*>("plcSerialPort")->setEditText("/dev/ttyCustom");
+        auto* baud=dlg->findChild<QComboBox*>("plcBaud");
+        baud->setCurrentIndex(baud->findData(38400));
+        dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+    });
+    add->trigger();
+    QCOMPARE(PlcConnection::all().size(),2);
+    auto serial=PlcConnection::all().last();
+    QCOMPARE(serial.uri(),QString("serial:///dev/ttyCustom?baud=38400"));
+    download.setTargetUri(serial.uri());
+    QCOMPARE(download.m_portCombo->currentText(),serial.address);
+    QCOMPARE(download.m_baudCombo->currentData().toInt(),38400);
+    serial.address="COM12";
+    serial.legacy=true;
+    download.setTargetUri(serial.uri());
+    QCOMPARE(download.m_portCombo->currentText(),QString("COM12"));
+    QVERIFY(download.m_legacy);
+    serial.driver="lpc824";
+    serial.baud=115200;
+    QVERIFY(!serial.validationError(w.m_project).isEmpty());
+    QVERIFY(serial.save().isEmpty());
+
+    w.openProjectProperties();
+    auto* selection=w.findChild<QComboBox*>("projectPlcConnection");
+    QVERIFY(selection && selection->isEnabled());
+    selection->setCurrentIndex(selection->findData(tcp.id));
+    emit selection->activated(selection->currentIndex());
+    QCOMPARE(PlcConnection::preferred(w.m_project),tcp.id);
+    QVERIFY(!w.m_project->isDirty());
+    QTimer::singleShot(0,[&] {
+        auto* dlg=QApplication::activeModalWidget();
+        auto* combo=dlg->findChild<QComboBox*>("plcTarget");
+        QCOMPARE(combo->currentData().toString(),tcp.id);
+        combo->setCurrentIndex(combo->findData(serial.id));
+        auto* buttons=dlg->findChild<QDialogButtonBox*>();
+        QVERIFY(!buttons->button(QDialogButtonBox::Ok)->isEnabled());
+        buttons->button(QDialogButtonBox::Cancel)->click();
+    });
+    w.m_aConnect->trigger();
+    QCOMPARE(w.m_connState,PlcConnState::Disconnected);
+    QTimer::singleShot(0,[] {
+        auto* manager=QApplication::activeModalWidget();
+        QTimer::singleShot(0,[] {
+            auto* dlg=QApplication::activeModalWidget();
+            dlg->findChild<QLineEdit*>("plcName")->setText("Line A renamed");
+            dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+        });
+        manager->findChild<QPushButton*>("plcEdit")->click();
+        auto* table=manager->findChild<QTableWidget*>("plcList");
+        QCOMPARE(table->item(table->currentRow(),0)->text(),QString("Line A renamed"));
+        chooseMessage(QMessageBox::Yes);
+        manager->findChild<QPushButton*>("plcRemove")->click();
+        QCOMPARE(table->rowCount(),1);
+        manager->close();
+    });
+    manage->trigger();
+    QVERIFY(PlcConnection::preferred(w.m_project).isEmpty());
+    QCOMPARE(selection->count(),3);
+    selection->setCurrentIndex(selection->findData(serial.id));
+    emit selection->activated(selection->currentIndex());
+    QCOMPARE(selection->currentData().toString(),serial.id);
+    QCOMPARE(PlcConnection::preferred(w.m_project),serial.id);
+    QCOMPARE(w.m_project->driver,QString("lpc824"));
+    QCOMPARE(w.m_project->targetType,QString("Embedded"));
+    QCOMPARE(w.m_project->mode,QString("NCC"));
+    QVERIFY(w.m_project->isDirty());
+    QVERIFY(!read(file).contains("COM12"));
+}
+
+void EditorPersistenceTest::plcRuntimeConnections()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("Linux Runtime and pseudo-terminal integration");
+#else
+    const auto binary=qEnvironmentVariable("TIZI_RUNTIME_BIN");
+    if (binary.isEmpty()) QSKIP("Set TIZI_RUNTIME_BIN for PLC connection integration");
+    QTemporaryDir tmp;
+    const auto file=tmp.filePath("station.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR)+"/tests/fixtures/ucode_latch_st.tizi",file));
+    const auto clean=qScopeGuard([] { for (const auto& p : PlcConnection::all()) p.remove(); });
+    QProcess bridge, runtime;
+    const auto stop=qScopeGuard([&] {
+        for (auto* process : {&runtime,&bridge}) {
+            process->terminate();
+            process->waitForFinished(3000);
+        }
+    });
+    // Couple two actual serial endpoints without accessing any physical port.
+    bridge.start("python3",{"-uc",R"PY(
+import os, select, tty
+a,b=os.openpty()
+c,d=os.openpty()
+tty.setraw(b)
+tty.setraw(d)
+print(os.ttyname(b),os.ttyname(d))
+while True:
+    for fd in select.select([a,c],[],[])[0]:
+        os.write(c if fd==a else a,os.read(fd,4096))
+)PY"});
+    QVERIFY(bridge.waitForReadyRead(3000));
+    const auto ports=QString::fromUtf8(bridge.readLine()).trimmed().split(' ');
+    QCOMPARE(ports.size(),2);
+    const QString token="LineA+&%23?=";
+    auto env=QProcessEnvironment::systemEnvironment();
+    env.insert("TIZI_ACCESS_TOKEN",token);
+    runtime.setProcessEnvironment(env);
+    runtime.start(binary,{"--port","0","--serial",ports.first(),"--baud","38400","--store",tmp.path()});
+    QVERIFY2(runtime.waitForReadyRead(5000),runtime.readAllStandardError().constData());
+    const auto addr=QRegularExpression("127.0.0.1:([0-9]+)").match(QString::fromUtf8(runtime.readAllStandardOutput()));
+    QVERIFY(addr.hasMatch());
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(file));
+    for (const auto& method : {QString("tcp"),QString("serial")}) {
+        PlcConnection p;
+        p.name=method+" test";
+        p.driver="linux";
+        p.transport=method;
+        p.address=method=="tcp" ? "127.0.0.1" : ports.last();
+        p.port=addr.captured(1).toInt();
+        p.baud=38400;
+        QVERIFY(p.save().isEmpty());
+        QTimer::singleShot(0,[&] {
+            auto* dlg=QApplication::activeModalWidget();
+            auto* combo=dlg->findChild<QComboBox*>("plcTarget");
+            combo->setCurrentIndex(combo->findData(p.id));
+            dlg->findChild<QLineEdit*>("plcSessionToken")->setText(token);
+            dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        w.m_aConnect->trigger();
+        QCOMPARE(w.m_connState,PlcConnState::Connecting);
+        QVERIFY(!w.m_aConnect->isEnabled() && !w.m_aTransfer->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(w.m_deviceDebug->isConnected(),6000);
+        QCOMPARE(w.m_connState,PlcConnState::Connected);
+        QCOMPARE(w.m_uriLabel->text(),p.uri());
+        QCOMPARE(PlcConnection::preferred(w.m_project),p.id);
+        QVERIFY(!QSettings().value("plc/connections/"+p.id).toMap().contains("token"));
+        QTimer::singleShot(0,[&] {
+            auto* download=qobject_cast<DownloadDialog*>(QApplication::activeModalWidget());
+            QVERIFY(download);
+            QTimer::singleShot(2000,download,&QDialog::reject);
+            QVERIFY(!download->m_transportTabs->isEnabled());
+            QCOMPARE(download->m_token,token.toUtf8());
+            if (method=="serial") {
+                QCOMPARE(download->m_portCombo->currentText(),p.address);
+                QCOMPARE(download->m_baudCombo->currentData().toInt(),p.baud);
+            }
+            download->reject();
+        });
+        w.downloadProject();
+        QTRY_VERIFY_WITH_TIMEOUT(w.m_deviceDebug->isConnected(),6000);
+        QCOMPARE(w.m_activePlc,p.id);
+        chooseMessage(QMessageBox::Yes);
+        w.m_aConnect->trigger();
+        QCOMPARE(w.m_connState,PlcConnState::Disconnected);
+        QVERIFY(w.m_plcUri.isEmpty());
+    }
+#endif
 }
 
 void EditorPersistenceTest::smartSimConnection()

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TiZi PLC Editor
+Name[zh_CN]=TiZi PLC 编辑器
+Exec=TiZi
+Icon=org.openplcx.TiZi
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=TiZi PLC Editor

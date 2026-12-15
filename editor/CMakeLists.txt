@@ -68,6 +68,8 @@ set(PROJECT_SOURCES
     src/app/MainWindow.cpp
     src/app/DebugTools.cpp
     src/app/ProjectTools.cpp
+    src/app/PlcConnection.cpp
+    src/app/PlcConnectionDialogs.cpp
     src/app/DeploymentDialog.cpp
     src/app/MainWindow.h
     src/app/ProjectManager.cpp
@@ -227,11 +229,18 @@ endif()
 # 7. 安装部署 (可选)
 # ==========================================
 install(FILES ../runtime/include/tizi_firmware.def ../tools/tizi_resource.py ../tools/tizi_ucode.py ../tools/tizi_link.py ../tools/tizi_ir.py ../tools/tizi_image.py ../tools/tizi_values.py ../tools/tizi_control.py DESTINATION bin/ucode)
+install(DIRECTORY tests/drivers/linux tests/drivers/lpc824 tests/drivers/macos DESTINATION bin/drivers)
 install(TARGETS TiZi
     BUNDLE DESTINATION .
     LIBRARY DESTINATION lib
     RUNTIME DESTINATION bin
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(FILES resources/org.openplcx.TiZi.desktop DESTINATION share/applications)
+    install(FILES resources/images/tizi.svg DESTINATION share/icons/hicolor/scalable/apps
+            RENAME org.openplcx.TiZi.svg)
+endif()
 
 option(TIZI_BUILD_TESTS "Build editor persistence regression tests" OFF)
 if(TIZI_BUILD_TESTS)

@@ -15,6 +15,8 @@ public:
 
     void setHost(const QString& host);
     void setPort(int port);
+    void openAsync();
+    Q_SIGNAL void connected();
 
     bool    open()                        override;
     void    close()                       override;

@@ -42,6 +42,7 @@ void DeviceDebugSession::disconnectDevice()
     if (m_transport) m_transport->close();
     delete m_transport;
     m_transport = nullptr;
+    m_uri.clear();
     m_connected = m_symbolic = false;
     m_ucodeActive = m_mismatch = m_discardCapture = false;
     m_ucode = {};
@@ -76,7 +77,7 @@ void DeviceDebugSession::fail(const QString& error)
 }
 bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expectedBuild, const UcodeDebug& ucode)
 {
-    disconnectDevice();
+    if (m_transport) disconnectDevice();
     m_uri = uri;
     m_expectedBuild = expectedBuild;
     m_ucode = ucode;
@@ -90,24 +91,30 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
     }
     else if (scheme == "serial") {
         auto* serial = new SerialTransport(this);
-        const auto path = url.path().isEmpty() ? url.host() : url.path();
+        const auto path = url.path().isEmpty() ? url.host() : url.path(QUrl::FullyDecoded);
         if (path.isEmpty()) {
             delete serial;
             emit errorOccurred("Serial URI requires a port");
             return false;
         }
         serial->setPort(path);
-        bool ok;
-        const int baud = QUrlQuery(url).queryItemValue("baud").toInt(&ok);
-        serial->setBaudRate(ok ? baud : 115200);
+        const auto query=QUrlQuery(url);
+        const int baud=query.hasQueryItem("baud") ? query.queryItemValue("baud").toInt() : 115200;
+        if (baud<=0) {
+            delete serial;
+            emit errorOccurred(tr("Invalid serial baud rate."));
+            return false;
+        }
+        serial->setBaudRate(baud);
         m_transport = serial;
     }
     else {
         emit errorOccurred("Use tcp://host:port or serial:///dev/ttyUSB0?baud=115200");
         return false;
     }
-    if (!m_transport->open()) {
-        fail("Cannot open target transport");
+    auto* tcp=qobject_cast<TcpTransport*>(m_transport);
+    if (!tcp && !m_transport->open()) {
+        fail(tr("Cannot open %1. Check the serial port and permissions.").arg(m_transport->displayName()));
         return false;
     }
     connect(m_transport, &IPlcTransport::errorOccurred, this, [this, generation=m_generation](const QString& e){
@@ -117,7 +124,7 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
     });
     m_protocol = new PlcProtocol(m_transport, this);
     if (QUrlQuery(url).queryItemValue("protocol") !=
-        "legacy") m_protocol->enableV2(QUrlQuery(url).queryItemValue("token").toUtf8());
+        "legacy") m_protocol->enableV2(QUrlQuery(url).queryItemValue("token",QUrl::FullyDecoded).toUtf8());
     connect(m_protocol, &PlcProtocol::commandResponse, this, &DeviceDebugSession::response);
     connect(m_protocol, &PlcProtocol::commandFailed, this, [this](uint8_t cmd, const QString& error){
         if (cmd >= TZ_DEPLOY_INFO && cmd <= TZ_DEPLOY_HISTORY) {
@@ -186,7 +193,10 @@ bool DeviceDebugSession::connectTo(const QString& uri, const QByteArray& expecte
             if(m_generation==generation)fail(error);
         });
     });
-    m_protocol->sendPing();
+    if (tcp) {
+        connect(tcp,&TcpTransport::connected,m_protocol,&PlcProtocol::sendPing);
+        tcp->openAsync();
+    } else m_protocol->sendPing();
     return true;
 }
 void DeviceDebugSession::deploymentRequest(quint8 cmd, const QByteArray& bytes)

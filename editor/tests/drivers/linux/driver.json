@@ -7,6 +7,7 @@
     "XCODE"
   ],
   "target_type": "Linux",
+  "communication": {"transports": ["tcp", "serial"], "tcp_port": 6699, "baud_rate": 115200, "baud_rates": [9600, 19200, 38400, 57600, 115200]},
   "arch": "x86_64",
   "compiler": {
     "ucode": {

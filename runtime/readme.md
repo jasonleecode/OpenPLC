@@ -98,7 +98,7 @@ make -C runtime user
 
 启用 UCODE 后可使用[第六批部署服务](../docs/ucode-batch-6.md)，包括上传、双槽更新、在线迁移及故障查询。
 
-协议、能力、状态、错误码及硬件验收表见 [Runtime v2 协议与验收](../docs/runtime-v2.md)。旧设备仅在编辑器 URI 显式添加 `protocol=legacy` 时使用旧 CRC8/ACK 协议，不自动降级。
+协议、能力、状态、错误码及硬件验收表见 [Runtime v2 协议与验收](../docs/runtime-v2.md)。旧设备仅在 PLC 连接设置选择旧版协议或在编辑器 URI 显式添加 `protocol=legacy` 时使用旧 CRC8/ACK 协议，不自动降级。
 
 ```sh
 ctest --test-dir runtime/build-host --output-on-failure

@@ -6,6 +6,7 @@
     "XCODE"
   ],
   "target_type": "Mac",
+  "communication": {"transports": ["tcp", "serial"], "tcp_port": 6699, "baud_rate": 115200},
   "arch": "universal",
   "compiler": {
     "ncc": {

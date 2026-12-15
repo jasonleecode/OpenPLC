@@ -3,6 +3,7 @@
         <file alias="conf/library.xml">../src/conf/library.xml</file>
         <file>light_theme.qss</file>
         <file>dark_theme.qss</file>
+        <file>images/tizi.svg</file>
         <file>images/tab_close_light.svg</file>
         <file>images/tab_close_dark.svg</file>
         <file>images/about_brz_logo.png</file>

@@ -39,6 +39,7 @@ public:
     ~DownloadDialog() override;
     // 预填充 binary 路径（如果编译器输出已知路径可传入）
     void setTargetUri(const QString& uri);
+    void lockTarget();
     void setBinaryPath(const QString& path, const QByteArray& expectedSha256 = {});
     void setUcodeTarget(UcodeTarget target) { m_ucodeTarget = target; }
     void setImageLimit(quint64 bytes) { m_imageLimit = bytes; }
@@ -46,6 +47,7 @@ public:
 
 private:
     bool m_legacy=false;
+    bool m_targetLocked=false;
     QByteArray m_token;
     QString m_buildPath;
     QByteArray m_expectedSha256;

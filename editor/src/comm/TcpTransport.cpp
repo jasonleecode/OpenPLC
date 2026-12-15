@@ -1,4 +1,5 @@
 #include "TcpTransport.h"
+#include <QTimer>
 
 TcpTransport::TcpTransport(QObject* parent)
     : IPlcTransport(parent)
@@ -21,6 +22,19 @@ TcpTransport::~TcpTransport()
 
 void TcpTransport::setHost(const QString& host) { m_host = host; }
 void TcpTransport::setPort(int port)             { m_port = port; }
+
+void TcpTransport::openAsync()
+{
+    connect(m_socket,&QTcpSocket::connected,this,&TcpTransport::connected);
+    m_socket->connectToHost(m_host,static_cast<quint16>(m_port));
+    QTimer::singleShot(5000,this,[this] {
+        const auto state=m_socket->state();
+        if (state==QAbstractSocket::ConnectingState || state==QAbstractSocket::HostLookupState) {
+            m_socket->abort();
+            emit errorOccurred(tr("PLC connection timed out."));
+        }
+    });
+}
 
 bool TcpTransport::open()
 {
