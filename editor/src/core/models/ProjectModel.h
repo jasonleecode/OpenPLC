@@ -52,6 +52,7 @@ public:
 
     // XML 存档/读档
     bool saveToFile(const QString& path);
+    bool exportPlcOpen(const QString& path);
     bool loadFromFile(const QString& path);
     QString errorString() const { return m_error; }
 
@@ -73,7 +74,7 @@ private:
     // PLCopen XML 格式（Beremiz 兼容）导入
     bool loadPlcOpenXml(const QDomDocument& doc, const QString& path);
     // PLCopen XML 格式保存（Beremiz 兼容）
-    bool savePlcOpen(const QString& path);
+    bool savePlcOpen(const QString& path, bool exchange = false);
     // TiZi 自有格式保存
     bool saveTiZiNative(const QString& path);
 };

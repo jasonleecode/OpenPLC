@@ -1,6 +1,7 @@
 #pragma once
 #include <QList>
 #include <QMap>
+#include <QHash>
 #include <QRectF>
 
 class QGraphicsItem;
@@ -23,4 +24,8 @@ private:
         bool block;
     };
     QList<Obstacle> m_obstacles;
+    QHash<QPair<int,int>,QList<int>> m_cells;
+    QHash<int,int> m_indices;
+    QList<int> m_large;
+    QList<int> candidates(QRectF area, int start, int end) const;
 };

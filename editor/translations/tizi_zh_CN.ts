@@ -1151,6 +1151,36 @@ Runtime is stopped; use Run to start.</source>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>State</source><translation>状态</translation></message>
+
+    <message><source>Export PLCopen XML...</source><translation>导出 PLCopen XML…</translation></message>
+    <message><source>Import variables from CSV...</source><translation>从 CSV 导入变量…</translation></message>
+    <message><source>Export variables to CSV...</source><translation>将变量导出为 CSV…</translation></message>
+    <message><source>Find and replace in project...</source><translation>项目查找与替换…</translation></message>
+    <message><source>Rename symbol...</source><translation>重命名符号…</translation></message>
+    <message><source>Networks...</source><translation>网络列表…</translation></message>
+    <message><source>Find and replace in project</source><translation>项目查找与替换</translation></message>
+    <message><source>Replace with</source><translation>替换为</translation></message>
+    <message><source>Match case</source><translation>区分大小写</translation></message>
+    <message><source>Whole words</source><translation>全词匹配</translation></message>
+    <message><source>Literal search in code, expressions, initial values and comments. Use F2 to rename declarations and references.</source><translation>在代码、表达式、初始值和注释中按文本查找。按 F2 可同步重命名声明及引用。</translation></message>
+    <message><source>Go to</source><translation>定位</translation></message>
+    <message><source>Replace all</source><translation>全部替换</translation></message>
+    <message><source>%1 matches</source><translation>找到 %1 处匹配</translation></message>
+    <message><source>Replace %1 matches? This clears undo history in changed editors.</source><translation>替换全部 %1 处匹配吗？被修改的编辑器将清空撤销历史。</translation></message>
+    <message><source>Rename symbol</source><translation>重命名符号</translation></message>
+    <message><source>Symbol</source><translation>符号</translation></message>
+    <message><source>New name</source><translation>新名称</translation></message>
+    <message><source>Updates references and clears undo history in changed editors.</source><translation>此操作将同步更新引用，并清空被修改编辑器的撤销历史。</translation></message>
+    <message><source>Open an LD or FBD diagram with networks first.</source><translation>请先打开含有网络的 LD 或 FBD 图。</translation></message>
+    <message><source>Network %1 — %2</source><translation>网络 %1 — %2</translation></message>
+    <message><source>Networks</source><translation>网络列表</translation></message>
+    <message><source>Select a network to edit</source><translation>选择要编辑的网络</translation></message>
+    <message><source>Add or update %1 variables by POU and name?</source><translation>按 POU 和变量名新增或更新 %1 个变量吗？</translation></message>
+    <message><source>Could not export PLCopen XML to %1.</source><translation>无法将 PLCopen XML 导出到 %1。</translation></message>
+    <message><source>Choose a different file from the open project.</source><translation>请选择当前工程以外的文件。</translation></message>
+    <message><source>Completed %1</source><translation>已完成 %1</translation></message>
+
     <message><source>UCODE deployment and diagnostics…</source><translation>UCODE 部署与诊断…</translation></message>
     <message><source>Online change</source><translation>在线修改</translation></message>
     <message><source>Migrate matching variables to the new SmartSim program?</source><translation>将匹配的变量迁移到新的 SmartSim 程序吗？</translation></message>
@@ -2639,6 +2669,12 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>PlcOpenViewer</name>
+    <message><source>Edit network %1 comment…</source><translation>编辑网络 %1 注释…</translation></message>
+
+    <message><source>Edit network comment</source><translation>编辑网络注释</translation></message>
+    <message><source>Network %1</source><translation>网络 %1</translation></message>
+    <message><source>Network comment</source><translation>网络注释</translation></message>
+
     <message>
         <source>Diagram is read-only. Original content preserved. %1</source>
         <translation>图形只读，已保留原文。%1</translation>
@@ -4343,5 +4379,26 @@ Active %6</source><translation>镜像 %1/%2 B · 状态区 %3/%4 B · 源码 %5 
     <message><source>Activate previous version %1?</source><translation>确定启用上一版本 %1 吗？</translation></message>
     <message><source>%1 · scan %2 · fault %3 · PC %4 · %5</source><translation>%1 · 扫描 %2 · 故障 %3 · PC %4 · %5</translation></message>
     <message><source>Build a saved UCODE project to deploy changes.</source><translation>请构建已保存的 UCODE 工程后再部署。</translation></message>
+</context>
+<context>
+    <name>ProjectEdits</name>
+    <message><source>Declaration</source><translation>声明</translation></message>
+
+    <message><source>Invalid diagram in %1.</source><translation>%1 中的图形无效。</translation></message>
+    <message><source>Description</source><translation>描述</translation></message>
+    <message><source>Expected a UTF-8 CSV file.</source><translation>请选择 UTF-8 编码的 CSV 文件。</translation></message>
+    <message><source>Invalid CSV quoting.</source><translation>CSV 引号格式无效。</translation></message>
+    <message><source>Expected CSV header %1.</source><translation>CSV 表头应为 %1。</translation></message>
+    <message><source>Invalid CSV record %1.</source><translation>CSV 第 %1 条记录无效。</translation></message>
+    <message><source>Invalid or duplicate variable in record %1 (%2).</source><translation>第 %1 条记录的变量无效或重复（%2）。</translation></message>
+    <message><source>Invalid or reserved IEC identifier %1.</source><translation>IEC 标识符 %1 无效或为保留字。</translation></message>
+    <message><source>Name already in use: %1</source><translation>名称已被使用：%1</translation></message>
+    <message><source>Unknown variable %1.</source><translation>未知变量 %1。</translation></message>
+</context>
+<context>
+    <name>ProjectModel</name>
+    <message><source>Diagram language mismatch in %1.</source><translation>%1 的图形与所选语言不符。</translation></message>
+
+    <message><source>Choose a file other than the current project.</source><translation>请选择当前工程以外的文件。</translation></message>
 </context>
 </TS>

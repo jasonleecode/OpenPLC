@@ -1,5 +1,7 @@
 # 代码整理清单复核
 
+> 历史快照。2026-12-15 已重新核对画布、用户功能块、类型编辑、调度及驱动安装。现行状态见[第七批复核](todo.md#第七批复核--2026-12-15)。下方结果保留用于追溯原始问题。
+
 日期：2026-10-29；基线：04f28a1。本文件替代旧的“六个文件可无争议删除”结论。功能排序见 [todo.md](todo.md)，证据见 [architectural-review.md](architectural-review.md)。
 
 2026-10-30 更新：ProjectManager 的未保存确认/错误传播、ProjectModel 与图形保存一致性已完成 P0 修复。图形序列化已提取至 `editor/src/editor/scene/PlcOpenSerialization.cpp`，验证见 [回归记录](../docs/editor-persistence.md)；下表其余结构整理建议仍保留。

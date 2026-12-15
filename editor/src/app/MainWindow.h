@@ -11,6 +11,7 @@
 
 class QActionGroup;
 class ProjectManager;
+class ProjectEdits;
 class DeviceDebugSession;
 class DebugTraceView;
 class QComboBox;
@@ -81,6 +82,12 @@ private:
     void saveProject();
     void saveProjectAs();
     void invalidateBuild();
+    void projectSearch();
+    void renameSymbol(PouModel* selected=nullptr);
+    void editNetwork();
+    void exchangeFile(bool csv, bool importing);
+    void applyProjectEdits(ProjectEdits& edits);
+    Q_SIGNAL void declarationsRefreshed();
     bool cleanBuild();
     bool clearBuildFiles(const QString& dir);
     void buildProject();     // 编译当前模式的下载镜像

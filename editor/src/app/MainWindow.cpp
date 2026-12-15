@@ -343,18 +343,21 @@ void MainWindow::setupMenuBar()
     fileMenu->addAction(QT_TR_NOOP("Save"),           this, &MainWindow::saveProject);
     fileMenu->addAction(QT_TR_NOOP("Save As..."),     this, &MainWindow::saveProjectAs);
     fileMenu->addSeparator();
+    fileMenu->addAction(QT_TR_NOOP("Export PLCopen XML..."), this, [this]{ exchangeFile(false, false); });
+    fileMenu->addAction(QT_TR_NOOP("Import variables from CSV..."), this, [this]{ exchangeFile(true, true); });
+    fileMenu->addAction(QT_TR_NOOP("Export variables to CSV..."), this, [this]{ exchangeFile(true, false); });
+    fileMenu->addSeparator();
     fileMenu->addAction(QIcon(":/images/Properties.png"),
                         QT_TR_NOOP("Project Settings..."), this, &MainWindow::openProjectProperties);
     fileMenu->addSeparator();
     fileMenu->addAction(QT_TR_NOOP("Exit"), this, &QWidget::close);
 
     QMenu* editMenu = menuBar()->addMenu(QT_TR_NOOP("Edit(&E)"));
-    editMenu->addAction(makeLdIcon("undo"),  QT_TR_NOOP("Undo"),  this, []{
-        if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->undo();
-    }, QKeySequence::Undo);
-    editMenu->addAction(makeLdIcon("redo"),  QT_TR_NOOP("Redo"),  this, []{
-        if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->redo();
-    }, QKeySequence::Redo);
+    // Register each shortcut once. Menu and toolbar share the active scene stack.
+    editMenu->addAction(makeLdIcon("undo"), QT_TR_NOOP("Undo"), QKeySequence::Undo,
+                        this, [this]{ m_aUndo->trigger(); });
+    editMenu->addAction(makeLdIcon("redo"), QT_TR_NOOP("Redo"), QKeySequence::Redo,
+                        this, [this]{ m_aRedo->trigger(); });
     editMenu->addSeparator();
     editMenu->addAction(makeLdIcon("cut"),   QT_TR_NOOP("Cut"),   this, []{
         if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->cut();
@@ -365,6 +368,10 @@ void MainWindow::setupMenuBar()
     editMenu->addAction(makeLdIcon("paste"), QT_TR_NOOP("Paste"), this, []{
         if (auto* w = qobject_cast<QPlainTextEdit*>(QApplication::focusWidget())) w->paste();
     }, QKeySequence::Paste);
+    editMenu->addSeparator();
+    editMenu->addAction(QT_TR_NOOP("Find and replace in project..."), QKeySequence("Ctrl+Shift+F"), this, &MainWindow::projectSearch);
+    editMenu->addAction(QT_TR_NOOP("Rename symbol..."), QKeySequence(Qt::Key_F2), this, [this]{ renameSymbol(); });
+    editMenu->addAction(QT_TR_NOOP("Networks..."), this, &MainWindow::editNetwork);
 
     // ── PLC 菜单 ─────────────────────────────────────────────
     QMenu* plcMenu = menuBar()->addMenu(QT_TR_NOOP("PLC(&P)"));
@@ -842,8 +849,6 @@ void MainWindow::setupToolBar()
     // ══════════════════════════════════════════════════════════
     m_aUndo = tb->addAction(makeLdIcon("undo"), QT_TR_NOOP("Undo  [Ctrl+Z]"));
     m_aRedo = tb->addAction(makeLdIcon("redo"), QT_TR_NOOP("Redo  [Ctrl+Y]"));
-    m_aUndo->setShortcut(QKeySequence::Undo);
-    m_aRedo->setShortcut(QKeySequence::Redo);
     m_aUndo->setEnabled(false);
     m_aRedo->setEnabled(false);
     // 优先委托图形场景 undo stack，无场景时转发给聚焦的文本控件
@@ -1471,8 +1476,12 @@ void MainWindow::onTreeContextMenu(const QPoint& pos)
 {
     QMenu menu(this);
     QAction* addAct = menu.addAction(tr("Add POU..."));
-    if (menu.exec(m_projectTree->viewport()->mapToGlobal(pos)) != addAct)
-        return;
+    auto* item=m_projectTree->itemAt(pos);
+    auto* selected=item ? static_cast<PouModel*>(item->data(0,Qt::UserRole).value<void*>()) : nullptr;
+    auto* rename=selected ? menu.addAction(tr("Rename symbol...")) : nullptr;
+    auto* action=menu.exec(m_projectTree->viewport()->mapToGlobal(pos));
+    if (action && action==rename) renameSymbol(selected);
+    if (action!=addAct) return;
 
     // 对话框：输入名称 / 选择类型 / 选择语言
     QDialog dlg(this);
@@ -2385,6 +2394,7 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
             fillRow(i, pou->variables[i]);
     };
     reload();
+    connect(this, &MainWindow::declarationsRefreshed, table, reload);
     if (editor) connect(editor, &LibraryTextEdit::declarationsChanged, table, reload);
     if (auto* scene = m_sceneMap.value(pou))
         connect(scene, &LadderScene::declarationsChanged, table, reload);
@@ -3714,6 +3724,13 @@ void MainWindow::setupStatusBar()
     setPlcConnState(PlcConnState::Disconnected);
     setPlcRunState(PlcRunState::Unknown);
     connect(&UiLanguage::instance(), &UiLanguage::changed, this, [this] {
+        if (auto* root = m_projectTree->topLevelItem(0)) {
+            for (int i=0; i<root->childCount(); ++i)
+                if (root->child(i)->data(0,Qt::UserRole).toString()=="fb-group")
+                    root->child(i)->setText(0,tr("Function Blocks"));
+        }
+        if (m_projPropSubWin && m_project)
+            m_projPropSubWin->setWindowTitle(tr("Project — %1").arg(m_project->projectName));
         updateConnectionText();
         setPlcRunState(m_runState);
         for (auto* button : findChildren<QPushButton*>())

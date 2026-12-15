@@ -183,12 +183,16 @@ void PlcOpenViewer::drawBackground(QPainter* painter, const QRectF& rect)
     painter->fillRect(rect, bg);
 
     painter->setPen(QPen(dotColor, 1.0));
-    const int dot = GridSize;
-    int fx = (int)rect.left()  - ((int)rect.left()  % dot);
-    int fy = (int)rect.top()   - ((int)rect.top()   % dot);
-    for (int x = fx; x <= (int)rect.right();  x += dot)
-        for (int y = fy; y <= (int)rect.bottom(); y += dot)
-            painter->drawPoint(x, y);
+    const auto pixels = qMax(.0001, qAbs(painter->worldTransform().m11()));
+    qreal dot = GridSize;
+    while (dot*pixels < 5) dot *= 2;
+    const auto x0 = qFloor(rect.left()/dot)*dot, y0 = qFloor(rect.top()/dot)*dot;
+    QList<QPointF> row;
+    for (qreal x=x0; x<=rect.right(); x+=dot) row.append({x,y0});
+    for (qreal y=y0; y<=rect.bottom(); y+=dot) {
+        for (auto& point : row) point.setY(y);
+        painter->drawPoints(row.constData(),row.size());
+    }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -234,6 +238,8 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
     // 先清理连接表（wire 指针即将因 clear() 失效）
     m_wireTimer->stop();
     m_connections.clear();
+    m_networkNotes.clear();
+    m_networksDirty = true;
     m_importedTags.clear();
     m_undoStack->clear();
     m_tempWire = nullptr;
@@ -271,6 +277,7 @@ void PlcOpenViewer::loadFromXmlString(const QString& xmlBody)
         return;
     }
 
+    readNetworkNotes(body);
     // Reserve IDs of unrendered nodes too: new items must not overwrite them.
     QSet<int> ids;
     for (auto e = body.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {
@@ -799,6 +806,12 @@ void PlcOpenViewer::updateAllWires(int movedId)
 {
     if (m_updatingWires) return;
     m_updatingWires = true;
+    // Labels live in the foreground outside item bounds. Invalidate them
+    // together when a move, addition or removal can change network numbering.
+    if (!m_networksDirty && !m_networks.isEmpty()) {
+        for (auto* view : views()) view->viewport()->update();
+    }
+    m_networksDirty = true;
     if (movedId < 0) {
         QHash<QString, int> calls;
         QList<FunctionBlockItem*> blocks;
@@ -810,11 +823,13 @@ void PlcOpenViewer::updateAllWires(int movedId)
         }
         for (auto* block : blocks) block->setSharedInstance(calls.value(block->instanceName().toUpper()) > 1);
     }
+    m_connectedInputs.clear();
     const WireRouter router(m_items);
     auto* moved = m_items.value(movedId);
     const auto affected = moved ? moved->sceneBoundingRect().adjusted(-15,-15,15,15) : QRectF();
     for (auto& c : m_connections) {
         if (!c.wire || c.wire->scene() != this) continue;
+        m_connectedInputs.insert(c.dstId);
         if (moved && c.srcId != movedId && c.dstId != movedId && !c.detoured &&
             !c.wire->sceneBoundingRect().intersects(affected)) continue;
         // A drag is only a preview until released (or cancelled).
@@ -1076,6 +1091,7 @@ PlcOpenViewer::WireHit PlcOpenViewer::hitWire(const QPointF& pos) const
         for (int i = 0; i < m_connections.size(); ++i) {
             auto* wire = m_connections[i].wire;
             if (!wire || wire->scene() != this || wire->isSelected() != selected) continue;
+            if (!wire->sceneBoundingRect().adjusted(-nearest,-nearest,nearest,nearest).contains(pos)) continue;
             const auto points = WireGeometry::points(wire->path());
             if (selected) for (int j = 0; j < points.size(); ++j) {
                 const auto d = QLineF(pos, points[j]).length();
@@ -1359,6 +1375,18 @@ void PlcOpenViewer::startRung(int id)
 void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 {
     if (m_mode == Mode_AddWire || m_wireDrag.connection >= 0) { event->accept(); return; }
+    if (!m_readOnly && !isSfc() && sceneTolerance(1) <= 1./.32) {
+        const auto& list = networks();
+        for (int i=0; i<list.size(); ++i) {
+            if (!list[i].label.contains(event->scenePos())) continue;
+            if (auto* top=itemAt(event->scenePos(),QTransform()); dynamic_cast<BaseItem*>(top)) break;
+            QMenu menu;
+            menu.addAction(tr("Edit network %1 comment…").arg(i+1));
+            if (menu.exec(event->screenPos())) editNetworkComment(i);
+            event->accept();
+            return;
+        }
+    }
     const auto hit = hitWire(event->scenePos());
     if(isSfc() && hit.connection<0) {
         for(auto* gi : items(event->scenePos())) if(dynamic_cast<BaseItem*>(gi)) { LadderScene::contextMenuEvent(event); return; }
@@ -1392,6 +1420,7 @@ void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 
 void PlcOpenViewer::drawForeground(QPainter* painter, const QRectF& rect)
 {
+    paintNetworks(painter, rect);
     paintOnline(painter);
     paintDebugMarks(painter);
     if (m_readOnly) return;
@@ -1400,15 +1429,13 @@ void PlcOpenViewer::drawForeground(QPainter* painter, const QRectF& rect)
     QPen pen(QColor("#0078D7"), 1.3); pen.setCosmetic(true);
     painter->setPen(pen); painter->setBrush(Qt::white);
     if (!isSfc()) {
-        QSet<int> connected;
-        for (const auto& c : m_connections)
-            if (c.wire && c.wire->scene() == this) connected.insert(c.dstId);
+        const auto visible=rect.adjusted(-5/scale,-5/scale,5/scale,5/scale);
         painter->save();
         QPen missing(QColor("#C43528"), 2);
         missing.setCosmetic(true);
         painter->setPen(missing);
         for (auto it = m_items.cbegin(); it != m_items.cend(); ++it) {
-            if (connected.contains(it.key())) continue;
+            if (m_connectedInputs.contains(it.key()) || !visible.intersects(it.value()->sceneBoundingRect())) continue;
             auto* item = it.value();
             const auto* box = dynamic_cast<VarBoxItem*>(item);
             const auto* link = dynamic_cast<ConnectorItem*>(item);
@@ -1442,6 +1469,8 @@ void PlcOpenViewer::initEmpty(const QString& lang)
     const QSignalBlocker blocker(this);
     m_wireTimer->stop();
     m_connections.clear();
+    m_networkNotes.clear();
+    m_networksDirty = true;
     m_importedTags.clear();
     m_undoStack->clear();
     m_tempWire = nullptr;

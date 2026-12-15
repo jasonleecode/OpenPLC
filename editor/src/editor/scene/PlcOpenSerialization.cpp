@@ -209,6 +209,7 @@ QDomDocument PlcOpenViewer::buildBodyFromScene() const
         }
         cp.appendChild(connection);
     }
+    writeNetworkNotes(doc,elements);
     // Unrendered targets are retained, but must not reference a deleted editable item.
     if (removed.isEmpty()) return doc;
     const auto connections = root.elementsByTagName("connection");

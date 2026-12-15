@@ -2,7 +2,7 @@
 #include "WireGeometry.h"
 #include "../items/BaseItem.h"
 #include "../items/FunctionBlockItem.h"
-#include <QHash>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <queue>
@@ -10,6 +10,13 @@
 namespace {
 using Route = QList<QPointF>;
 using Boxes = QList<QRectF>;
+// Bound index construction for very long power rails and imported coordinates.
+QRect cells(QRectF rect)
+{
+    auto cell=[](qreal v) { return int(qBound(-1.e8, std::floor(v/192.), 1.e8)); };
+    return QRect(QPoint(cell(rect.left()),cell(rect.top())),QPoint(cell(rect.right()),cell(rect.bottom())));
+}
+
 constexpr qreal margin = 2 * CanvasGrid::step;
 
 // Allow travel along the edge of a clearance rectangle.
@@ -33,7 +40,7 @@ bool blocked(QPointF a, QPointF b, const Boxes& boxes)
 
 QRectF expanded(QRectF r, qreal gap)
 {
-    if (!gap) return r;
+    if (!gap || r.isNull()) return r;
     auto floorGrid = [](qreal v) { return std::floor(v / CanvasGrid::step) * CanvasGrid::step; };
     return QRectF(QPointF(floorGrid(r.left()-gap), floorGrid(r.top()-gap)),
                   QPointF(-floorGrid(-r.right()-gap), -floorGrid(-r.bottom()-gap)));
@@ -41,7 +48,7 @@ QRectF expanded(QRectF r, qreal gap)
 
 QPointF exitPoint(QPointF port, QPointF dir, QRectF box, qreal gap)
 {
-    if (dir.isNull()) return port;
+    if (dir.isNull() || box.isNull()) return port;
     auto p = port + dir * gap;
     if (dir.x() > 0) p.setX(qMax(p.x(),box.right()));
     if (dir.x() < 0) p.setX(qMin(p.x(),box.left()));
@@ -82,6 +89,21 @@ Route connectPoints(QPointF start, QPointF end, const Boxes& boxes)
         seen.insert(key(n),{0,-1});
         queue.push(n);
     }
+    // Cache only the rows and columns A* actually visits.
+    QHash<qsizetype,Boxes> rows, columns;
+    auto obstructed = [&](QPointF a, QPointF b, int axis, qsizetype line) {
+        if (boxes.size()<24) return blocked(a,b,boxes);
+        auto& cache = axis ? columns : rows;
+        auto it = cache.constFind(line);
+        if (it==cache.cend()) {
+            Boxes subset;
+            for (const auto& box : boxes)
+                if (axis ? a.x()>box.left() && a.x()<box.right()
+                         : a.y()>box.top() && a.y()<box.bottom()) subset << box;
+            it=cache.insert(line,subset);
+        }
+        return blocked(a,b,it.value());
+    };
     while (!queue.empty()) {
         const Node n = queue.top();
         queue.pop();
@@ -102,7 +124,7 @@ Route connectPoints(QPointF start, QPointF end, const Boxes& boxes)
             next.cost += (p-q).manhattanLength() + (axis == n.axis ? 0 : CanvasGrid::spacing);
             const auto id = key(next);
             if (seen.contains(id) && seen.value(id).cost <= next.cost) continue;
-            if (blocked(p,q,boxes)) continue;
+            if (obstructed(p,q,axis,axis ? n.x : n.y)) continue;
             next.estimate = next.cost + (q-end).manhattanLength();
             seen.insert(id,{next.cost,key(n)});
             queue.push(next);
@@ -123,7 +145,39 @@ WireRouter::WireRouter(const QMap<int,QGraphicsItem*>& items)
     for (auto it=items.cbegin(); it!=items.cend(); ++it) {
         auto* item = it.value();
         m_obstacles.append({it.key(),item->sceneBoundingRect(),dynamic_cast<FunctionBlockItem*>(item)!=nullptr});
+        if (items.size()<32) continue;
+        const int index=m_obstacles.size()-1;
+        m_indices.insert(it.key(),index);
+        const auto range=cells(m_obstacles.last().rect);
+        if (qint64(range.width())*range.height()>64 || range.isEmpty()) {
+            m_large << index;
+            continue;
+        }
+        for (int x=range.left(); x<=range.right(); ++x)
+            for (int y=range.top(); y<=range.bottom(); ++y)
+                m_cells[{x,y}] << index;
     }
+}
+
+QList<int> WireRouter::candidates(QRectF area, int start, int end) const
+{
+    const auto range=cells(area);
+    if (m_cells.isEmpty() || qint64(range.width())*range.height()>4096) {
+        QList<int> all;
+        all.reserve(m_obstacles.size());
+        for (int i=0; i<m_obstacles.size(); ++i) all << i;
+        return all;
+    }
+    QSet<int> found(m_large.cbegin(),m_large.cend());
+    for (int id : {start,end}) if (m_indices.contains(id)) found.insert(m_indices.value(id));
+    for (int x=range.left(); x<=range.right(); ++x)
+        for (int y=range.top(); y<=range.bottom(); ++y) {
+            auto it=m_cells.constFind({x,y});
+            if (it!=m_cells.cend()) for (int index : it.value()) found.insert(index);
+        }
+    auto ordered=found.values();
+    std::sort(ordered.begin(),ordered.end());
+    return ordered;
 }
 
 QList<QPointF> WireRouter::avoid(const Route& preferred, Terminal start, Terminal end) const
@@ -134,7 +188,8 @@ QList<QPointF> WireRouter::avoid(const Route& preferred, Terminal start, Termina
         Boxes obstacles;
         QRectF first, last;
         bool collision = false;
-        for (const auto& obstacle : m_obstacles) {
+        for (int index : candidates(area,start.id,end.id)) {
+            const auto& obstacle=m_obstacles.at(index);
             auto rect = obstacle.rect;
             const bool source = obstacle.id == start.id, target = obstacle.id == end.id;
             if (!source && !target && !area.intersects(rect)) continue;

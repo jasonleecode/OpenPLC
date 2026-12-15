@@ -47,6 +47,14 @@ public:
     // 序列化场景 → "FBD\n<FBD>...</FBD>"（同步 item 位置后返回）
     QString toXmlString();
 
+    struct Network {
+        QList<int> members;
+        QRectF bounds, label;
+        QString comment;
+    };
+    const QList<Network>& networks() const;
+    void setNetworkComment(int index, const QString& comment);
+    void editNetworkComment(int index);
     bool selectElement(int localId);
     // A graph target is either a localId or a wire with both endpoint pins.
     static QString targetKey(const QJsonObject& location);
@@ -75,6 +83,13 @@ protected:
     void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
 
 private:
+    QMap<int,QString> m_networkNotes;
+    QSet<int> m_connectedInputs;
+    mutable QList<Network> m_networks;
+    mutable bool m_networksDirty = true;
+    void paintNetworks(QPainter*, const QRectF&) const;
+    void readNetworkNotes(const QDomElement&);
+    void writeNetworkNotes(QDomDocument&, const QMap<int,QDomElement>&) const;
     QMap<QString,QColor> m_debugMarks;
     QGraphicsItem* targetItem(const QString& key) const;
     void paintDebugMarks(QPainter* painter) const;

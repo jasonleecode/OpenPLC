@@ -2,6 +2,7 @@
 #include "IecType.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QSaveFile>
 #include <QSet>
 #include <QMap>
@@ -262,10 +263,48 @@ void setDocumentation(QDomDocument& doc, QDomElement element, const QString& tex
 }
 
 // ── PLCopen XML 格式保存（Beremiz 兼容）────────────────────────
-bool ProjectModel::savePlcOpen(const QString& path) {
-    // 以原始文档为基础进行克隆
+bool ProjectModel::exportPlcOpen(const QString& path)
+{
+    m_error.clear();
+    if (!filePath.isEmpty() && QFileInfo(path) == QFileInfo(filePath)) {
+        m_error = tr("Choose a file other than the current project.");
+        return false;
+    }
+    try {
+        return savePlcOpen(path, true);
+    } catch (const QString& error) {
+        m_error = error;
+        return false;
+    }
+}
+
+static QDomElement buildSettings(QDomElement root)
+{
+    auto build = root.firstChildElement("TiZiBuild");
+    if (!build.isNull()) return build;
+    auto data = root.firstChildElement("addData");
+    for (auto child = data.firstChildElement("data"); !child.isNull(); child = child.nextSiblingElement("data"))
+        if (child.attribute("name") == "urn:tizi:build")
+            return child.firstChildElement("TiZiBuild");
+    return {};
+}
+
+bool ProjectModel::savePlcOpen(const QString& path, bool exchange) {
     QDomDocument doc = m_sourcePlcOpen.cloneNode(true).toDocument();
-    QDomElement  docRoot = doc.documentElement();
+    if (doc.documentElement().isNull()) {
+        doc = QDomDocument();
+        doc.setContent(QStringLiteral(R"(<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+          <fileHeader productName="TiZi"/>
+          <contentHeader><coordinateInfo>
+            <fbd><scaling x="1" y="1"/></fbd><ld><scaling x="1" y="1"/></ld><sfc><scaling x="1" y="1"/></sfc>
+          </coordinateInfo></contentHeader>
+          <types><dataTypes/><pous/></types><instances><configurations/></instances>
+        </project>)"));
+        auto header = doc.documentElement().firstChildElement("fileHeader");
+        header.setAttribute("creationDateTime", creationDateTime.isEmpty()
+            ? QDateTime::currentDateTime().toString(Qt::ISODate) : creationDateTime);
+    }
+    auto docRoot = doc.documentElement();
     if (!configurations.documentElement().isNull()) {
         auto instancesRoot = ensureChild(doc, docRoot, "instances");
         const auto existing = instancesRoot.firstChildElement("configurations");
@@ -292,7 +331,7 @@ bool ProjectModel::savePlcOpen(const QString& path) {
     }
 
     // ── 更新/新增 TiZiBuild ──────────────────────────────────
-    QDomElement buildEl = docRoot.firstChildElement("TiZiBuild");
+    QDomElement buildEl = buildSettings(docRoot);
     if (buildEl.isNull()) {
         buildEl = doc.createElement("TiZiBuild");
         // 插在 <instances> 之前（或末尾）
@@ -328,7 +367,6 @@ bool ProjectModel::savePlcOpen(const QString& path) {
             : doc.importNode(pou->sourceElement, true).toElement();
         pn.setAttribute("name", pou->name);
         pn.setAttribute("pouType", PouModel::typeToString(pou->pouType));
-        setDocumentation(doc, pn, pou->description);
         QDomElement iface = ensureChild(doc, pn, "interface");
         if (pou->pouType == PouType::Function) {
             auto ret = iface.firstChildElement("returnType");
@@ -407,10 +445,15 @@ bool ProjectModel::savePlcOpen(const QString& path) {
                     m_error = "Invalid graphical XML in POU " + pou->name;
                     return false;
                 }
+                if (exchange && graphical.documentElement().tagName()!=language) {
+                    m_error = tr("Diagram language mismatch in %1.").arg(pou->name);
+                    return false;
+                }
             } else graphical.appendChild(graphical.createElement(language));
             while (!body.firstChild().isNull()) body.removeChild(body.firstChild());
             body.appendChild(doc.importNode(graphical.documentElement(), true));
         }
+        setDocumentation(doc, pn, pou->description);
         pouList.appendChild(pn);
     }
     // Keep references attached to the imported POU identity on rename.
@@ -433,6 +476,46 @@ bool ProjectModel::savePlcOpen(const QString& path) {
         const auto name = e.attribute("typeName");
         if (oldNames.contains(name) && !liveNames.contains(name) && !renamed.contains(name))
             e.parentNode().removeChild(e);
+    }
+    if (exchange) {
+        if (buildEl.parentNode() == docRoot) {
+            auto ext = ensureChild(doc, docRoot, "addData");
+            auto data = doc.createElement("data");
+            data.setAttribute("name", "urn:tizi:build");
+            data.setAttribute("handleUnknown", "preserve");
+            buildEl.setAttribute("xmlns", "urn:tizi:build");
+            data.appendChild(buildEl);
+            ext.appendChild(data);
+        }
+        // Match the native compiler's implicit PROGRAM bindings explicitly.
+        if (!m_isPlcOpenSource && !hasSchedule()) {
+            auto configs = ensureChild(doc, ensureChild(doc, docRoot, "instances"), "configurations");
+            int index = 0;
+            for (auto* pou : pous) {
+                if (pou->pouType != PouType::Program) continue;
+                auto config = ensureChild(doc, configs, "configuration");
+                config.setAttribute("name", "config");
+                auto resource = ensureChild(doc, config, "resource");
+                resource.setAttribute("name", "resource1");
+                const auto suffix = ++index == 1 ? QString() : QString::number(index);
+                auto task = doc.createElement("task");
+                task.setAttribute("name", "main_task"+suffix);
+                task.setAttribute("priority", mode == "UCODE" ? pou->taskPriority : 0);
+                task.setAttribute("interval", QString("T#%1ms").arg(mode == "UCODE" ? pou->taskPeriodMs : 10));
+                auto instance = ensureChild(doc, task, "pouInstance");
+                instance.setAttribute("name", "main_instance"+suffix);
+                instance.setAttribute("typeName", pou->name);
+                resource.appendChild(task);
+                if (mode != "UCODE") break;
+            }
+        }
+        QSaveFile file(path);
+        const auto content = doc.toByteArray(2);
+        if (!file.open(QIODevice::WriteOnly) || file.write(content) != content.size() || !file.commit()) {
+            m_error = file.errorString();
+            return false;
+        }
+        return true;
     }
     if (!writeDocument(path, doc)) return false;
     m_sourcePlcOpen = doc;
@@ -573,7 +656,7 @@ bool ProjectModel::loadPlcOpenXml(const QDomDocument& doc, const QString& path)
     description          = hdr.attribute("comment");
 
     // ── TiZiBuild (TiZi 扩展，可选) ──
-    QDomElement build = root.firstChildElement("TiZiBuild");
+    QDomElement build = buildSettings(root);
     if (!build.isNull()) {
         targetType = build.attribute("targetType", "Linux");
         driver     = build.attribute("driver");

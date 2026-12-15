@@ -44,6 +44,8 @@ extern "C" {
 #include <QSettings>
 #include <QStandardPaths>
 #include "../src/app/MainWindow.h"
+#include "../src/core/models/ProjectEdits.h"
+#include "../src/editor/scene/WireRouter.h"
 #include "../src/app/LibraryPanel.h"
 #include "../src/app/ProjectManager.h"
 #include "../src/app/ProjectScheduleDialog.h"
@@ -172,6 +174,11 @@ private slots:
     void ucodeModern();
     void smartSimMappings();
     void deployment();
+    void diagramNetworks();
+    void indexedRoutes();
+    void projectExchange();
+    void projectRefactoring();
+    void projectSearchUi();
     void ucodeWideGraph();
     void driverPackage();
     void scheduleEditing();
@@ -567,6 +574,7 @@ void EditorPersistenceTest::largeGraph()
     scene.loadFromXmlString(graph + "</FBD>");
     const auto load = clock.restart();
     QVERIFY(!scene.isReadOnly());
+    QCOMPARE(scene.networks().size(),rows);
     auto* source = item<VarBoxItem>(scene,1);
     QVERIFY(source);
     for (int i=0; i<10; ++i) source->setPos(source->pos()+QPointF(5,0));
@@ -820,6 +828,14 @@ void EditorPersistenceTest::switchLanguage()
     QVERIFY(ton);
     auto* pou = window.m_project->addPou("LanguageTest", PouType::Program, PouLanguage::FBD);
     auto* user = window.m_project->addPou("UserFB", PouType::FunctionBlock, PouLanguage::ST);
+    window.rebuildProjectTree();
+    auto* projectTree=window.findChild<QTreeWidget*>("projectTree");
+    auto* group=projectTree->findItems("Function Blocks",Qt::MatchRecursive|Qt::MatchExactly).value(0);
+    QVERIFY(group);
+    QAction* findAction=nullptr;
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->shortcut()==QKeySequence("Ctrl+Shift+F")) findAction=action;
+    QVERIFY(findAction);
     user->description = "Absolute value";
     window.m_project->markDirty();
     window.openPouTab(pou);
@@ -854,6 +870,8 @@ void EditorPersistenceTest::switchLanguage()
     QCOMPARE(QSettings().value("ui/language").toString(), QString("zh_CN"));
     QVERIFY(chinese->isChecked() && !english->isChecked());
     QCOMPARE(menu->title(), QString("语言"));
+    QCOMPARE(group->text(0),QString("功能块"));
+    QCOMPARE(findAction->text(),QString("项目查找与替换…"));
     QCOMPARE(window.menuBar()->actions().first()->text(), QString("文件(&F)"));
     QCOMPARE(window.m_libraryTabs->tabText(0), QString("元件库"));
     QCOMPARE(window.m_aConnect->toolTip(), QString("断开 PLC 连接"));
@@ -894,6 +912,8 @@ void EditorPersistenceTest::switchLanguage()
     }
     english->trigger();
     QCOMPARE(menu->title(), QString("Language"));
+    QCOMPARE(group->text(0),QString("Function Blocks"));
+    QCOMPARE(findAction->text(),QString("Find and replace in project..."));
     QCOMPARE(search->toolTip(), QString("Search names, categories, descriptions, pins or types"));
     QVERIFY(search->placeholderText().startsWith("Search"));
     QCOMPARE(window.m_libraryTabs->tabText(0), QString("Library"));
@@ -3095,6 +3115,237 @@ void EditorPersistenceTest::graphBreakpoints()
     QVERIFY(!w.currentLinePoints().isEmpty());
     w.m_project->markDirty();
     QVERIFY(w.currentLinePoints().isEmpty());
+}
+
+void EditorPersistenceTest::diagramNetworks()
+{
+    PlcOpenViewer scene;
+    auto graph=ldBody().replace("localId=\"3\"","localId=\"0\"");
+    scene.loadFromXmlString(graph);
+    QCOMPARE(scene.networks().size(),2);
+    QCOMPARE(scene.networks()[0].members,QList<int>({1,2}));
+    QCOMPARE(scene.networks()[1].members,QList<int>({0}));
+    QSignalSpy changed(&scene,&LadderScene::contentChanged);
+    const QString note="电机 <启动> &\n停止";
+    scene.setNetworkComment(0,note);
+    QVERIFY(!changed.isEmpty());
+    QCOMPARE(scene.networks()[0].comment,note);
+    scene.undoStack()->undo();
+    QVERIFY(scene.networks()[0].comment.isEmpty());
+    scene.undoStack()->redo();
+    const auto xml=scene.toXmlString();
+    QVERIFY(xml.contains("keep extension/comment"));
+    scene.loadFromXmlString(xml);
+    QCOMPARE(scene.networks()[0].comment,note);
+    auto* moved=item<ContactItem>(scene,0);
+    QVERIFY(moved);
+    moved->setY(-40);
+    QTRY_COMPARE(scene.networks()[1].comment,note);
+    scene.setNetworkComment(1,{});
+    QVERIFY(!scene.toXmlString().contains("urn:tizi:network-note"));
+    scene.loadFromXmlString(R"(FBD
+<FBD><connector localId="1" name="Route"><position x="10" y="10"/></connector>
+<continuation localId="2" name="route"><position x="200" y="70"/></continuation></FBD>)");
+    QCOMPARE(scene.networks().size(),1);
+    scene.setNetworkComment(0,"FBD note");
+    scene.loadFromXmlString(scene.toXmlString());
+    QCOMPARE(scene.networks()[0].comment,QString("FBD note"));
+}
+
+void EditorPersistenceTest::indexedRoutes()
+{
+    QGraphicsScene scene;
+    QMap<int,QGraphicsItem*> items;
+    for (int i=0; i<26; ++i) items[i]=scene.addRect(-540+i*42,-10,24,20);
+    const QList<QPointF> straight{{-600,0},{600,0}};
+    const WireRouter::Terminal a{-1,{1,0}}, b{-2,{-1,0}};
+    const auto route=WireRouter(items).avoid(straight,a,b);
+    QVERIFY(route.size()>2);
+    for (int i=0; i<1500; ++i) items[i+100]=scene.addRect(100*i,1300,20,20);
+    items[2000]=scene.addRect(-20000,500,40000,12);
+    WireRouter router(items);
+    QCOMPARE(router.avoid(straight,a,b),route);
+    const auto stroke=QPainterPathStroker().createStroke(WireGeometry::path(route));
+    for (int i=0; i<26; ++i)
+        QVERIFY(!stroke.intersects(items[i]->sceneBoundingRect()));
+}
+
+void EditorPersistenceTest::projectExchange()
+{
+    QTemporaryDir dir;
+    ProjectModel project;
+    project.projectName="Exchange";
+    project.mode="UCODE";
+    auto* main=project.addPou("Motor",PouType::Program,PouLanguage::ST);
+    main->taskPeriodMs=25;
+    main->variables.append(VariableDecl{"InputBit","Local","BOOL","","信号,\"a\"\n中文"});
+    main->variables.first().address="%IX0.1";
+    main->variables.append(VariableDecl{"Buffer","Local","ARRAY [1..2] OF INT"});
+    main->variables.last().qualifier="RETAIN PERSISTENT";
+    main->code="(* test <&> *)";
+    auto* other=project.addPou("Second",PouType::Program,PouLanguage::IL);
+    other->code="LD TRUE";
+    const auto source=dir.filePath("test.tizi"), output=dir.filePath("test.xml");
+    QVERIFY(project.saveToFile(source));
+    const auto original=read(source);
+    main->code+="\n(* pending changes *)";
+    project.markDirty();
+    QVERIFY(!project.exportPlcOpen(source));
+    QVERIFY2(project.exportPlcOpen(output),qPrintable(project.errorString()));
+    QCOMPARE(project.filePath,source);
+    QVERIFY(project.isDirty());
+    QCOMPARE(read(source),original);
+    auto xml=read(output);
+    QVERIFY(xml.contains("urn:tizi:build"));
+    QVERIFY(xml.contains("T#25ms"));
+    QCOMPARE(xml.count("<pouInstance "),2);
+    ProjectModel imported;
+    QVERIFY2(imported.loadFromFile(output),qPrintable(imported.errorString()));
+    QCOMPARE(imported.mode,project.mode);
+    auto* motor=imported.findPou("Motor");
+    QVERIFY(motor);
+    QCOMPARE(motor->code,main->code);
+    QCOMPARE(motor->variables.first().address,QString("%IX0.1"));
+    QCOMPARE(motor->variables.first().comment,main->variables.first().comment);
+    auto csv=ProjectEdits(project).csv();
+    main->variables.clear();
+    ProjectEdits edit(project);
+    QCOMPARE(edit.importCsv(csv),2);
+    QVERIFY(main->variables.isEmpty());
+    edit.apply();
+    QCOMPARE(main->variables.first().comment,motor->variables.first().comment);
+    QCOMPARE(main->variables.first().address,QString("%IX0.1"));
+    QCOMPARE(main->variables.last().qualifier,QString("RETAIN PERSISTENT"));
+    QVERIFY_EXCEPTION_THROWN(ProjectEdits(project).importCsv(csv+"Motor,Flag,Local,BOOL,,,,RETAIN NON_RETAIN"),QString);
+    auto bad=csv;
+    bad.replace("信号","覆盖");
+    bad+="Motor,inputbit,Local,BOOL,,,,\r\n";
+    QVERIFY_EXCEPTION_THROWN(ProjectEdits(project).importCsv(bad),QString);
+    QCOMPARE(main->variables.first().comment,motor->variables.first().comment);
+    QVERIFY_EXCEPTION_THROWN(ProjectEdits(project).importCsv(csv+"\"unclosed"),QString);
+    QVERIFY_EXCEPTION_THROWN(ProjectEdits(project).importCsv(csv+"Unknown,X,Local,BOOL,,,,"),QString);
+    ProjectEdits binding(imported);
+    binding.rename(motor,{},"Drive");
+    binding.apply();
+    QVERIFY(imported.configurations.toString().contains("typeName=\"Drive\""));
+    QVERIFY(imported.exportPlcOpen(dir.filePath("again.xml")));
+    QCOMPARE(read(dir.filePath("again.xml")).count("<TiZiBuild "),1);
+
+    // Export a real diagram with a network note and compile it from the XML.
+    ProjectModel drawing;
+    drawing.mode="UCODE";
+    auto* circuit=drawing.addPou("Circuit",PouType::Program,PouLanguage::FBD);
+    circuit->variables={{"X","Local","BOOL"},{"Y","Local","BOOL"}};
+    PlcOpenViewer scene;
+    scene.loadFromXmlString(R"(FBD
+<FBD><inVariable localId="0"><position x="10" y="30"/><expression>X</expression></inVariable>
+<outVariable localId="1"><position x="150" y="30"/><connectionPointIn><connection refLocalId="0"/></connectionPointIn>
+<expression>Y</expression></outVariable></FBD>)");
+    scene.setNetworkComment(0,"documentation only");
+    circuit->graphicalXml=scene.toXmlString();
+    QVERIFY(drawing.exportPlcOpen(output));
+    const auto exported=read(output);
+    QVERIFY(exported.contains("documentation only"));
+    const auto st=StGenerator::fromXml(QString::fromUtf8(exported),false,true);
+    QVERIFY2(st.contains("Y := X;"),qPrintable(StGenerator::lastError()+st));
+    QVERIFY(!st.contains("documentation only"));
+    circuit->graphicalXml="LD\n<LD/>";
+    QVERIFY(!drawing.exportPlcOpen(output));
+    QCOMPARE(read(output),exported);
+}
+
+void EditorPersistenceTest::projectRefactoring()
+{
+    ProjectModel project;
+    auto* block=project.addPou("Gate",PouType::FunctionBlock,PouLanguage::ST);
+    block->variables.append(VariableDecl{"Permit","Input","BOOL"});
+    block->code="IF permit THEN (* Permit *) END_IF;";
+    auto* main=project.addPou("Logic",PouType::Program,PouLanguage::ST);
+    main->variables.append(VariableDecl{"g","Local","Gate"});
+    main->variables.append(VariableDecl{"Permit","Local","BOOL"});
+    main->code="g(Permit := Permit); Permit := g.Permit AND other.Permit; // Permit\ns := 'Permit';";
+    auto* graph=project.addPou("Graph",PouType::Program,PouLanguage::FBD);
+    graph->graphicalXml=R"(FBD
+<FBD><block localId="1" typeName="Gate"><inputVariables><variable formalParameter="Permit"/></inputVariables></block>
+<block localId="2" typeName="Other"><inputVariables><variable formalParameter="Permit"/></inputVariables></block></FBD>)";
+    ProjectEdits edits(project);
+    edits.rename(block,"Permit","Enabled");
+    QCOMPARE(block->variables[0].name,QString("Permit"));
+    edits.apply();
+    QCOMPARE(block->code,QString("IF Enabled THEN (* Permit *) END_IF;"));
+    QCOMPARE(main->code,QString("g(Enabled := Permit); Permit := g.Enabled AND other.Permit; // Permit\ns := 'Permit';"));
+    QCOMPARE(graph->graphicalXml.count("formalParameter=\"Enabled\""),1);
+    QCOMPARE(graph->graphicalXml.count("formalParameter=\"Permit\""),1);
+    QVERIFY_EXCEPTION_THROWN(ProjectEdits(project).rename(block,{},"TON"),QString);
+    ProjectEdits type(project);
+    type.rename(block,{},"interlock");
+    type.apply();
+    QCOMPARE(main->variables[0].type,QString("interlock"));
+    QVERIFY(graph->graphicalXml.contains("typeName=\"interlock\""));
+    QVERIFY_EXCEPTION_THROWN(ProjectEdits(project).rename(main,"Permit","G"),QString);
+    QVERIFY_EXCEPTION_THROWN(ProjectEdits(project).rename(main,"Permit","END_IF"),QString);
+    auto* ld=project.addPou("Ladder",PouType::Program,PouLanguage::LD);
+    ld->variables.append(VariableDecl{"X","Local","BOOL"});
+    ld->graphicalXml=ldBody();
+    ProjectEdits local(project);
+    local.rename(ld,"X","Power");
+    local.apply();
+    QVERIFY(ld->graphicalXml.contains("<variable>Power</variable>"));
+    QCOMPARE(ProjectEdits(project).find("power",false,true).size(),2);
+    QVERIFY(ProjectEdits(project).find("power",true,true).isEmpty());
+    const QString value="Updated";
+    ProjectEdits replace(project);
+    QCOMPARE(replace.find("extension",true,true,&value).size(),1);
+    replace.apply();
+    QVERIFY(ld->graphicalXml.contains("Updated/comment"));
+}
+
+void EditorPersistenceTest::projectSearchUi()
+{
+    MainWindow window;
+    window.show();
+    auto* pou=window.m_project->addPou("SearchDemo",PouType::Program,PouLanguage::ST);
+    pou->variables.append(VariableDecl{"Light","Local","BOOL"});
+    pou->code="Light := TRUE;";
+    window.openPouTab(pou);
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        dialog->findChild<QLineEdit*>("projectQuery")->setText("Light");
+        QTimer::singleShot(380,dialog,[dialog] { dialog->accept(); });
+    });
+    window.projectSearch();
+    auto* tab=window.m_subWinPouMap.key(pou);
+    auto* editor=tab->findChild<QPlainTextEdit*>("stEditor");
+    QCOMPARE(editor->textCursor().selectedText(),QString("Light"));
+    ProjectEdits edit(*window.m_project);
+    edit.rename(pou,"Light","Lamp");
+    window.applyProjectEdits(edit);
+    QCOMPARE(editor->toPlainText(),QString("Lamp := TRUE;"));
+    QCOMPARE(tab->findChild<QTableWidget*>("varTable")->item(0,1)->text(),QString("Lamp"));
+    QVERIFY(window.m_project->isDirty());
+
+    auto* rungs=window.m_project->addPou("Rungs",PouType::Program,PouLanguage::LD);
+    rungs->graphicalXml=ldBody();
+    window.openPouTab(rungs);
+    auto* scene=window.m_sceneMap.value(rungs);
+    scene->setNetworkComment(0,"undo check");
+    QCOMPARE(window.m_scene,scene);
+    QVERIFY(window.m_aUndo->isEnabled());
+    auto* view=scene->views().first();
+    window.activateWindow();
+    view->setFocus();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isActiveWindow() && view->hasFocus(),1500);
+    QTest::keyClick(view,Qt::Key_Z,Qt::ControlModifier);
+    QVERIFY(scene->networks().first().comment.isEmpty());
+    window.m_aRedo->trigger();
+    QCOMPARE(scene->networks().first().comment,QString("undo check"));
+    ProjectManager::syncScenesBeforeSave(window.m_sceneMap);
+    ProjectEdits replace(*window.m_project);
+    const QString newValue="updated";
+    QCOMPARE(replace.find("undo check",true,false,&newValue).size(),1);
+    window.applyProjectEdits(replace);
+    QCOMPARE(scene->networks().first().comment,newValue);
+    QVERIFY(!scene->undoStack()->canUndo());
 }
 
 void EditorPersistenceTest::smartSimMappings()

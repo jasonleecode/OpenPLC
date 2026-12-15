@@ -67,6 +67,7 @@ set(PROJECT_SOURCES
     src/app/LibraryPanel.h
     src/app/MainWindow.cpp
     src/app/DebugTools.cpp
+    src/app/ProjectTools.cpp
     src/app/DeploymentDialog.cpp
     src/app/MainWindow.h
     src/app/ProjectManager.cpp
@@ -88,6 +89,7 @@ set(PROJECT_SOURCES
     src/editor/scene/WireRouter.h
     src/editor/scene/WireRouter.cpp
     src/editor/scene/PlcOpenViewer.cpp
+    src/editor/scene/Networks.cpp
     src/editor/scene/PlcOpenSerialization.cpp
     src/editor/items/SfcItem.h
     src/editor/items/SfcItem.cpp
@@ -127,6 +129,7 @@ set(PROJECT_SOURCES
     src/core/models/PouModel.cpp
     src/core/models/ProjectModel.h
     src/core/models/ProjectModel.cpp
+    src/core/models/ProjectEdits.cpp
 
     # 工具类
     src/utils/StHighlighter.h
