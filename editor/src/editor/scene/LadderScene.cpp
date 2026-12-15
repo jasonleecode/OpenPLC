@@ -1,4 +1,5 @@
 #include "LadderScene.h"
+#include "../../app/FirmwareBlocks.h"
 
 #include <QApplication>
 #include <QPainter>
@@ -130,7 +131,7 @@ bool LadderScene::addFunctionBlock(const QString& typeName, const QPointF& scene
 {
     if (m_readOnly) return false;
     const auto def = BlockLibrary::lookup(typeName,m_project);
-    if (def.name.isEmpty() || (def.user && m_pou && !m_pou->name.compare(def.name,Qt::CaseInsensitive)))
+    if (def.name.isEmpty() || !FirmwareBlocks::supports(m_project, def) || (def.user && m_pou && !m_pou->name.compare(def.name,Qt::CaseInsensitive)))
         return false;
     auto* fb = new FunctionBlockItem(def.name, {});
     if (def.user) {
@@ -781,6 +782,7 @@ void LadderScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
         } else if (chosen == addFb) {
             QStringList choices;
             for (const auto& def : BlockLibrary::standard()) choices << def.name;
+            for (const auto& def : FirmwareBlocks::available(m_project)) choices << def.name;
             if (m_project) for (const auto* pou : m_project->pous)
                 if (pou != m_pou && pou->pouType != PouType::Program) choices << pou->name;
             choices.sort(Qt::CaseInsensitive);

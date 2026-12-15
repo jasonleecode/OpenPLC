@@ -10,6 +10,7 @@
 #include "../core/compiler/BuildOutput.h"
 #include <QTemporaryDir>
 #include "ProjectManager.h"
+#include "ProjectScheduleDialog.h"
 #include "DriverModes.h"
 #include "UcodeDiagnostics.h"
 #include <QStandardItemModel>
@@ -1121,7 +1122,7 @@ void MainWindow::setupLibraryPanel()
     debuggerLayout->setSpacing(6);
 
     m_debugInstance=new QComboBox(debuggerWidget);
-    connect(m_debugInstance,&QComboBox::currentIndexChanged,this,[this]{refreshGraphDebug();});
+    connect(m_debugInstance,&QComboBox::currentIndexChanged,this,[this]{refreshGraphDebug(); refreshExecutionMarks();});
     debuggerLayout->addWidget(m_debugInstance);
     m_debuggerTable = new QTableWidget(0, 5, debuggerWidget);
 
@@ -2064,6 +2065,13 @@ QWidget* MainWindow::createProjectPropertiesWidget()
 
     topLay->addWidget(projGroup);
     topLay->addWidget(buildGroup);
+    auto* schedule = caption<QPushButton>(QT_TR_NOOP("Resources, tasks and global variables..."));
+    schedule->setObjectName("projectSchedule");
+    topLay->addWidget(schedule);
+    connect(schedule, &QPushButton::clicked, this, [this] {
+        ProjectScheduleDialog dialog(m_project, this);
+        dialog.exec();
+    });
     topLay->addStretch();
 
     // ── 连接：字段变化 → 更新 ProjectModel ───────────────────
@@ -2151,7 +2159,12 @@ QWidget* MainWindow::createPouEditorWidget(PouModel* pou)
 
         auto* view = new LadderView();
         view->setScene(scene);
-        if(scene->isSfc()) UiLanguage::bind(view, [view] { view->setToolTip(tr("SFC: add elements from the toolbar or context menu. Double-click to edit. Connect actions to the right of a step.")); });
+        UiLanguage::bind(view, [view, sfc = scene->isSfc()] {
+            QStringList hints;
+            if (sfc) hints << tr("SFC: add elements from the toolbar or context menu. Double-click to edit. Connect actions to the right of a step.");
+            hints << tr("UCODE debugging: select an element or wire. F9 toggles a breakpoint. Shift+F9 sets a conditional breakpoint.");
+            view->setToolTip(hints.join("\n"));
+        });
 
         if (!m_scene) m_scene = scene;
 
@@ -2243,6 +2256,10 @@ QWidget* MainWindow::createVarDeclWidget(PouModel* pou, LibraryTextEdit* editor)
             auto* spin = new QSpinBox();
             spin->setObjectName(key);
             spin->setRange(minimum, 65535);
+            spin->setEnabled(!m_project->hasSchedule());
+            connect(m_project, &ProjectModel::changed, spin, [spin, project = m_project] {
+                spin->setEnabled(!project->hasSchedule());
+            });
             spin->setValue(*value);
             connect(spin, &QSpinBox::valueChanged, m_project, [project = m_project, value](int v) {
                 *value = v;
@@ -2573,6 +2590,8 @@ void MainWindow::invalidateBuild()
     m_lastBuildOutput.clear();
     m_lastBuildIdentity.clear();
     m_lastUcodeMap = {};
+    m_graphTargets.clear();
+    m_executionPc = -1;
     m_ucodeSourceHash.clear();
     m_ucodeBuildLines.clear();
 }
@@ -2756,8 +2775,7 @@ void MainWindow::buildProject()
         // -p: 允许前向引用  -i: 允许无参数 POU（PROGRAM 通常无 I/O 参数）
         QString validationFile = stFile;
         QTemporaryDir validationDir(buildDir + "/check-XXXXXX");
-        if (ucode && (stCode.contains("STRING", Qt::CaseInsensitive) ||
-                      stCode.contains("TZ_DI_FILTER", Qt::CaseInsensitive))) {
+        if (ucode) {
             // Bundled matiec drops bounded STRING declarations. Let it check
             // the unbounded type, keeping positions and the original compiler input intact.
             static const QRegularExpression length(
@@ -2772,9 +2790,12 @@ void MainWindow::buildProject()
             }
             // Validate the extension's IEC signature with matiec; only the
             // original source is compiled and mapped by the UCODE frontend.
-            if (stCode.contains("TZ_DI_FILTER", Qt::CaseInsensitive))
-                check += "\nFUNCTION_BLOCK TZ_DI_FILTER\nVAR_INPUT IN : BOOL; PT : TIME; END_VAR\n"
-                         "VAR_OUTPUT Q : BOOL; END_VAR\nQ := IN;\nEND_FUNCTION_BLOCK\n";
+            for (const auto& d : BlockLibrary::firmware()) {
+                if (stCode.contains(d.name, Qt::CaseInsensitive))
+                    check += QString("\nFUNCTION_BLOCK %1\nVAR_INPUT IN : %2; PT : %3; END_VAR\n"
+                                     "VAR_OUTPUT Q : %4; END_VAR\nQ := IN;\nEND_FUNCTION_BLOCK\n")
+                             .arg(d.name, d.inputTypes["IN"], d.inputTypes["PT"], d.outputTypes["Q"]);
+            }
             if (check != stCode) {
                 validationFile = validationDir.filePath("project.st");
                 QFile f(validationFile);
@@ -3743,7 +3764,7 @@ bool MainWindow::jumpToUcodeDiagnostic(const QString& message)
         pou = m_project->findPou(name);
         if (!pou) return false;
     }
-    if (pou->language == PouLanguage::LD || pou->language == PouLanguage::FBD) {
+    if (pou->language == PouLanguage::LD || pou->language == PouLanguage::FBD || pou->language == PouLanguage::SFC) {
         int id = element.hasMatch() ? element.captured(1).toInt() : -1;
         // A generated temporary has no row in the user's variable table.
         // Follow its assignment to the node instead of guessing from its name.
@@ -4117,12 +4138,23 @@ void MainWindow::refreshDebugInstances(const QJsonObject& manifest) {
     for(const auto& value:manifest["instances"].toArray()){const auto instance=value.toObject();const QString path=instance["path"].toString();m_debugInstance->addItem(path+" ("+instance["pou"].toString()+")",path);}
     const int previous=m_debugInstance->findData(selected);if(previous>=0)m_debugInstance->setCurrentIndex(previous);refreshGraphDebug();
 }
+QString MainWindow::graphInstance(const PouModel* pou) const
+{
+    QStringList candidates;
+    for (const auto& value : m_debugManifest["instances"].toArray()) {
+        const auto instance = value.toObject();
+        if (!instance["pou"].toString().compare(pou->name, Qt::CaseInsensitive))
+            candidates << instance["path"].toString();
+    }
+    const auto current = m_debugInstance->currentData().toString();
+    if (candidates.contains(current)) return current;
+    return candidates.size() == 1 ? candidates.first() : QString();
+}
+
 void MainWindow::refreshGraphDebug() {
     for(auto it=m_sceneMap.cbegin();it!=m_sceneMap.cend();++it) {
-        QMap<QString,QVariant> local;QStringList candidates;
-        for(const auto& value:m_debugManifest["instances"].toArray()) {const auto instance=value.toObject();if(instance["pou"].toString().compare(it.key()->name,Qt::CaseInsensitive)==0)candidates<<instance["path"].toString();}
-        QString prefix=m_debugInstance?m_debugInstance->currentData().toString():QString();
-        if(!candidates.contains(prefix))prefix=candidates.size()==1?candidates.first():QString();
+        QMap<QString,QVariant> local;
+        const auto prefix = graphInstance(it.key());
         if(m_monitorEnabled && !prefix.isEmpty())for(const auto& v:m_lastDebugValues)if(v.value.isValid() && v.name.startsWith(prefix+"."))local[v.name.mid(prefix.size()+1).toUpper()]=v.value;
         it.value()->setOnlineValues(local);
     }
@@ -4141,13 +4173,32 @@ int MainWindow::ucodeBodyLine(const PouModel* pou) const
     return -1;
 }
 
-QList<int> MainWindow::currentLinePoints() const
+QList<int> MainWindow::currentLinePoints()
 {
     auto* window = m_mdiArea->currentSubWindow();
     auto* editor = window ? window->findChild<QPlainTextEdit*>("stEditor") : nullptr;
     const int first = ucodeBodyLine(m_subWinPouMap.value(window));
     QList<int> matches;
-    if (editor && first > 0 && !currentUcodeImage().isEmpty()) {
+    if (currentUcodeImage().isEmpty()) return {};
+    auto* pou = m_subWinPouMap.value(window);
+    if (auto* scene = m_sceneMap.value(pou)) {
+        const auto key = scene->selectedTarget();
+        const auto instance = graphInstance(pou);
+        if (key.isEmpty() || instance.isEmpty()) return {};
+        const auto frames = m_lastUcodeMap["frames"].toArray();
+        for (const auto& value : m_lastUcodeMap["graph"].toArray()) {
+            const auto loc = value.toObject();
+            const auto frame = frames.at(loc["frame"].toInt(-1)).toObject();
+            if (frame["path"].toString() != instance || PlcOpenViewer::targetKey(loc) != key) continue;
+            const int pc = loc["start"].toInt(-1);
+            if (pc >= 0 && !matches.contains(pc)) {
+                matches << pc;
+                m_graphTargets[pc] = key;
+            }
+        }
+        return matches;
+    }
+    if (editor && first > 0) {
         const int line = first + editor->textCursor().blockNumber();
         int previous = -1;
         for (const QJsonValue span : m_lastUcodeMap["instructions"].toArray()) {
@@ -4164,7 +4215,7 @@ void MainWindow::toggleUcodeBreakpoint()
 {
     const auto matches = currentLinePoints();
     if (matches.isEmpty()) {
-        statusBar()->showMessage(tr("Select an executable ST or IL line in the current build."), 4000);
+        statusBar()->showMessage(tr("Select an executable line, graphical element or wire in the current build."), 4000);
         return;
     }
     if (matches == m_conditionalPoints) {
@@ -4211,12 +4262,14 @@ void MainWindow::showExecution(int reason, int pc, const QList<int>& points,
 {
     m_breakpoints = points;
     m_conditionalPoints = conditional;
+    m_graphTargets.removeIf([&](auto it) { return !points.contains(it.key()) && !conditional.contains(it.key()); });
     m_callStack->clear();
     m_callStack->hide();
     m_registerLabel->hide();
     m_scanSuspended = reason == TZ_HALT_BREAK || reason == TZ_HALT_STEP;
     updateEditButtons();
     m_executionLine = -1;
+    m_executionPc = -1;
     m_pcLabel->clear();
     if (reason && !currentUcodeImage().isEmpty()) {
         m_pcLabel->setText(QString("PC %1").arg(pc));
@@ -4232,8 +4285,16 @@ void MainWindow::showExecution(int reason, int pc, const QList<int>& points,
         for (const QJsonValue span : m_lastUcodeMap["instructions"].toArray()) {
             if (pc < span["start"].toInt() || pc >= span["end"].toInt()) continue;
             m_executionLine = span["line"].toInt();
+            m_executionPc = span["start"].toInt();
+            const auto frame = m_lastUcodeMap["frames"].toArray().at(span["frame"].toInt(-1)).toObject();
+            const int instance = m_debugInstance->findData(frame["path"].toString());
+            if (instance >= 0 && span["node"].toInt()) m_debugInstance->setCurrentIndex(instance);
             showCallStack(span["frame"].toInt(-1), m_executionLine, span["column"].toInt());
-            jumpToUcodeDiagnostic(QString("project.st:%1:%2").arg(m_executionLine).arg(span["column"].toInt()));
+            if (jumpToUcodeDiagnostic(QString("project.st:%1:%2").arg(m_executionLine).arg(span["column"].toInt()))
+                && m_graphTargets.contains(m_executionPc)) {
+                auto* pou = m_subWinPouMap.value(m_mdiArea->currentSubWindow());
+                if (auto* scene = m_sceneMap.value(pou)) scene->selectTarget(m_graphTargets.value(m_executionPc));
+            }
             break;
         }
     }
@@ -4243,12 +4304,23 @@ void MainWindow::showExecution(int reason, int pc, const QList<int>& points,
 void MainWindow::refreshExecutionMarks()
 {
     QSet<int> lines, conditional;
-    if (!m_breakpoints.isEmpty() || !m_conditionalPoints.isEmpty()) {
+    QMap<QString, QMap<QString, QColor>> graph;
+    if (!m_breakpoints.isEmpty() || !m_conditionalPoints.isEmpty() || m_executionPc >= 0) {
+        const auto frames = m_lastUcodeMap["frames"].toArray();
         for (const QJsonValue span : m_lastUcodeMap["instructions"].toArray()) {
-            if (m_breakpoints.contains(span["start"].toInt())) lines.insert(span["line"].toInt());
-            if (m_conditionalPoints.contains(span["start"].toInt())) conditional.insert(span["line"].toInt());
+            const int pc = span["start"].toInt();
+            const bool normal = m_breakpoints.contains(pc);
+            const bool condition = m_conditionalPoints.contains(pc);
+            if (normal) lines.insert(span["line"].toInt());
+            if (condition) conditional.insert(span["line"].toInt());
+            if ((!normal && !condition && pc != m_executionPc) || !span["node"].toInt()) continue;
+            const auto path = frames.at(span["frame"].toInt(-1)).toObject()["path"].toString();
+            const auto key = m_graphTargets.value(pc, QString::number(span["node"].toInt()));
+            graph[path][key] = QColor(pc == m_executionPc ? "#e59300" : condition ? "#9333ea" : "#dc2626");
         }
     }
+    for (auto it = m_sceneMap.cbegin(); it != m_sceneMap.cend(); ++it)
+        it.value()->setDebugMarks(graph.value(graphInstance(it.key())));
     for (auto it = m_subWinPouMap.cbegin(); it != m_subWinPouMap.cend(); ++it) {
         auto* editor = it.key()->findChild<QPlainTextEdit*>("stEditor");
         if (!editor) continue;
@@ -4285,7 +4357,7 @@ void MainWindow::configurePauseCondition(bool atLine)
     QVariant value;
     if (!remove) {
         if (atLine && (points.isEmpty() || points.size() > TZ_POINT_MAX)) {
-            statusBar()->showMessage(points.isEmpty() ? tr("Select an executable ST or IL line in the current build.") :
+            statusBar()->showMessage(points.isEmpty() ? tr("Select an executable line, graphical element or wire in the current build.") :
                 tr("A maximum of %1 instruction breakpoints is supported.").arg(TZ_POINT_MAX), 4000);
             return;
         }

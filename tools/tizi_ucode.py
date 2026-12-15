@@ -975,6 +975,65 @@ class Backend:
         return dict(image=image, state=state, retain=retain, operand_stack_bytes=0, native_stack_bytes=None)
 
 
+def graph_locations(source, metadata):
+    """Bind graphical endpoint identities to each expanded instance's instruction range."""
+    if "TIZI_LD " not in source:
+        return
+    drawings = {}
+    drawing = None
+    for raw in source.splitlines():
+        line = raw.strip()
+        header = re.match(r"^(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)", line)
+        if header:
+            drawing = drawings.setdefault(header[1].upper(), (set(), []))
+        elif line in ("END_PROGRAM", "END_FUNCTION", "END_FUNCTION_BLOCK"):
+            drawing = None
+        elif drawing is not None:
+            mark = re.fullmatch(r"\(\* TIZI_LD (\d+) \*\)", line)
+            if mark:
+                drawing[0].add(int(mark[1]))
+            wire = re.fullmatch(r"\(\* TIZI_WIRE (\d+) (\w+|-) (\d+) ([\w:]+|-) \*\)", line)
+            if wire:
+                drawing[0].update((int(wire[1]), int(wire[3])))
+                drawing[1].append((int(wire[1]), wire[2].strip("-"), int(wire[3]), wire[4].strip("-")))
+
+    ranges = {}
+    for span in metadata["instructions"]:
+        if span["end"] <= span["start"]:
+            continue
+        key = span.get("frame", 0), span["node"]
+        ranges.setdefault(key, [span["start"], span["end"]])[1] = span["end"]
+
+    graph = []
+    for index, frame in enumerate(metadata["frames"]):
+        nodes, wires = drawings.get(frame["pou"].upper(), ((), ()))
+        if not nodes:
+            continue
+        # Rails, constants and aliases may produce no instructions. Use their
+        # first executable consumer, or the producer for a terminal rail.
+        locations = {n: ranges[index, n] for n in nodes if (index, n) in ranges}
+        upstream = {}
+        for src, _, dst, _ in wires:
+            upstream.setdefault(dst, []).append(src)
+        pending = sorted(locations, key=locations.get)
+        for dst in pending:
+            for src in upstream.get(dst, ()):
+                if src not in locations:
+                    locations[src] = locations[dst]
+                    pending.append(src)
+        for node in sorted(nodes):
+            if node in locations:
+                start, end = locations[node]
+                graph.append(dict(frame=index, node=node, start=start, end=end))
+        for src, out_pin, dst, in_pin in wires:
+            span = locations.get(dst, locations.get(src))
+            if span:
+                graph.append(dict(frame=index, src=src, output=out_pin, dst=dst, input=in_pin,
+                                  start=span[0], end=span[1]))
+    if graph:
+        metadata["graph"] = graph
+
+
 def needs_linking(source):
     """Keep legacy programs' unqualified symbol names, including CTD's LD pin."""
     words = [t.text for t in tokenize(source, [])]
@@ -1055,6 +1114,7 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
         metadata["frames"] = [dict(path=front.instance, pou=front.program)]
         for span in backend.mapping:
             span["frame"] = 0
+    graph_locations(source, metadata)
     return image, metadata
 
 

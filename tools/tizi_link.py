@@ -793,6 +793,13 @@ def lower_il(unit, units):
             elif op == "CAL":
                 if acc and not re.fullmatch(r"[+-]?\s*\d+", text(acc)):
                     acc = save(at, acc, kind)
+                # IL library templates use positional arguments because IEC pin
+                # names can be IL operators. The ST backend expects named pins.
+                instance = unit.variables.get(row[1].text) if len(row) > 1 else None
+                if instance and BLOCK.get(instance.kind) == "FW" and len(row) > 2 and row[2].text == "(":
+                    parts, end = arguments(row, 2)
+                    if end == len(row) and len(parts) == 2 and not any(t.text == ":=" for t in row):
+                        arg = f"{row[1].text}(IN := {text(parts[0])}, PT := {text(parts[1])})"
                 output.extend(code(at, arg + ";"))
             elif op == "RET":
                 return
@@ -842,6 +849,7 @@ def lower_il(unit, units):
 def lower_sfc(unit):
     """Resolve transitions on a snapshot. A step can be consumed only once."""
     steps, actions, transitions = {}, {}, []
+    step_tokens = {}
     body, i = unit.body, 0
 
     def take(word=None):
@@ -872,6 +880,7 @@ def lower_sfc(unit):
                 raise at.error("duplicate SFC step")
             initial = at.text == "INITIAL_STEP"
             calls = []
+            step_tokens[name] = at
             steps[name] = (internal(unit, at, "BOOL", "TRUE" if initial else ""),
                            internal(unit, at, "BOOL"), internal(unit, at, "BOOL"), calls)
             while not accept("END_STEP"):
@@ -915,8 +924,8 @@ def lower_sfc(unit):
             raise at.error(f"unsupported SFC construct {at.text}")
 
     result = []
-    for active, available, enter, calls in steps.values():
-        result.extend(code(unit.name, f"{available} := {active}; {enter} := FALSE;"))
+    for name, (active, available, enter, calls) in steps.items():
+        result.extend(code(step_tokens[name], f"{available} := {active}; {enter} := FALSE;"))
     for _, at, sources, targets, condition in sorted(transitions, key=lambda tr: tr[0]):
         if any(key not in steps for key in sources + targets):
             raise at.error("unknown SFC step")
@@ -930,14 +939,14 @@ def lower_sfc(unit):
 
     # Coalesce parallel requests so an action runs at most once each scan.
     requests = {}
-    for active, available, enter, calls in steps.values():
+    for name, (active, available, enter, calls) in steps.items():
         # Activation is relative to the previous step state. INITIAL_STEP
         # already has X=TRUE before scan zero, so it has no initial P pulse.
         previous = None
         if any(q in ("P", "P1", "P0") for _, q, _ in calls):
             previous = internal(unit, unit.name, "BOOL")
-            result.extend(code(unit.name, f"{previous} := {active};"))
-        result.extend(code(unit.name, f"{active} := {available} OR {enter};"))
+            result.extend(code(step_tokens[name], f"{previous} := {active};"))
+        result.extend(code(step_tokens[name], f"{active} := {available} OR {enter};"))
         for action, qual, delay in calls:
             guard = active
             if qual in ("D", "L"):

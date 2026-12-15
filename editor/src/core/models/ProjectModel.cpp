@@ -49,6 +49,7 @@ void ProjectModel::clear() {
     ldflags.clear();
     m_dirty = false;
     m_sourcePlcOpen   = QDomDocument();
+    configurations = QDomDocument();
     m_isPlcOpenSource = false;
 }
 
@@ -133,6 +134,7 @@ bool ProjectModel::saveTiZiNative(const QString& path) {
     root.setAttribute("linker", linker);
     root.setAttribute("ldflags", ldflags);
     doc.appendChild(root);
+    if (hasSchedule()) root.appendChild(doc.importNode(configurations.documentElement(), true));
 
     for (PouModel* pou : pous) {
         QDomElement pouElem = doc.createElement("pou");
@@ -251,6 +253,13 @@ bool ProjectModel::savePlcOpen(const QString& path) {
     // 以原始文档为基础进行克隆
     QDomDocument doc = m_sourcePlcOpen.cloneNode(true).toDocument();
     QDomElement  docRoot = doc.documentElement();
+    if (!configurations.documentElement().isNull()) {
+        auto instancesRoot = ensureChild(doc, docRoot, "instances");
+        const auto existing = instancesRoot.firstChildElement("configurations");
+        const auto replacement = doc.importNode(configurations.documentElement(), true);
+        if (existing.isNull()) instancesRoot.appendChild(replacement);
+        else instancesRoot.replaceChild(replacement, existing);
+    }
 
     // ── 更新 fileHeader ──────────────────────────────────────
     QDomElement fhEl = docRoot.firstChildElement("fileHeader");
@@ -408,6 +417,9 @@ bool ProjectModel::savePlcOpen(const QString& path) {
     }
     if (!writeDocument(path, doc)) return false;
     m_sourcePlcOpen = doc;
+    const auto saved = docRoot.firstChildElement("instances").firstChildElement("configurations");
+    configurations = QDomDocument();
+    if (!saved.isNull()) configurations.appendChild(configurations.importNode(saved, true));
     // Refresh origins only after successful commit; subsequent saves must not
     // restore stale actions/interfaces or lose rename identity.
     for (PouModel* pou : pous) {
@@ -450,6 +462,9 @@ bool ProjectModel::loadFromFile(const QString& path) {
     clear();
 
     QDomElement root = doc.documentElement();
+    auto configs = (root.tagName() == "project" ? root.firstChildElement("instances") : root)
+                   .firstChildElement("configurations");
+    if (!configs.isNull()) configurations.appendChild(configurations.importNode(configs, true));
 
     // ── PLCopen XML 格式（Beremiz/TiZi 的 .tizi PLCopen 文件） ──
     if (root.tagName() == "project") {

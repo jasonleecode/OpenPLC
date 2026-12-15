@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Filter_FBD" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="FBD">
+    <variables>
+      <var name="RawInput" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Filtered" class="Local" type="BOOL" address="%QX0.0"/>
+      <var name="Filter1" class="Local" type="TZ_DI_FILTER"/>
+    </variables>
+    <graphical><![CDATA[FBD
+<FBD>
+  <inVariable localId="1" width="90" height="30"><position x="50" y="85"/><connectionPointOut><relPosition x="90" y="15"/></connectionPointOut><expression>RawInput</expression></inVariable>
+  <inVariable localId="2" width="90" height="30"><position x="50" y="115"/><connectionPointOut><relPosition x="90" y="15"/></connectionPointOut><expression>T#20ms</expression></inVariable>
+  <block localId="3" typeName="TZ_DI_FILTER" instanceName="Filter1" width="140" height="90">
+    <position x="220" y="60"/>
+    <inputVariables>
+      <variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="1"/></connectionPointIn></variable>
+      <variable formalParameter="PT"><connectionPointIn><relPosition x="0" y="70"/><connection refLocalId="2"/></connectionPointIn></variable>
+    </inputVariables>
+    <outputVariables><variable formalParameter="Q"><connectionPointOut><relPosition x="140" y="40"/></connectionPointOut></variable></outputVariables>
+  </block>
+  <outVariable localId="4" width="90" height="30"><position x="440" y="85"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="3" formalParameter="Q"/></connectionPointIn><expression>Filtered</expression></outVariable>
+</FBD>]]></graphical>
+  </pou>
+</TiZiProject>

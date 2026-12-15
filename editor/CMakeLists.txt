@@ -60,6 +60,8 @@ set(PROJECT_SOURCES
     # App 层 (主窗口 + 项目管理)
     src/app/UiLanguage.cpp
     src/app/UiLanguage.h
+    src/app/ProjectScheduleDialog.cpp
+    src/app/ProjectScheduleDialog.h
     src/app/LibraryPanel.cpp
     src/app/LibraryPanel.h
     src/app/MainWindow.cpp

@@ -715,8 +715,15 @@ static FbdStResult fbdToSt(QMap<int, Elem>& elems, GraphCompiler::Context& conte
     };
 
     for (int id : execution.nodes) {
-        if (g_graphLocations && !expressionOnly)
+        if (g_graphLocations && !expressionOnly) {
+            // Identify a logical connection by its endpoints, never by routing bends.
+            for (const auto& c : elems[id].inputs) {
+                const auto pin = [](const QString& name) { return name.isEmpty() ? QString("-") : name; };
+                result.lines << QString("  (* TIZI_WIRE %1 %2 %3 %4 *)")
+                                    .arg(c.refId).arg(pin(c.refPort)).arg(id).arg(pin(c.param));
+            }
             result.lines << QString("  (* TIZI_LD %1 *)").arg(id);
+        }
         consumer = id;
         Elem& el = elems[id];
         switch (el.kind) {
@@ -988,6 +995,8 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
     QList<QPair<QString, QStringList>> inlineActionDefs;
     QMap<int, QString> generatedConditionActions;
     QMap<int, int> inlineActionIndex;
+    QMap<QString, int> actionNodes;
+    const auto marker = [](int id) { return QString("(* TIZI_LD %1 *)").arg(id); };
 
     auto actionCall = [](const QString& name,
                          const QString& qualifier,
@@ -1259,6 +1268,7 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
             QDomElement con = fc(cpi, "connection");
             int stepId = con.isNull() ? -1 : con.attribute("refLocalId").toInt();
             QList<QString> acts;
+            if (g_graphLocations) acts << marker(id);
             for (const QDomElement& act : ch(e, "action")) {
                 const QString qualifier = act.attribute("qualifier", "N");
                 const QString duration = act.attribute("duration");
@@ -1270,6 +1280,7 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
                     const int actionIndex = inlineActionIndex[stepId]++;
                     const QString actionName = QString("%1_act%2").arg(stepName).arg(actionIndex);
                     acts << actionCall(actionName, qualifier, duration);
+                    actionNodes[actionName] = id;
                     inlineActionDefs << qMakePair(actionName, code.split('\n'));
                     continue;
                 }
@@ -1290,9 +1301,21 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
     for(auto e=sfcEl.firstChildElement();!e.isNull();e=e.nextSiblingElement()) {
         if(!SfcGraph::node(elemName(e))) continue;
         const int id=e.attribute("localId").toInt(); controlNodes[id]=e;
-        for(const auto& cp : ch(e,"connectionPointIn")) for(const auto& c : ch(cp,"connection")) {
-            const int source=c.attribute("refLocalId").toInt();
-            if(elemName(e)!="actionBlock") { nodeOut[source]<<id; nodeIn[id]<<source; }
+        int input = 0;
+        for (const auto& cp : ch(e, "connectionPointIn")) {
+            for (const auto& c : ch(cp, "connection")) {
+                const int source = c.attribute("refLocalId").toInt();
+                const bool action = elemName(e) == "actionBlock";
+                if (!action) { nodeOut[source] << id; nodeIn[id] << source; }
+                if (g_graphLocations)
+                    out << QString("(* TIZI_WIRE %1 %2 %3 IN:%4 *)").arg(source).arg(action ? "ACTION" : "-").arg(id).arg(input);
+            }
+            ++input;
+        }
+        if (g_graphLocations) {
+            for (const auto& c : inputConnections(fc(e, "condition")))
+                out << QString("(* TIZI_WIRE %1 %2 %3 CONDITION *)").arg(c.refId)
+                           .arg(c.refPort.isEmpty() ? "-" : c.refPort).arg(id);
         }
     }
     auto collectSteps = [&](int transition,bool forward) {
@@ -1337,7 +1360,17 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
     }
 
     // ── 生成步骤定义 ──────────────────────────────────────────
+    if (g_graphLocations) {
+        for (const auto& e : conditionElems) {
+            if (controlNodes.contains(e.localId)) continue;
+            for (const auto& c : e.inputs)
+                out << QString("(* TIZI_WIRE %1 %2 %3 %4 *)").arg(c.refId)
+                           .arg(c.refPort.isEmpty() ? "-" : c.refPort).arg(e.localId)
+                           .arg(c.param.isEmpty() ? "-" : c.param);
+        }
+    }
     for (const auto& [id, s] : steps.asKeyValueRange()) {
+        if (g_graphLocations) out << marker(id);
         if (s.initial)
             out << QString("INITIAL_STEP %1:").arg(s.name);
         else
@@ -1375,6 +1408,7 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
         // Explicit priority makes matiec consume source steps while resolving
         // alternatives. Without it, multiple true alternatives can all fire.
         const auto priority=controlNodes.value(tid).attribute("priority","0");
+        if (g_graphLocations) out << marker(tid);
         out << QString("TRANSITION (PRIORITY := %1) FROM %2 TO %3").arg(priority,from,to);
         out << QString("  := %1;").arg(cond.isEmpty() ? "TRUE" : cond);
         out << "END_TRANSITION";
@@ -1383,6 +1417,7 @@ static QStringList sfcToText(const QDomElement& sfcEl, GraphCompiler::Context& c
 
     // ── 生成内联动作定义 ──────────────────────────────────────
     for (const auto& actionDef : inlineActionDefs) {
+        if (g_graphLocations) out << marker(actionNodes.value(actionDef.first));
         out << QString("ACTION %1:").arg(actionDef.first);
         for (const QString& line : actionDef.second)
             out << "  " + line;
@@ -1916,72 +1951,9 @@ static QStringList defaultConfiguration(const QList<QDomElement>& programs)
         << tasks << bindings << "  END_RESOURCE" << "END_CONFIGURATION" << "";
 }
 
-static QString doConvertNative(const QDomElement& root)
+static QStringList explicitConfigurations(const QDomElement& configs)
 {
     QStringList out;
-    out << "(* Generated by TiZi StGenerator - IEC 61131-3 Structured Text *)";
-    out << "";
-
-    out << prepareTypes(root, true);
-    QDomNodeList pouNodes = root.elementsByTagName("pou");
-    QList<QDomElement> programs;
-    for (int i = 0; i < pouNodes.count(); ++i) {
-        QDomElement pou = pouNodes.at(i).toElement();
-        if (pou.isNull()) continue;
-        const QString pouType = nativePouType(pou.attribute("type"));
-        if (pouType == "program") programs << pou;
-        out << QString("(* %1 : %2 *)")
-               .arg(pou.attribute("name"), pouType);
-        try { out << convertNativePou(pou); }
-        catch (const QString& error) { throw QString("POU %1: %2").arg(pou.attribute("name"), error); }
-    }
-
-    out << defaultConfiguration(programs);
-
-    g_lastError.clear();
-    return out.join('\n');
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// 主转换函数
-// ───────────────────────────────────────────────────────────────────────────
-static QString doConvert(const QString& xmlContent)
-{
-    QDomDocument doc;
-    QString errMsg; int errLine = 0, errCol = 0;
-    if (!doc.setContent(xmlContent, true, &errMsg, &errLine, &errCol)) {
-        g_lastError = QString("XML parse error at line %1, col %2: %3")
-                      .arg(errLine).arg(errCol).arg(errMsg);
-        return {};
-    }
-
-    QDomElement root = doc.documentElement();
-    if (elemName(root) == "TiZiProject") {
-        return doConvertNative(root);
-    }
-    if (elemName(root) != "project") {
-        g_lastError = "Root element is not <project>";
-        return {};
-    }
-
-    QStringList out;
-    out << "(* Generated by TiZi StGenerator - IEC 61131-3 Structured Text *)";
-    out << "";
-
-    QDomElement insts   = fc(root, "instances");
-    QDomElement configs = fc(insts, "configurations");
-
-    // ── POU 定义（必须在 CONFIGURATION 块之前）────────────────────────────
-    QDomElement types = fc(root, "types");
-    out << prepareTypes(root, false);
-    QDomElement pous  = fc(types, "pous");
-    for (const QDomElement& pou : ch(pous, "pou")) {
-        out << QString("(* %1 : %2 *)")
-               .arg(pou.attribute("name"), pou.attribute("pouType"));
-        try { out << convertPou(pou); }
-        catch (const QString& error) { throw QString("POU %1: %2").arg(pou.attribute("name"), error); }
-    }
-
     // ── CONFIGURATION 块 ──────────────────────────────────────────────────
     // VAR_GLOBAL 必须在 CONFIGURATION 内，不能出现在顶层
     for (const QDomElement& cfg : ch(configs, "configuration")) {
@@ -2031,6 +2003,79 @@ static QString doConvert(const QString& xmlContent)
         out << "END_CONFIGURATION";
         out << "";
     }
+
+    return out;
+}
+
+static QString doConvertNative(const QDomElement& root)
+{
+    QStringList out;
+    out << "(* Generated by TiZi StGenerator - IEC 61131-3 Structured Text *)";
+    out << "";
+
+    out << prepareTypes(root, true);
+    QDomNodeList pouNodes = root.elementsByTagName("pou");
+    QList<QDomElement> programs;
+    for (int i = 0; i < pouNodes.count(); ++i) {
+        QDomElement pou = pouNodes.at(i).toElement();
+        if (pou.isNull()) continue;
+        const QString pouType = nativePouType(pou.attribute("type"));
+        if (pouType == "program") programs << pou;
+        out << QString("(* %1 : %2 *)")
+               .arg(pou.attribute("name"), pouType);
+        try { out << convertNativePou(pou); }
+        catch (const QString& error) { throw QString("POU %1: %2").arg(pou.attribute("name"), error); }
+    }
+
+    const auto configs = fc(root, "configurations");
+    out << (ch(configs, "configuration").isEmpty() ? defaultConfiguration(programs)
+                                                   : explicitConfigurations(configs));
+
+    g_lastError.clear();
+    return out.join('\n');
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// 主转换函数
+// ───────────────────────────────────────────────────────────────────────────
+static QString doConvert(const QString& xmlContent)
+{
+    QDomDocument doc;
+    QString errMsg; int errLine = 0, errCol = 0;
+    if (!doc.setContent(xmlContent, true, &errMsg, &errLine, &errCol)) {
+        g_lastError = QString("XML parse error at line %1, col %2: %3")
+                      .arg(errLine).arg(errCol).arg(errMsg);
+        return {};
+    }
+
+    QDomElement root = doc.documentElement();
+    if (elemName(root) == "TiZiProject") {
+        return doConvertNative(root);
+    }
+    if (elemName(root) != "project") {
+        g_lastError = "Root element is not <project>";
+        return {};
+    }
+
+    QStringList out;
+    out << "(* Generated by TiZi StGenerator - IEC 61131-3 Structured Text *)";
+    out << "";
+
+    QDomElement insts   = fc(root, "instances");
+    QDomElement configs = fc(insts, "configurations");
+
+    // ── POU 定义（必须在 CONFIGURATION 块之前）────────────────────────────
+    QDomElement types = fc(root, "types");
+    out << prepareTypes(root, false);
+    QDomElement pous  = fc(types, "pous");
+    for (const QDomElement& pou : ch(pous, "pou")) {
+        out << QString("(* %1 : %2 *)")
+               .arg(pou.attribute("name"), pou.attribute("pouType"));
+        try { out << convertPou(pou); }
+        catch (const QString& error) { throw QString("POU %1: %2").arg(pou.attribute("name"), error); }
+    }
+
+    out << explicitConfigurations(configs);
 
     // ── 没有 CONFIGURATION 但有 PROGRAM POU：生成最小默认配置 ────────────
     if (ch(configs, "configuration").isEmpty()) {

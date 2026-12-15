@@ -37,6 +37,9 @@ extern "C" {
 #include <QSet>
 #include <QSizePolicy>
 #include <QTimer>
+#include <QThread>
+#include <QMutex>
+#include <optional>
 #include <QVBoxLayout>
 
 #include <functional>
@@ -97,11 +100,69 @@ struct SmartSimWidget::UcodeSimulation {
     QJsonArray history;
     QElapsedTimer lastRefresh;
     bool historyPending = false;
+
     uint8_t state[TZ_RESOURCE_MAX_STATE]{};
     uint8_t inputs = 0, outputs = 0;
     bool fault = false;
     UcodeDebug debug;
     uint8_t oldMemory = 0, oldOutputs = 0, sampledInputs = 0;
+    quint64 tick = 0;
+    int scanUs = 0;
+    RunState status = RunState::Stopped;
+    QByteArray retained;
+
+    // Only the scan thread accesses the live VM after start(). The GUI reads
+    // immutable snapshots. A slow paint never queues a backlog of old scans.
+    struct Frame {
+        QVector<SimDebugValue> values;
+        QJsonArray history;
+        RunState status;
+        quint64 tick;
+        int scanUs;
+        quint8 inputs, outputs;
+        QString error;
+        bool position = false, trace = false;
+        int reason, pc;
+        QList<int> points, conditional;
+        quint32 acc;
+        quint64 wide;
+    };
+    QMutex lock;
+    std::optional<Frame> latest;
+    QThread thread;
+    QTimer* timer = nullptr;
+    SmartSimWidget* receiver = nullptr;
+
+    void start(SmartSimWidget* widget) {
+        receiver = widget;
+        timer = new QTimer;
+        timer->setTimerType(Qt::PreciseTimer);
+        timer->setInterval(vm.period_ms);
+        QObject::connect(timer, &QTimer::timeout, timer, [this] { scan(); });
+        QObject::connect(&thread, &QThread::finished, timer, &QObject::deleteLater);
+        timer->moveToThread(&thread);
+        thread.setObjectName("SmartSim UCODE");
+        thread.start();
+    }
+    ~UcodeSimulation() {
+        thread.quit();
+        thread.wait();
+    }
+    // Manual commands are serialized at scan boundaries. The worker never
+    // waits for the GUI, including during shutdown and a program replacement.
+    template<class F> void command(F fn) {
+        QMetaObject::invokeMethod(timer, fn, Qt::BlockingQueuedConnection);
+    }
+    void stop() {
+        timer->stop();
+        status = RunState::Stopped;
+        outputs = 0;
+        execution = {};
+        tz_resource_clear_forces(&vm);
+        debug.setForces({});
+    }
+    bool scan();
+    void snapshot(bool completed = false, bool position = false, QString error = {});
 };
 
 bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mapping)
@@ -127,21 +188,19 @@ bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mappi
     sim->vm.forces = &sim->forces;
     m_symbols = sim->debug.manifest();
     m_cycleMs = sim->vm.period_ms;
+    sim->retained = m_retainRecord;
     m_ucode = std::move(sim);
-    publishExecution();
+    m_ucode->start(this);
     return true;
 }
 
-bool SmartSimWidget::scanUcode()
+bool SmartSimWidget::UcodeSimulation::scan()
 {
-    if (!m_ucode || m_ucode->fault || !m_debugValid) return false;
-    if (m_project->isDirty()) {
-        checkProgram();
-        return false;
-    }
+    Q_ASSERT(QThread::currentThread() == &thread);
+    if (fault) return false;
     QElapsedTimer elapsed;
     elapsed.start();
-    auto& sim = *m_ucode;
+    auto& sim = *this;
     const auto oldMemory = tz_resource_debug_bits(&sim.vm, TZ_EDIT_M, sim.state[1]);
     const auto oldOutputs = tz_resource_debug_bits(&sim.vm, TZ_EDIT_Q, sim.state[0]);
     const bool pending = tz_execution_pending(&sim.execution);
@@ -151,30 +210,22 @@ bool SmartSimWidget::scanUcode()
         using namespace std::chrono;
         return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
     }, nullptr};
-    if (!tz_resource_execute(&sim.vm, quint32((m_tick + 1) * m_cycleMs), inputs, &sim.outputs,
+    if (!tz_resource_execute(&sim.vm, quint32((tick + 1) * vm.period_ms), inputs, &sim.outputs,
                              &limits, &sim.execution)) {
-        sim.execution = {};
-        publishExecution();
-        tz_resource_clear_forces(&sim.vm);
-        sim.debug.setForces({});
-        sim.history = {};
-        sim.historyPending = false;
-        emit traceUpdated({});
-        sim.fault = true;
-        sim.outputs = 0;
-        setRunState(RunState::Stopped);
-        appendLog(sim.debug.faultMessage(sim.vm.fault, sim.vm.fault_pc, sim.vm.fault_index, sim.vm.fault_count));
-        appendLog(tr("UCODE scan failed. Outputs cleared. Reset before running again."));
-        publishUcode();
+        stop();
+        history = {};
+        historyPending = true;
+        fault = true;
+        snapshot(false, true, debug.faultMessage(vm.fault, vm.fault_pc, vm.fault_index, vm.fault_count));
         return false;
     }
-    if (sim.execution.reason) {
-        sim.outputs = 0;
-        setRunState(RunState::Paused);
+    if (execution.reason) {
+        timer->stop();
+        outputs = 0;
+        status = RunState::Paused;
     }
-    if (wasPaused || sim.execution.reason) publishExecution();
-    if (tz_execution_pending(&sim.execution)) {
-        publishUcode();
+    if (tz_execution_pending(&execution)) {
+        snapshot(false, true);
         return true;
     }
     sim.oldMemory = oldMemory;
@@ -183,26 +234,20 @@ bool SmartSimWidget::scanUcode()
     if (sim.vm.retain) {
         uint8_t record[TZ_RETAIN_MAX];
         const auto size = tz_resource_checkpoint(&sim.vm, record, sizeof record);
-        m_retainRecord = QByteArray(reinterpret_cast<const char*>(record), size);
+        retained = QByteArray(reinterpret_cast<const char*>(record), size);
     }
-    ++m_tick;
-    m_scanTimeUs = int(elapsed.nsecsElapsed() / 1000);
-    publishUcode(true);
+    ++tick;
+    scanUs = int(elapsed.nsecsElapsed() / 1000);
+    snapshot(true, wasPaused || execution.reason);
     return true;
 }
 
-void SmartSimWidget::publishUcode(bool completedScan)
+void SmartSimWidget::UcodeSimulation::snapshot(bool completedScan, bool position, QString error)
 {
-    auto& sim = *m_ucode;
-    // Keep the scan clock and trace independent of widget refreshes. Commands,
-    // breakpoints, single steps and faults must always be visible immediately.
-    const bool refresh = !completedScan || m_state != RunState::Running ||
-                         !sim.lastRefresh.isValid() || sim.lastRefresh.elapsed() >= 50;
-    if (!refresh && sim.traceNames.isEmpty()) return;
-    if (sim.fault) {
-        handleRuntimeVariables({});
-        return;
-    }
+    auto& sim = *this;
+    const bool refresh = position || !completedScan || status != RunState::Running ||
+                         !lastRefresh.isValid() || lastRefresh.elapsed() >= 50;
+    if (!refresh && traceNames.isEmpty()) return;
     QByteArray state(sim.vm.state_size, Qt::Uninitialized);
     const bool suspended = tz_execution_pending(&sim.execution);
     TzResource view = sim.vm;
@@ -210,25 +255,67 @@ void SmartSimWidget::publishUcode(bool completedScan)
     tz_resource_debug_state(&view, 0, reinterpret_cast<uint8_t*>(state.data()), view.state_size);
     const auto inputs = tz_resource_debug_bits(&view, TZ_EDIT_I, suspended ? sim.execution.inputs : sim.inputs);
     const auto values = sim.debug.values({state, inputs, suspended ? quint8(state[0]) : sim.outputs,
-        sim.sampledInputs, sim.oldOutputs, sim.oldMemory, m_tick && !suspended});
+        sim.sampledInputs, sim.oldOutputs, sim.oldMemory, tick && !suspended});
     if (completedScan && !sim.traceNames.isEmpty()) {
         QJsonArray vars;
         for (const auto& v : values) {
             if (v.value.isValid() && sim.traceNames.contains(v.name))
                 vars.append(QJsonObject{{"name", v.name}, {"value", QJsonValue::fromVariant(v.value)}});
         }
-        sim.history.append(QJsonObject{{"timeNs", QString::number(m_tick * m_cycleMs * 1000000ULL)}, {"vars", vars}});
+        sim.history.append(QJsonObject{{"timeNs", QString::number(tick * vm.period_ms * 1000000ULL)}, {"vars", vars}});
+        historyPending = true;
         if (sim.history.size() > 256) sim.history.removeFirst();
-        sim.historyPending = true;
     }
     if (!refresh) return;
-    sim.lastRefresh.start();
-    updateStatusLabels();
-    handleRuntimeVariables(values);
-    if (sim.historyPending) {
-        sim.historyPending = false;
-        emit traceUpdated(sim.history);
+    lastRefresh.start();
+    Frame frame{};
+    frame.values = fault ? QVector<SimDebugValue>{} : values;
+    frame.history = history;
+    frame.tick = tick;
+    frame.scanUs = scanUs;
+    frame.inputs = sim.inputs;
+    frame.outputs = outputs;
+    frame.status = status;
+    frame.error = error;
+    frame.reason = execution.reason;
+    frame.pc = execution.pc;
+    frame.acc = quint32(execution.acc);
+    frame.wide = execution.wide;
+    for (unsigned i = 0; i < execution.count; ++i) frame.points << execution.points[i];
+    for (unsigned i = 0; i < execution.conditional_count; ++i) frame.conditional << execution.conditional[i];
+    QMutexLocker guard(&lock);
+    if (latest && error.isEmpty() && fault) frame.error = latest->error;
+    frame.trace = historyPending || (latest && latest->trace);
+    historyPending = false;
+    frame.position = position || (latest && latest->position);
+    if (!latest)
+        QMetaObject::invokeMethod(receiver, &SmartSimWidget::consumeUcode, Qt::QueuedConnection);
+    latest = std::move(frame);
+}
+
+void SmartSimWidget::consumeUcode()
+{
+    if (!m_ucode || !m_debugValid) return;
+    auto& sim = *m_ucode;
+    QMutexLocker guard(&sim.lock);
+    if (!sim.latest) return;
+    const auto frame = std::move(*sim.latest);
+    sim.latest.reset();
+    guard.unlock();
+    m_tick = frame.tick;
+    m_scanTimeUs = frame.scanUs;
+    m_inputBits = frame.inputs;
+    m_outputBits = frame.outputs;
+    if (m_state != frame.status) setRunState(frame.status);
+    else updateStatusLabels();
+    if (frame.position)
+        emit executionPosition(frame.reason, frame.pc, frame.points, frame.conditional, frame.acc, frame.wide);
+    if (!frame.error.isEmpty()) {
+        appendLog(frame.error);
+        appendLog(tr("UCODE scan failed. Outputs cleared. Reset before running again."));
     }
+    if (frame.trace) emit traceUpdated(frame.history);
+    handleRuntimeVariables(frame.values);
 }
 
 SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
@@ -248,10 +335,8 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
         "}"
         "QProgressBar::chunk { background: #2f7dba; border-radius: 3px; }");
 
-    m_scanTimer = new QTimer(this);
-    m_scanTimer->setTimerType(Qt::PreciseTimer);
-    connect(m_scanTimer, &QTimer::timeout, this, [this] {
-        if (m_ucode) scanUcode();
+    if (m_project) connect(m_project, &ProjectModel::changed, this, [this] {
+        if (m_ucode && m_debugValid && m_project->isDirty()) checkProgram();
     });
 
     m_pollTimer = new QTimer(this);
@@ -275,7 +360,7 @@ SmartSimWidget::SmartSimWidget(ProjectModel* project, QWidget* parent)
         handleRuntimeVariables({});emit traceUpdated({});
         emit debugValidityChanged(false, tr("Runtime unavailable"));
         if(m_process && m_process->state()!=QProcess::NotRunning)m_process->kill();
-        m_pollTimer->stop(); m_scanTimer->stop(); setRunState(RunState::Stopped);
+        m_pollTimer->stop(); setRunState(RunState::Stopped);
         emit simulationConnectionChanged(false);
     });
     connect(m_debugSession, &SimDebugSession::runtimeError, this,
@@ -381,7 +466,8 @@ bool SmartSimWidget::downloadProgram(const QByteArray& image, const QJsonObject&
         emit simulationConnectionChanged(true);
         emit debugValidityChanged(true, {});
         m_pollTimer->start();
-        publishUcode();
+        m_ucode->command([&] { m_ucode->snapshot(false, true); });
+        consumeUcode();
     } else if (!startRuntimeProcess()) {m_programLoaded=false;return false;}
 
     setRunState(RunState::Stopped);
@@ -395,10 +481,16 @@ bool SmartSimWidget::runProgram()
         return false;
 
     if (m_ucode) {
-        if (m_ucode->fault) return false;
-        setRunState(RunState::Running);
-        m_scanTimer->start(m_cycleMs);
-        return true;
+        bool ok = false;
+        auto& sim = *m_ucode;
+        sim.command([&] {
+            if (sim.fault) return;
+            sim.status = RunState::Running;
+            sim.timer->start();
+            ok = true;
+        });
+        if (ok) setRunState(RunState::Running);
+        return ok;
     }
     m_debugSession->requestCommand(QJsonObject{{"cmd", "start"}, {"intervalMs", m_cycleMs}});
     m_pollTimer->start();
@@ -409,13 +501,9 @@ bool SmartSimWidget::runProgram()
 void SmartSimWidget::stopProgram() {
     if(!m_runtimeReady)return;
     if (m_ucode) {
-        m_ucode->execution = {};
-        publishExecution();
-        tz_resource_clear_forces(&m_ucode->vm);
-        m_ucode->debug.setForces({});
-        m_ucode->outputs = 0;
-        setRunState(RunState::Stopped);
-        publishUcode();
+        auto& sim = *m_ucode;
+        sim.command([&] { sim.stop(); sim.snapshot(false, true); });
+        consumeUcode();
         return;
     }
     m_debugSession->requestCommand({{"cmd","stop"}});requestVariables();
@@ -423,9 +511,14 @@ void SmartSimWidget::stopProgram() {
 void SmartSimWidget::pauseProgram() {
     if(!m_runtimeReady)return;
     if (m_ucode) {
-        m_ucode->outputs = 0;
-        setRunState(RunState::Paused);
-        publishUcode();
+        auto& sim = *m_ucode;
+        sim.command([&] {
+            sim.timer->stop();
+            sim.outputs = 0;
+            if (!sim.fault) sim.status = RunState::Paused;
+            sim.snapshot();
+        });
+        consumeUcode();
         return;
     }
     m_debugSession->requestCommand({{"cmd","pause"}});requestVariables();
@@ -433,50 +526,67 @@ void SmartSimWidget::pauseProgram() {
 bool SmartSimWidget::resetProgram() {
     if(!ensureSimulator())return false;
     if (m_ucode) {
-        m_retainRecord.clear();
-        m_ucode->execution = {};
-        publishExecution();
-        tz_resource_reset(&m_ucode->vm);
-        m_ucode->debug.setForces({});
-        m_ucode->fault = false;
-        m_ucode->outputs = 0;
-        m_tick = m_scanTimeUs = 0;
-        m_ucode->history = {};
-        m_ucode->historyPending = false;
-        emit traceUpdated({});
-        setRunState(RunState::Stopped);
-        publishUcode();
+        auto& sim = *m_ucode;
+        sim.command([&] {
+            sim.stop();
+            sim.retained.clear();
+            tz_resource_reset(&sim.vm);
+            sim.fault = false;
+            sim.tick = sim.scanUs = 0;
+            sim.history = {};
+            sim.historyPending = true;
+            sim.snapshot(false, true);
+        });
+        consumeUcode();
         return true;
     }
     m_debugSession->requestCommand({{"cmd","reset"}});requestVariables();return true;
 }
 bool SmartSimWidget::stepProgram() {
     if(!ensureSimulator())return false;
-    if (m_ucode) {
-        if (m_state == RunState::Running || !scanUcode()) return false;
-        setRunState(RunState::Paused);
-        return true;
-    }
+    if (m_ucode) return stepUcode(false);
     m_debugSession->requestCommand({{"cmd","step"}});requestVariables();return true;
 }
+
+bool SmartSimWidget::stepUcode(bool instruction)
+{
+    if (m_state == RunState::Running) return false;
+    bool ok = false;
+    auto& sim = *m_ucode;
+    sim.command([&] {
+        if (sim.fault) return;
+        sim.execution.single = instruction;
+        sim.status = RunState::Paused;
+        ok = sim.scan();
+    });
+    consumeUcode();
+    return ok;
+}
+
 void SmartSimWidget::editUcode(int action, const QString& name, const QVariant& value)
 {
-    if (!ensureSimulator() || m_ucode->fault) return;
+    if (!ensureSimulator()) return;
     auto& sim = *m_ucode;
-    if (tz_execution_pending(&sim.execution)) {
-        appendLog(tr("Finish or stop the suspended scan before editing variables."));
-        return;
-    }
-    const auto request = sim.debug.edit(name, action, value);
-    uint8_t reply[2 * TZ_FORCE_MAX];
-    uint16_t length = 0;
-    if (!tz_resource_edit(&sim.vm, reinterpret_cast<const uint8_t*>(request.constData()), request.size(),
-                          reply, &length)) {
-        appendLog(tr("Cannot edit %1. Check the type, address and active forces.").arg(name));
-        return;
-    }
-    sim.debug.setForces(QByteArrayView(reply, length));
-    publishUcode();
+    QString error;
+    sim.command([&] {
+        if (sim.fault) return;
+        if (tz_execution_pending(&sim.execution)) {
+            error = tr("Finish or stop the suspended scan before editing variables.");
+            return;
+        }
+        const auto request = sim.debug.edit(name, action, value);
+        uint8_t reply[2 * TZ_FORCE_MAX];
+        uint16_t length = 0;
+        if (!tz_resource_edit(&sim.vm, reinterpret_cast<const uint8_t*>(request.constData()), request.size(),
+                              reply, &length)) {
+            error = tr("Cannot edit %1. Check the type, address and active forces.").arg(name);
+            return;
+        }
+        sim.debug.setForces(QByteArrayView(reply, length));
+        sim.snapshot();
+    });
+    if (!error.isEmpty()) appendLog(error);
+    consumeUcode();
 }
 
 void SmartSimWidget::writeVariable(const QString& name,const QVariant& value) {
@@ -486,12 +596,18 @@ void SmartSimWidget::writeVariable(const QString& name,const QVariant& value) {
 }
 void SmartSimWidget::setTraceVariables(const QStringList& names) {
     if (m_ucode) {
-        if (m_ucode->traceNames != names) {
-            m_ucode->traceNames = names;
-            m_ucode->history = {};
-            m_ucode->historyPending = false;
-            emit traceUpdated({});
-        }
+        auto& sim = *m_ucode;
+        bool changed = false;
+        sim.command([&] {
+            if (sim.traceNames == names) return;
+            sim.traceNames = names;
+            sim.historyPending = false;
+            sim.history = {};
+            QMutexLocker guard(&sim.lock);
+            if (sim.latest) sim.latest->history = {};
+            changed = true;
+        });
+        if (changed) emit traceUpdated({});
     } else if (ensureSimulator()) m_debugSession->setTraceVariables(names);
 }
 void SmartSimWidget::setPauseCondition(const QString& name,const QString& op,const QVariant& value) {
@@ -499,25 +615,18 @@ void SmartSimWidget::setPauseCondition(const QString& name,const QString& op,con
     if(ensureSimulator())m_debugSession->requestCommand({{"cmd","setCondition"},{"name",name},{"op",op},{"value",QJsonValue::fromVariant(value)}});
 }
 
-void SmartSimWidget::publishExecution()
-{
-    const auto& e = m_ucode->execution;
-    QList<int> points;
-    for (unsigned i = 0; i < e.count; ++i) points << e.points[i];
-    QList<int> conditional;
-    for (unsigned i = 0; i < e.conditional_count; ++i) conditional << e.conditional[i];
-    emit executionPosition(e.reason, e.pc, points, conditional, quint32(e.acc), e.wide);
-}
-
 void SmartSimWidget::configureExecution(const QByteArray& request)
 {
     if (!m_ucode || !ensureSimulator()) return;
-    if (!tz_execution_configure(&m_ucode->vm, &m_ucode->execution,
-                                reinterpret_cast<const uint8_t*>(request.constData()), request.size())) {
-        appendLog(tr("Invalid UCODE breakpoint or pause condition."));
-        return;
-    }
-    publishExecution();
+    auto& sim = *m_ucode;
+    bool ok = false;
+    sim.command([&] {
+        ok = tz_execution_configure(&sim.vm, &sim.execution,
+                                    reinterpret_cast<const uint8_t*>(request.constData()), request.size());
+        if (ok) sim.snapshot(false, true);
+    });
+    if (!ok) appendLog(tr("Invalid UCODE breakpoint or pause condition."));
+    consumeUcode();
 }
 
 void SmartSimWidget::setConditionalBreakpoints(const QList<int>& points, const QString& name,
@@ -534,9 +643,7 @@ void SmartSimWidget::setBreakpoints(const QList<int>& points)
 
 void SmartSimWidget::stepInstruction()
 {
-    if (!m_ucode || m_ucode->fault || m_state == RunState::Running || !ensureSimulator()) return;
-    m_ucode->execution.single = true;
-    stepProgram();
+    if (m_ucode && ensureSimulator()) stepUcode(true);
 }
 
 void SmartSimWidget::forceVariable(const QString& name, const QVariant& value)
@@ -763,11 +870,8 @@ bool SmartSimWidget::checkProgram() {
     if(!valid && m_debugValid) {
         m_debugValid=false;handleRuntimeVariables({});emit traceUpdated({});
         if (m_ucode) {
-            m_ucode->execution = {};
-            publishExecution();
-            tz_resource_clear_forces(&m_ucode->vm);
-            m_ucode->debug.setForces({});
-            m_ucode->outputs = 0;
+            m_ucode->command([&] { m_ucode->stop(); });
+            emit executionPosition(0, 0, {}, {}, 0, 0);
             setRunState(RunState::Stopped);
         }
         else m_debugSession->requestCommand({{"cmd","stop"}});
@@ -819,7 +923,6 @@ bool SmartSimWidget::startRuntimeProcess()
             emit debugValidityChanged(false, tr("Disconnected"));
             appendLog(tr("runtime exited with code %1.").arg(exitCode));
             m_pollTimer->stop();
-            m_scanTimer->stop();
             setRunState(RunState::Stopped);
             emit simulationConnectionChanged(false);
         });
@@ -1105,8 +1208,8 @@ void SmartSimWidget::handleRuntimeVariables(const QVector<SimDebugValue>& vars)
             bars[i]->setValue(int(qBound(0.0, scaled, 10000.0)));
         }
     };
-    setDigital(m_diVars, m_diLeds, "#22c55e", m_ucode ? m_ucode->inputs : 0);
-    setDigital(m_doVars, m_doLeds, "#38bdf8", m_ucode ? m_ucode->outputs : 0);
+    setDigital(m_diVars, m_diLeds, "#22c55e", m_inputBits);
+    setDigital(m_doVars, m_doLeds, "#38bdf8", m_outputBits);
     setAnalog(m_aiVars, m_aiBars);
     setAnalog(m_aoVars, m_aoBars);
     emit debugValuesChanged(vars);
@@ -1114,7 +1217,11 @@ void SmartSimWidget::handleRuntimeVariables(const QVector<SimDebugValue>& vars)
 
 void SmartSimWidget::stopRuntime()
 {
-    m_scanTimer->stop();
+    if (m_ucode) {
+        auto& sim = *m_ucode;
+        sim.command([&] { sim.timer->stop(); m_retainRecord = sim.retained; });
+        m_ucode.reset();
+    }
     m_pollTimer->stop();
     if (!m_process || m_process->state() == QProcess::NotRunning)
         return;
@@ -1130,7 +1237,6 @@ void SmartSimWidget::stopRuntime()
 void SmartSimWidget::setRunState(RunState state)
 {
     m_state = state;
-    m_scanTimer->stop();
 
     updateControls();
     updateStatusLabels();
@@ -1188,9 +1294,14 @@ bool SmartSimWidget::eventFilter(QObject* watched, QEvent* event)
 void SmartSimWidget::toggleDigitalInput(int index)
 {
     if (m_ucode) {
-        if (index >= 0 && index < m_ucode->vm.inputs && ensureSimulator()) {
-            m_ucode->inputs ^= uint8_t(1 << index);
-            publishUcode();
+        if (index >= 0 && ensureSimulator()) {
+            auto& sim = *m_ucode;
+            sim.command([&] {
+                if (index >= sim.vm.inputs) return;
+                sim.inputs ^= uint8_t(1 << index);
+                sim.snapshot();
+            });
+            consumeUcode();
         }
         return;
     }

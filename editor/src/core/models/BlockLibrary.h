@@ -15,6 +15,7 @@ struct Definition {
     QStringList category, inputs, outputs;
     QMap<QString,QString> inputTypes, outputTypes;
     QSet<QString> inOut;
+    int firmwareId = 0, abi = 0, stateBytes = 0;
     bool function = false, extensible = false, user = false;
 
     void pin(bool input, const QString& key, const QString& type) {
@@ -89,6 +90,25 @@ inline const QList<Definition>& standard() {
     return entries;
 }
 
+// The compiler and VM consume the same manifest. Keep the signatures
+// available when reopening a drawing even if its driver is not installed.
+inline const QList<Definition>& firmware() {
+    static const auto entries = [] {
+        QList<Definition> result;
+#define TZ_FIRMWARE_BLOCK(number, symbol, version, signal, preset, output, bytes, implementation) \
+        { Definition d; d.name = #symbol; d.firmwareId = number; d.abi = version; d.stateBytes = bytes; \
+          d.pin(true, "IN", #signal); d.pin(true, "PT", #preset); d.pin(false, "Q", #output); \
+          d.category << "Firmware Blocks"; result << d; }
+#include "../../../../runtime/include/tizi_firmware.def"
+#undef TZ_FIRMWARE_BLOCK
+        for (auto& d : result)
+            if (d.name == "TZ_DI_FILTER")
+                d.comment = "Digital input filter. PT is a constant delay, e.g. T#20ms.";
+        return result;
+    }();
+    return entries;
+}
+
 inline Definition fromPou(const PouModel& pou) {
     Definition d;
     if (pou.pouType == PouType::Program) return d;
@@ -126,6 +146,7 @@ inline Definition lookup(const QString& name, const ProjectModel* project=nullpt
     static const auto byName = [] {
         QMap<QString,Definition> map;
         for (const auto& d : standard()) map.insert(d.name.toUpper(),d);
+        for (const auto& d : firmware()) map.insert(d.name,d);
         return map;
     }();
     auto key=name.toUpper();

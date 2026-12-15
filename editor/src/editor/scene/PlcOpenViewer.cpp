@@ -2,6 +2,7 @@
 // 继承 LadderScene，增加 PLCopen XML 导入/导出及 FBD/SFC 渲染
 
 #include "PlcOpenViewer.h"
+#include <QJsonObject>
 #include "../../app/UiLanguage.h"
 #include "WireGeometry.h"
 #include "../../sim/DebugValue.h"
@@ -1392,6 +1393,7 @@ void PlcOpenViewer::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 void PlcOpenViewer::drawForeground(QPainter* painter, const QRectF& rect)
 {
     paintOnline(painter);
+    paintDebugMarks(painter);
     if (m_readOnly) return;
     painter->save();
     const qreal scale = qMax(qSqrt(qPow(painter->worldTransform().m11(),2)+qPow(painter->worldTransform().m12(),2)), .05);
@@ -1485,6 +1487,88 @@ bool PlcOpenViewer::selectElement(int localId)
     item->setSelected(true);
     item->ensureVisible();
     return true;
+}
+
+static QString wireKey(int src, const QString& output, int dst, const QString& input)
+{
+    // SFC fan-out indices are visual. PLCopen identifies each flow by the
+    // predecessor step and its destination input. Action ports are distinct.
+    const auto pin = output.startsWith("out:", Qt::CaseInsensitive) ? QString() : output.toUpper();
+    return QString("%1:%2>%3:%4").arg(src).arg(pin).arg(dst).arg(input.toUpper());
+}
+
+QString PlcOpenViewer::targetKey(const QJsonObject& location)
+{
+    if (location.contains("node")) return QString::number(location["node"].toInt());
+    return wireKey(location["src"].toInt(), location["output"].toString(),
+                   location["dst"].toInt(), location["input"].toString());
+}
+
+QString PlcOpenViewer::selectedTarget() const
+{
+    const auto selected = selectedItems();
+    if (selected.size() != 1) return {};
+    for (auto it = m_items.cbegin(); it != m_items.cend(); ++it)
+        if (it.value() == selected.first()) return QString::number(it.key());
+    for (const auto& c : m_connections)
+        if (c.wire == selected.first()) return wireKey(c.srcId, c.srcParam, c.dstId, c.dstParam);
+    return {};
+}
+
+QGraphicsItem* PlcOpenViewer::targetItem(const QString& key) const
+{
+    bool node;
+    const int id = key.toInt(&node);
+    if (node) return m_items.value(id);
+    for (const auto& c : m_connections)
+        if (c.wire && c.wire->scene() == this && key == wireKey(c.srcId, c.srcParam, c.dstId, c.dstParam))
+            return c.wire;
+    return nullptr;
+}
+
+bool PlcOpenViewer::selectTarget(const QString& key)
+{
+    auto* item = targetItem(key);
+    if (!item || item->scene() != this) return false;
+    clearSelection();
+    item->setSelected(true);
+    item->ensureVisible();
+    return true;
+}
+
+void PlcOpenViewer::setDebugMarks(const QMap<QString, QColor>& marks)
+{
+    if (m_debugMarks == marks) return;
+    m_debugMarks = marks;
+    update();
+}
+
+void PlcOpenViewer::paintDebugMarks(QPainter* painter) const
+{
+    if (m_debugMarks.isEmpty()) return;
+    painter->save();
+    for (auto it = m_debugMarks.cbegin(); it != m_debugMarks.cend(); ++it) {
+        auto* item = targetItem(it.key());
+        if (!item || item->scene() != this) continue;
+        QPen pen(it.value(), 3);
+        pen.setCosmetic(true);
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        QPointF dot;
+        if (auto* wire = dynamic_cast<QGraphicsPathItem*>(item); wire && it.key().contains('>')) {
+            const auto path = wire->sceneTransform().map(wire->path());
+            painter->drawPath(path);
+            dot = path.pointAtPercent(0.5);
+        } else {
+            const auto box = item->sceneBoundingRect().adjusted(-5, -5, 5, 5);
+            painter->drawRoundedRect(box, 3, 3);
+            dot = box.topLeft();
+        }
+        painter->setPen(Qt::white);
+        painter->setBrush(it.value());
+        painter->drawEllipse(dot, 5, 5);
+    }
+    painter->restore();
 }
 
 void PlcOpenViewer::setOnlineValues(const QMap<QString,QVariant>& values)

@@ -23,6 +23,8 @@ private:
     QPointer<ProjectModel> m_project;
     QTreeWidget* m_tree;
     QTreeWidgetItem* m_users;
+    QTreeWidgetItem* m_firmware = nullptr;
+    QStringList m_driverKey;
     QTextBrowser* m_preview;
     QString m_query;
 };

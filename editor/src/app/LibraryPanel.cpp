@@ -1,4 +1,5 @@
 #include "UiLanguage.h"
+#include "FirmwareBlocks.h"
 #include "LibraryPanel.h"
 #include "BlockPropertiesDialog.h"
 #include "../utils/TreeBranchStyle.h"
@@ -152,6 +153,7 @@ LibraryPanel::LibraryPanel(QWidget* parent) : QWidget(parent) {
 void LibraryPanel::setProject(ProjectModel* project) {
     if (m_project) disconnect(m_project, nullptr, this, nullptr);
     m_project = project;
+    m_driverKey.clear();
     if (project) connect(project, &ProjectModel::changed, this, &LibraryPanel::updateUserBlocks);
     updateUserBlocks();
 }
@@ -159,6 +161,21 @@ void LibraryPanel::setProject(ProjectModel* project) {
 void LibraryPanel::updateUserBlocks() {
     int index = 0;
     bool changed = false;
+    const QStringList key = m_project ? QStringList{m_project->driver, m_project->targetType, m_project->mode}
+                                      : QStringList{QString()};
+    if (key != m_driverKey) {
+        m_driverKey = key;
+        delete m_firmware;
+        m_firmware = nullptr;
+        for (const auto& d : FirmwareBlocks::available(m_project)) {
+            if (!m_firmware) {
+                m_firmware = folder(m_tree->invisibleRootItem(), d.category.first());
+                m_firmware->setText(0, UiLanguage::libraryText(d.category.first()));
+            }
+            setEntry(new QTreeWidgetItem(m_firmware), d);
+        }
+        changed = true;
+    }
     if (m_project) for (const auto* pou : m_project->pous) {
         if (pou->pouType == PouType::Program) continue;
         auto* item = m_users->child(index++);
@@ -205,6 +222,7 @@ void LibraryPanel::preview() {
     const auto d = item->data(0, DefinitionRole).value<Definition>();
     QStringList lines{QString("<b>%1</b> · %2").arg(d.name.toHtmlEscaped(),
                       d.function ? tr("Function") : tr("Function Block"))};
+    if (d.firmwareId) lines << QString("0x%1 · ABI v%2 · %3 B").arg(d.firmwareId, 4, 16, QChar('0')).arg(d.abi).arg(d.stateBytes);
     if (!d.comment.isEmpty()) lines << description(d).toHtmlEscaped();
     for (bool input : {true, false}) {
         QStringList pins;
@@ -231,7 +249,7 @@ void LibraryTextEdit::insertFromMimeData(const QMimeData* source) {
 void LibraryTextEdit::insertBlock(const QString& name) {
     if (!m_project || !m_project->pous.contains(m_pou) || isReadOnly()) return;
     const auto d = BlockLibrary::lookup(name, m_project);
-    if (d.name.isEmpty() || (d.user && !d.name.compare(m_pou->name, Qt::CaseInsensitive))) {
+    if (d.name.isEmpty() || !FirmwareBlocks::supports(m_project, d) || (d.user && !d.name.compare(m_pou->name, Qt::CaseInsensitive))) {
         emit message(tr("Unknown library entry or recursive POU call"));
         return;
     }
@@ -272,7 +290,7 @@ void LibraryTextEdit::insertBlock(const QString& name) {
     QStringList args;
     for (const auto& pin : d.inputs) {
         if (!d.function && pin == "EN") continue;
-        const auto value = args.isEmpty() && !selected.isEmpty() ? selected : QString("arg%1").arg(args.size()+1);
+        const auto value = d.firmwareId && pin == "PT" ? QStringLiteral("T#20ms") : args.isEmpty() && !selected.isEmpty() ? selected : QString("arg%1").arg(args.size()+1);
         // IL reserves S, R, LD and other standard FB pin names as operators.
         // The library orders standard FB inputs exactly as declared in matiec.
         const bool positional = (!il && d.function && !d.user) || (il && !d.function && !d.user);

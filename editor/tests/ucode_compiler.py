@@ -61,6 +61,37 @@ class CompilerTests(unittest.TestCase):
         plain = source("motor := run;")
         self.assertEqual(compile_st(plain), compile_st(plain, firmware=FIRMWARE))
 
+    def test_firmware_il_template(self):
+        for args in ("run, T#20ms", "IN := run, PT := T#20ms"):
+            il = source(f"CAL filt({args})\nLD filt.Q\nST motor", "filt : TZ_DI_FILTER;")
+            image, info = compile_st(il, firmware=FIRMWARE)
+            self.assertEqual(image[5], 17)
+            self.assertEqual(info["firmware"][0]["instance"], "INST.FILT")
+
+    def test_graph_instances(self):
+        library = """FUNCTION_BLOCK Gate
+VAR_INPUT signal : BOOL; END_VAR
+VAR_OUTPUT outBit : BOOL; END_VAR
+(* TIZI_LD 1 *)
+(* TIZI_WIRE 1 Q 2 IN *)
+(* TIZI_LD 2 *)
+outBit := NOT signal;
+END_FUNCTION_BLOCK
+"""
+        program = source("first(signal := run); second(signal := first.outBit); motor := second.outBit;",
+                         "first : Gate; second : Gate;")
+        image, info = compile_st(library + program)
+        wires = [loc for loc in info["graph"] if "src" in loc]
+        self.assertEqual([info["frames"][loc["frame"]]["path"] for loc in wires],
+                         ["INST.FIRST", "INST.SECOND"])
+        self.assertLess(wires[0]["start"], wires[1]["start"])
+        for loc in wires:
+            self.assertEqual((loc["output"], loc["input"]), ("Q", "IN"))
+            self.assertLess(loc["start"], loc["end"])
+            self.assertTrue(any(i["start"] == loc["start"] and i["node"] == 2
+                                for i in info["instructions"]))
+        self.assertEqual(image, compile_st(library.replace("(* TIZI_WIRE 1 Q 2 IN *)", "") + program)[0])
+
     def test_project_linking(self):
         library = """FUNCTION_BLOCK Add
 VAR_INPUT n : INT; END_VAR

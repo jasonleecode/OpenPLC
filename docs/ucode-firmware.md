@@ -2,6 +2,13 @@
 
 同一份 UCODE 镜像可以在提供相同固件接口的目标上运行。镜像只保存接口描述、实例和调用指令，具体实现由目标运行时提供。普通 IEC 指令沿用原编码。只有调用固件功能块的程序才要求 v17。
 
+## 从 Library 插入
+
+选择支持 v17 的 UCODE 驱动后，在 Library 的**固件功能块**分类中搜索 `TZ_DI_FILTER`。预览显示接口编号、ABI、私有状态大小和端口。只有驱动声明与[注册表](../runtime/include/tizi_firmware.def)一致的功能块才会显示。切换模式或驱动会刷新分类，旧图中的接口仍可识别。
+
+- 拖到 LD 或 FBD 画布上，会创建本地实例及 IN、PT、Q 端口。连接 BOOL 信号和 TIME 常量，参见 [FBD 滤波样例](../editor/tests/fixtures/ucode_filter_fbd.tizi)。
+- 在 ST 或 IL 中先选中一个 BOOL 输入名，再双击该块。编辑器会插入调用并创建实例，默认延时为 `T#20ms`。IL 的位置参数由链接器转换为对应的 IN、PT 输入。
+
 ## 在 SmartSim 试用
 
 打开[双实例滤波工程](../editor/tests/fixtures/ucode_filter.tizi)，选择 Linux 驱动和 UCODE，构建后连接 SmartSim 并下载。切换 DI0，每次单步执行 10 ms。DO1 在第一拍跟随 DI0，DO0 在第三拍跟随。反向切换同样生效。完整 ST 程序见 [firmware.st](../runtime/tests/firmware.st)。

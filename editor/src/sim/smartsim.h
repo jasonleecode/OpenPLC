@@ -74,11 +74,11 @@ private:
     QByteArray m_retainRecord;
     QString m_retainProject;
     bool loadUcode(const QByteArray& image, const QJsonObject& mapping);
-    bool scanUcode();
+    bool stepUcode(bool instruction);
     void configureExecution(const QByteArray& request);
-    void publishExecution();
+    void consumeUcode();
     void editUcode(int action, const QString& name, const QVariant& value = {});
-    void publishUcode(bool completedScan = false);
+    quint8 m_inputBits = 0, m_outputBits = 0;
     bool ensureSimulator();
     QByteArray fingerprint() const;
     bool checkProgram();
@@ -123,7 +123,6 @@ private:
     QStringList m_aoVars;
     QMap<QString, SimDebugValue> m_lastValues;
 
-    QTimer* m_scanTimer = nullptr;
     QTimer* m_pollTimer = nullptr;
     QProcess* m_process = nullptr;
     SimDebugSession* m_debugSession = nullptr;

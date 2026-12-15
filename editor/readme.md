@@ -10,6 +10,8 @@
 
 [UCODE v17 固件功能块](../docs/ucode-firmware.md)支持按驱动核对接口。可打开[双实例滤波工程](tests/fixtures/ucode_filter.tizi)试用。
 
+通过[项目设置](../docs/ucode-projects.md#编辑资源任务和实例)编辑周期任务、程序实例和全局变量。SmartSim 使用独立线程运行 UCODE。下载后，在画布上选择图元或连线，按 F9 设置[图形断点](../docs/ucode-online.md#图形断点)，按 Shift+F9 设置条件断点。参见 [FBD 滤波样例](tests/fixtures/ucode_filter_fbd.tizi)。
+
 ## 功能特性
 
 - **项目路径**　状态栏左侧显示当前项目的绝对路径。路径过长时悬停可查看全文。临时消息结束后自动恢复，未保存的新项目留空。

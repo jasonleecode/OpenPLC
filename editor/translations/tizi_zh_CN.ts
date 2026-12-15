@@ -3,6 +3,8 @@
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
 <context>
     <name>BlockLibrary</name>
+    <message><source>Firmware Blocks</source><translation>固件功能块</translation></message>
+    <message><source>Digital input filter. PT is a constant delay, e.g. T#20ms.</source><translation>数字输入滤波器。PT 为固定延时，例如 T#20ms。</translation></message>
     <message>
         <source>Standard Functions</source>
         <translation>标准函数</translation>
@@ -1147,6 +1149,10 @@ Runtime is stopped; use Run to start.</source>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>UCODE debugging: select an element or wire. F9 toggles a breakpoint. Shift+F9 sets a conditional breakpoint.</source><translation>UCODE 调试时，选中图元或连线，按 F9 切换断点，按 Shift+F9 设置条件断点。</translation></message>
+
+    <message><source>Resources, tasks and global variables...</source><translation>资源、任务和全局变量…</translation></message>
+
     <message>
         <source>       Error: %1</source>
         <translation>       错误：%1</translation>
@@ -2560,8 +2566,8 @@ Reopen Project Settings to use the new driver.</source>
         <translation>请先暂停当前 UCODE 程序。</translation>
     </message>
     <message>
-        <source>Select an executable ST or IL line in the current build.</source>
-        <translation>请在当前构建对应的 ST 或 IL 源码中选择可执行行。</translation>
+        <source>Select an executable line, graphical element or wire in the current build.</source>
+        <translation>请在当前构建中选择可执行的代码行、图元或连线。</translation>
     </message>
     <message>
         <source>A maximum of %1 instruction breakpoints is supported.</source>
@@ -4196,5 +4202,33 @@ Reopen Project Settings to use the new driver.</source>
         <source>scratch</source>
         <translation>表达式临时变量</translation>
     </message>
+</context>
+<context>
+    <name>ProjectScheduleDialog</name>
+    <message><source>Duplicate global variable %1.</source><translation>全局变量 %1 重复。</translation></message>
+
+    <message><source>Resources, tasks and global variables</source><translation>资源、任务和全局变量</translation></message>
+    <message><source>Configuration</source><translation>配置</translation></message>
+    <message><source>Resource</source><translation>资源</translation></message>
+    <message><source>Task</source><translation>任务</translation></message>
+    <message><source>Program instance</source><translation>程序实例</translation></message>
+    <message><source>Global variable</source><translation>全局变量</translation></message>
+    <message><source>Select a parent to add an item. Use a TIME literal such as T#10ms for the period. An explicit schedule replaces automatic program bindings. Remove all configurations to restore automatic bindings.</source><translation>选中父节点后添加项目。周期请使用 T#10ms 等 TIME 常量。保存配置会替代自动程序绑定，删除全部配置可恢复自动绑定。</translation></message>
+    <message><source>Remove</source><translation>删除</translation></message>
+    <message><source>Item</source><translation>项目</translation></message>
+    <message><source>Name</source><translation>名称</translation></message>
+    <message><source>Period / type</source><translation>周期 / 类型</translation></message>
+    <message><source>Priority / initial value</source><translation>优先级 / 初始值</translation></message>
+    <message><source>Address</source><translation>地址</translation></message>
+    <message><source>Qualifier</source><translation>限定符</translation></message>
+    <message><source>Select a suitable parent first.</source><translation>请先选择合适的父节点。</translation></message>
+    <message><source>Create a PROGRAM first.</source><translation>请先新建一个 PROGRAM。</translation></message>
+    <message><source>Use a unique IEC identifier.</source><translation>请使用不重复的 IEC 标识符。</translation></message>
+    <message><source>UCODE requires one configuration and one resource.</source><translation>UCODE 需要一个配置和一个资源。</translation></message>
+    <message><source>Provide a positive periodic interval and priority 0–65535.</source><translation>请填写大于零的周期和 0–65535 范围内的优先级。</translation></message>
+    <message><source>Bind a program instance to this task.</source><translation>请给任务绑定程序实例。</translation></message>
+    <message><source>Bind at least one program.</source><translation>请至少绑定一个程序。</translation></message>
+    <message><source>Duplicate program instance.</source><translation>程序实例名称重复。</translation></message>
+    <message><source>Select an existing PROGRAM.</source><translation>请选择已有的 PROGRAM。</translation></message>
 </context>
 </TS>

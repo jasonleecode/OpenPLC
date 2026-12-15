@@ -169,7 +169,10 @@ private:
     void setDebugCapabilities(bool symbolic,bool step,bool reset,bool condition);
     void refreshDebugInstances(const QJsonObject& manifest);
     void configurePauseCondition(bool atLine = false);
-    QList<int> currentLinePoints() const;
+    QList<int> currentLinePoints();
+    QString graphInstance(const PouModel* pou) const;
+    QMap<int, QString> m_graphTargets;
+    int m_executionPc = -1;
     void toggleUcodeBreakpoint();
     int ucodeBodyLine(const PouModel* pou) const;
     void showExecution(int reason, int pc, const QList<int>& points,

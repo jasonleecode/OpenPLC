@@ -44,6 +44,7 @@ extern "C" {
 #include "../src/app/MainWindow.h"
 #include "../src/app/LibraryPanel.h"
 #include "../src/app/ProjectManager.h"
+#include "../src/app/ProjectScheduleDialog.h"
 #include "../src/app/DriverModes.h"
 #include "../src/app/UcodeDiagnostics.h"
 #include "../src/editor/scene/PlcOpenViewer.h"
@@ -146,6 +147,7 @@ private slots:
     void blockDeclarations();
     void switchLanguage();
     void libraryPanel();
+    void firmwareLibrary();
     void libraryTemplates();
     void libraryBlockEditing();
     void savedProgramExecutes();
@@ -162,6 +164,11 @@ private slots:
     void projectBuildModes();
     void cleanAndRebuild();
     void ucodeBuild();
+    void graphBreakpoints();
+    void sfcBreakpoints();
+    void firmwareFbd();
+    void firmwareIl();
+    void projectSchedule();
     void ucodeDiagnostics();
     void ucodeDiagnosticLanguages();
     void ucodeBlocks();
@@ -888,6 +895,41 @@ void EditorPersistenceTest::switchLanguage()
     QCOMPARE(scene->toXmlString(), xml);
     QCOMPARE(scene->undoStack()->index(), history);
     QVERIFY(!window.m_project->isDirty());
+}
+
+void EditorPersistenceTest::firmwareLibrary()
+{
+    ProjectModel project;
+    project.driver = "linux";
+    auto* pou = project.addPou("Logic", PouType::Program, PouLanguage::FBD);
+    LibraryPanel library;
+    library.setProject(&project);
+    auto* tree = library.findChild<QTreeWidget*>("libraryTree");
+    auto find = [&] { return tree->findItems("TZ_DI_FILTER", Qt::MatchExactly | Qt::MatchRecursive).value(0); };
+    QVERIFY(!find());
+    project.mode = "UCODE";
+    project.markDirty();
+    QVERIFY(find());
+    tree->setCurrentItem(find());
+    QVERIFY(library.findChild<QTextBrowser*>("libraryPreview")->toPlainText().contains("ABI v1"));
+    PlcOpenViewer scene;
+    scene.initEmpty("FBD");
+    scene.setPou(pou, &project);
+    QVERIFY(scene.addFunctionBlock("TZ_DI_FILTER", {200,100}));
+    QCOMPARE(pou->variables.last().type, QString("TZ_DI_FILTER"));
+    QVERIFY(scene.toXmlString().contains("PT"));
+    scene.undoStack()->undo();
+    QVERIFY(pou->variables.isEmpty());
+    auto* st = project.addPou("Test", PouType::Program, PouLanguage::ST);
+    LibraryTextEdit text(&project, st);
+    text.insertBlock("TZ_DI_FILTER");
+    QCOMPARE(text.toPlainText(), QString("TZ_DI_FILTER_0(IN := arg1, PT := T#20ms);"));
+    project.driver = "lpc824";
+    project.markDirty();
+    QVERIFY(!find());
+    QVERIFY(!scene.addFunctionBlock("TZ_DI_FILTER", {200,100}));
+    text.insertBlock("TZ_DI_FILTER");
+    QCOMPARE(st->variables.size(), 1);
 }
 
 void EditorPersistenceTest::libraryPanel()
@@ -1821,6 +1863,12 @@ void EditorPersistenceTest::smartSimRefresh()
     sim->setTraceVariables({"MAIN_INSTANCE.TOTAL"});
     QSignalSpy refreshes(sim, &SmartSimWidget::debugValuesChanged);
     QSignalSpy history(sim, &SmartSimWidget::traceUpdated);
+    QVERIFY(sim->runProgram());
+    // A blocked GUI event loop must not suspend the PLC scan clock.
+    QThread::msleep(150);
+    sim->pauseProgram();
+    QVERIFY(!history.isEmpty());
+    QVERIFY(history.last().first().toJsonArray().size() >= 5);
     QVERIFY(sim->runProgram());
     QTRY_VERIFY(history.size() >= 3);
     sim->pauseProgram();
@@ -2801,6 +2849,239 @@ void EditorPersistenceTest::cleanAndRebuild()
     reopened.m_project->mode = "UCODE";
     QVERIFY(reopened.cleanBuild());
     QVERIFY(!QFileInfo::exists(peerImage));
+}
+
+void EditorPersistenceTest::projectSchedule()
+{
+    QTemporaryDir tmp;
+    const auto path = tmp.filePath("schedule.tizi");
+    write(path, R"(<TiZiProject name="Sched" driver="linux" targetType="Linux" mode="UCODE">
+      <pou name="Logic" type="program" language="ST"><variables>
+      <var name="Total" class="External" type="INT"/></variables>
+      <code>Total := Total + 1;</code></pou></TiZiProject>)");
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(path));
+    auto* project = w.m_project;
+    ProjectScheduleDialog dialog(project);
+    auto* tree = dialog.findChild<QTreeWidget*>("scheduleTree");
+    auto* cfg = tree->topLevelItem(0);
+    auto* resource = cfg->child(0);
+    auto* task = resource->child(0);
+    auto set = [&](QTreeWidgetItem* item, int column, const QString& text) {
+        auto* edit = qobject_cast<QLineEdit*>(tree->itemWidget(item, column));
+        QVERIFY(edit);
+        edit->setText(text);
+    };
+    auto add = [&](const QString& tag, QTreeWidgetItem* parent) {
+        tree->setCurrentItem(parent);
+        dialog.findChild<QPushButton*>("add_" + tag)->click();
+        return tree->currentItem();
+    };
+    set(resource, 1, "cpu1");
+    set(task, 2, "T#0ms");
+    dialog.accept();
+    QVERIFY(!project->hasSchedule());
+    QVERIFY(!dialog.findChild<QLabel*>("scheduleError")->text().isEmpty());
+    set(task, 2, "T#20ms");
+    set(task, 3, "3");
+    auto* fast = add("task", resource);
+    set(fast, 1, "fast_task");
+    set(add("pouInstance", fast), 1, "fast_instance");
+    auto* shared = add("variable", cfg);
+    set(shared, 1, "Total");
+    set(shared, 2, "INT");
+    set(shared, 3, "7");
+    auto* duplicate = add("variable", resource);
+    set(duplicate, 1, "total");
+    dialog.accept();
+    QVERIFY(!project->hasSchedule());
+    tree->setCurrentItem(duplicate);
+    dialog.findChild<QPushButton*>("removeScheduleItem")->click();
+    dialog.accept();
+    QVERIFY2(dialog.result() == QDialog::Accepted, qPrintable(dialog.findChild<QLabel*>("scheduleError")->text()));
+    QVERIFY(project->isDirty());
+    QVERIFY(w.m_projectManager->saveProject());
+    ProjectModel saved;
+    QVERIFY(saved.loadFromFile(path));
+    QVERIFY(saved.hasSchedule());
+    const auto st = StGenerator::fromXml(QString::fromUtf8(read(path)), false, true);
+    QVERIFY(st.contains("RESOURCE cpu1 ON PLC"));
+    QVERIFY(st.contains("Total : INT := 7;"));
+    QVERIFY(st.contains("PROGRAM fast_instance WITH fast_task : Logic;"));
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    QCOMPARE(w.m_lastUcodeMap["tasks"].toArray().size(), 2);
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    for (int expected : {9, 10, 12}) {
+        QVERIFY(sim->stepProgram());
+        bool matched = false;
+        for (const auto& v : w.m_lastDebugValues)
+            if (v.name == "GLOBAL.TOTAL") matched = v.value.toInt() == expected;
+        QVERIFY(matched);
+    }
+
+    const auto xml = tmp.filePath("import.xml");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_values.tizi", xml));
+    ProjectModel imported;
+    QVERIFY(imported.loadFromFile(xml));
+    QVERIFY(imported.hasSchedule());
+    ProjectScheduleDialog edit(&imported);
+    tree = edit.findChild<QTreeWidget*>("scheduleTree");
+    auto* original = tree->topLevelItem(0);
+    set(original, 1, "edited_config");
+    edit.accept();
+    QVERIFY2(edit.result() == QDialog::Accepted, qPrintable(edit.findChild<QLabel*>("scheduleError")->text()));
+    QVERIFY(imported.saveToFile(xml));
+    QVERIFY(imported.loadFromFile(xml));
+    QCOMPARE(imported.configurations.documentElement().firstChildElement().attribute("name"), QString("edited_config"));
+    ProjectScheduleDialog cancel(&imported);
+    tree = cancel.findChild<QTreeWidget*>("scheduleTree");
+    set(tree->topLevelItem(0), 1, "cancelled");
+    cancel.reject();
+    QCOMPARE(imported.configurations.documentElement().firstChildElement().attribute("name"), QString("edited_config"));
+}
+
+void EditorPersistenceTest::firmwareIl()
+{
+    QTemporaryDir tmp;
+    const auto file = tmp.filePath("filter-il.tizi");
+    ProjectModel project;
+    project.mode = "UCODE";
+    project.driver = "linux";
+    project.projectName = "FilterIL";
+    auto* pou = project.addPou("Logic", PouType::Program, PouLanguage::IL);
+    VariableDecl input;
+    input.name = "SignalIn"; input.type = "BOOL"; input.varClass = "Local";
+    pou->variables << input;
+    LibraryTextEdit editor(&project, pou);
+    editor.setPlainText("SignalIn");
+    editor.selectAll();
+    editor.insertBlock("TZ_DI_FILTER");
+    pou->code = editor.toPlainText() + "\nLD TZ_DI_FILTER_0.Q\nST SignalIn";
+    QVERIFY(project.saveToFile(file));
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(file));
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    QCOMPARE(w.m_lastUcodeMap["firmware"].toArray().size(), 1);
+}
+
+void EditorPersistenceTest::firmwareFbd()
+{
+    QTemporaryDir tmp;
+    const auto file = tmp.filePath("filter-fbd.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_filter_fbd.tizi", file));
+    MainWindow w;
+    w.show();
+    QVERIFY(w.m_projectManager->openProject(file));
+    auto* pou = w.m_project->pous.first();
+    w.openPouTab(pou);
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    QCOMPARE(w.m_lastUcodeMap["firmware"].toArray().size(), 1);
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    auto* scene = w.m_sceneMap.value(pou);
+    QVERIFY(scene && scene->selectTarget("3:Q>4:"));
+    const auto points = w.currentLinePoints();
+    QVERIFY(!points.isEmpty());
+    sim->setConditionalBreakpoints(points, "MAIN_INSTANCE.RAWINPUT", "==", true);
+    QCOMPARE(w.m_conditionalPoints, points);
+    QVERIFY(sim->stepProgram());
+    QVERIFY(!w.m_scanSuspended);
+    toggleUcodeInput(sim, 0);
+    QVERIFY(sim->stepProgram());
+    QVERIFY(w.m_scanSuspended);
+    QCOMPARE(scene->selectedTarget(), QString("3:Q>4:"));
+    w.toggleUcodeBreakpoint();
+    QVERIFY(w.m_conditionalPoints.isEmpty());
+    for (int i = 0; i < 3; ++i) QVERIFY(sim->stepProgram());
+    for (const auto& var : w.m_lastDebugValues)
+        if (var.name == "MAIN_INSTANCE.FILTERED") { QVERIFY(var.value.toBool()); return; }
+    QFAIL("missing output");
+}
+
+void EditorPersistenceTest::sfcBreakpoints()
+{
+    QTemporaryDir tmp;
+    const auto file = tmp.filePath("steps.tizi");
+    ProjectModel imported;
+    QVERIFY(imported.loadFromFile(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/plcopen_sfc_multi_actionblock.tizi"));
+    imported.mode = "UCODE";
+    imported.driver = "linux";
+    QVERIFY(imported.saveToFile(file));
+    MainWindow w;
+    w.show();
+    QVERIFY(w.m_projectManager->openProject(file));
+    auto* pou = w.m_project->pous.first();
+    w.openPouTab(pou);
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    auto* scene = w.m_sceneMap.value(pou);
+    QVERIFY(scene && scene->selectElement(1));
+    QVERIFY(!w.currentLinePoints().isEmpty());
+    const QString wire = "1:ACTION>2:IN:0";
+    QVERIFY(scene->selectTarget(wire));
+    w.toggleUcodeBreakpoint();
+    QVERIFY(!w.m_breakpoints.isEmpty());
+    QVERIFY(sim->stepProgram());
+    QVERIFY(w.m_scanSuspended);
+    QCOMPARE(scene->selectedTarget(), wire);
+}
+
+void EditorPersistenceTest::graphBreakpoints()
+{
+    QTemporaryDir tmp;
+    const auto file = tmp.filePath("graph.tizi");
+    QVERIFY(QFile::copy(QString(TIZI_TEST_SOURCE_DIR) + "/tests/fixtures/ucode_latch_ld.tizi", file));
+    MainWindow w;
+    w.show();
+    QVERIFY(w.m_projectManager->openProject(file));
+    auto* pou = w.m_project->pous.first();
+    w.openPouTab(pou);
+    w.buildProject();
+    QVERIFY2(!w.m_lastBuildOutput.isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    const auto graph = w.m_lastUcodeMap["graph"].toArray();
+    QVERIFY(!graph.isEmpty());
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    auto* scene = w.m_sceneMap.value(pou);
+    QVERIFY(scene);
+    QVERIFY(scene->selectElement(8));
+    const auto block = w.currentLinePoints();
+    QVERIFY(!block.isEmpty());
+    w.toggleUcodeBreakpoint();
+    QCOMPARE(w.m_breakpoints, block);
+    w.toggleUcodeBreakpoint();
+    QVERIFY(w.m_breakpoints.isEmpty());
+    const QString wire = "7:>8:PT";
+    QVERIFY(scene->selectTarget(wire));
+    QCOMPARE(scene->selectedTarget(), wire);
+    w.toggleUcodeBreakpoint();
+    QCOMPARE(w.m_breakpoints, block);
+    QVERIFY(sim->stepProgram());
+    QVERIFY(w.m_scanSuspended);
+    QCOMPARE(w.m_executionPc, block.first());
+    QCOMPARE(scene->selectedTarget(), wire);
+    w.toggleUcodeBreakpoint();
+    QVERIFY(w.m_breakpoints.isEmpty());
+    QVERIFY(sim->stepProgram());
+    QVERIFY(!w.m_scanSuspended);
+    QVERIFY(scene->selectTarget("8:Q>9:"));
+    QVERIFY(!w.currentLinePoints().isEmpty());
+    w.m_project->markDirty();
+    QVERIFY(w.currentLinePoints().isEmpty());
 }
 
 void EditorPersistenceTest::ucodeBuild()

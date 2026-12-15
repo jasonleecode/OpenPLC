@@ -48,6 +48,11 @@ public:
     QString toXmlString();
 
     bool selectElement(int localId);
+    // A graph target is either a localId or a wire with both endpoint pins.
+    static QString targetKey(const QJsonObject& location);
+    QString selectedTarget() const;
+    bool selectTarget(const QString& key);
+    void setDebugMarks(const QMap<QString, QColor>& marks);
     void setOnlineValues(const QMap<QString,QVariant>& values);
     void setMode(EditorMode mode) override;
     bool isSfc() const { return m_bodyLanguage == "SFC"; }
@@ -70,6 +75,9 @@ protected:
     void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
 
 private:
+    QMap<QString,QColor> m_debugMarks;
+    QGraphicsItem* targetItem(const QString& key) const;
+    void paintDebugMarks(QPainter* painter) const;
     QMap<QString,QVariant> m_onlineValues;
     void paintOnline(QPainter* painter) const;
     // ── PLCopen XML 渲染 ──────────────────────────────────────

@@ -33,6 +33,12 @@ public:
     QString linker     = "gcc";
     QString ldflags;
 
+    // Detached PLCopen <configurations> subtree shared by both file formats.
+    // No explicit configuration means the legacy automatic PROGRAM schedule.
+    QDomDocument configurations;
+    bool hasSchedule() const {
+        return !configurations.documentElement().firstChildElement("configuration").isNull();
+    }
     bool isPlcOpenSource() const { return m_isPlcOpenSource; }
     bool isDirty() const { return m_dirty; }
     void markDirty();

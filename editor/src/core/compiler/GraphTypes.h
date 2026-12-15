@@ -21,7 +21,7 @@ struct Signature {
 inline QMap<QString, Signature> standardSignatures() {
     static const auto catalog = [] {
         QMap<QString, Signature> values;
-        for (const auto& def : BlockLibrary::standard()) {
+        for (const auto& def : BlockLibrary::standard() + BlockLibrary::firmware()) {
             Signature s;
             s.function = def.function;
             s.extensible = def.extensible;
