@@ -37,7 +37,7 @@ class CompilerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "instruction version: 13 required"):
                 compile_st(text, instruction_limit=12)
         with self.assertRaisesRegex(ValueError, "state bytes: 138 required"):
-            compile_st(source("v32 := v0;", " ".join(f"v{i} : REAL;" for i in range(33))))
+            compile_st(source("v32 := v0;", " ".join(f"v{i} : REAL;" for i in range(33))), state_limit=134)
 
     def test_project_linking(self):
         library = """FUNCTION_BLOCK Add
@@ -249,7 +249,7 @@ END_FUNCTION_BLOCK
                 ("x AT %QB0 : BYTE;", "motor := run;", "unsupported AT"),
                 ("x AT %MB0 : WORD;", "motor := run;", "unsupported AT"),
                 ("x AT %MX0.8 : BOOL;", "motor := run;", "unsupported AT"),
-                ("".join(f"x{i} : DWORD;" for i in range(65)), "motor := run;", "UD slot capacity")):
+                ("".join(f"x{i} : DWORD;" for i in range(256)), "motor := run;", "UD slot capacity")):
             with self.subTest(decl=decl, body=body), self.assertRaisesRegex(ValueError, error):
                 compile_st(source(body, decl))
 
@@ -421,8 +421,8 @@ END_FUNCTION_BLOCK
         program = source("motor := run;")
         _, meta = compile_st(program, image_limit=8192, state_limit=2048)
         mem = meta["memory"]
-        self.assertEqual(mem["image"]["limit_bytes"], 4096)
-        self.assertEqual(mem["state"]["limit_bytes"], 134)
+        self.assertEqual(mem["image"]["limit_bytes"], 8192)
+        self.assertEqual(mem["state"]["limit_bytes"], 2048)
         self.assertIsNone(mem["image"]["partition_bytes"])
         for partition, reserved in ((None, 1), (4096, -1), (4096, 4096), (64, 65)):
             with self.assertRaisesRegex(ValueError, "partition"):
@@ -438,6 +438,103 @@ END_FUNCTION_BLOCK
         with self.assertRaisesRegex(ValueError, "state bytes: 10 required.*fixed 6, variables 4"):
             compile_st(source("x := 0.5;", "x : REAL;"), state_limit=9)
 
+    def test_value_types(self):
+        text = (Path(__file__).resolve().parents[2] / "runtime/tests/values.st").read_text()
+        image, info = compile_st(text)
+        self.assertEqual(image[5], 15)
+        self.assertEqual(info["enums"]["STAGE"], ["IDLE", "BUSY", "DONE"])
+        self.assertEqual(info["strings"]["INST.LABELTEXT"]["capacity"], 16)
+        self.assertEqual(len(info["strings"]["INST.LABELTEXT"]["words"]), 4)
+        self.assertEqual(info["symbols"]["INST.STARTED"][0], "DT")
+        self.assertFalse(any(".$DATA" in name for name in info["symbols"]))
+        # Enum names and order affect the meaning of retained ordinal values.
+        reordered = text.replace("(Idle, Busy, Done)", "(Idle, Done, Busy)")
+        self.assertNotEqual(info["memory"]["retain"]["layout_id"],
+                            compile_st(reordered)[1]["memory"]["retain"]["layout_id"])
+        for wrong, detail in [
+                (text.replace("Stage#Busy", "Stage#Missing"), "unknown enum member"),
+                (text.replace("Idle, Busy", "Idle, idle"), "invalid enum member"),
+                (text.replace("phase := Done", "phase := 1"), "expected STAGE"),
+                (text.replace("Stage#Busy", "Busy + 1"), "unsupported operation"),
+                (text.replace("STRING[16]", "STRING[3]"), "capacity exceeded"),
+                (text.replace("STRING[16]", "STRING[0]"), "length must"),
+                (text.replace("2024-02-29", "2023-02-29"), "invalid calendar"),
+                (text.replace("12:34:56.789", "24:00:00"), "invalid calendar"),
+                (text.replace("12:34:56.789", "12:34:56.7891"), "invalid calendar"),
+                (text.replace("= currentTime", "= currentDate"), "expected TOD"),
+                (text.replace("Busy:", "Idle:"), "overlapping CASE"),
+                (text.replace("1 TO 3", "1 TO 3 BY 0"), "step must"),
+                (text.replace("1 TO 3", "32767 TO 32767"), "counter out of range"),
+                (text.replace("samples[idx] := idx * 2;", "idx := idx + 1;"), "counter is read-only")]:
+            with self.subTest(detail=detail), self.assertRaisesRegex(ValueError, detail):
+                compile_st(wrong)
+        with self.assertRaisesRegex(ValueError, "capacity exceeded"):
+            compile_st(source("msg := '中文';", "msg : STRING[5];"))
+        with self.assertRaisesRegex(ValueError, "overlapping CASE"):
+            compile_st(source("CASE n OF 1..4: motor := run; 3,5: motor := FALSE; END_CASE;", "n : INT;"))
+
+    def test_wide_types(self):
+        image, info = compile_st(source(
+            "n := LINT#-9223372036854775808; u := ULINT#18446744073709551615; "
+            "bits := LWORD#16#FFFF_FFFF_FFFF_FFFF; r := 4294967296.5; "
+            "r := 1.0 + r; n := TRUNC(r); motor := r > 1.0;",
+            "n : LINT; u : ULINT; bits : LWORD; r : LREAL;"))
+        self.assertEqual(image[5], 15)
+        self.assertEqual(info["memory"]["image"]["header_bytes"], 72)
+        for bank in ("LI", "ULI", "LW", "LF"):
+            self.assertGreaterEqual(info["memory"]["state"]["layout"][bank]["bytes"], 8)
+        with self.assertRaisesRegex(ValueError, "instruction version: 15 required"):
+            compile_st(source("n := 1;", "n : LINT;"), instruction_limit=14)
+        for kind, literal in (("LINT", "9223372036854775808"), ("ULINT", "-1"),
+                              ("LWORD", "18446744073709551616"), ("LREAL", "1.5E400")):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "out of range"):
+                compile_st(source(f"x := {kind}#{literal};", f"x : {kind};"))
+
+    def test_compound_types(self):
+        text = (Path(__file__).resolve().parents[2] / "runtime/tests/compound.st").read_text()
+        image, info = compile_st(text)
+        self.assertEqual(image[5], 15)
+        self.assertEqual(set(info["array_bounds"].values()), {-1})
+        self.assertEqual(len(info["memory"]["retain"]["variables"]), 6)
+        for pc in info["array_bounds"]:
+            self.assertIn(image[info["memory"]["image"]["header_bytes"] +
+                                info["memory"]["image"]["initial_bytes"] + int(pc)], (25, 50))
+        for wrong, detail in [
+            (text.replace("buffer[pos].valid", "buffer[2].valid"), "invalid field or array index"),
+            (text.replace("previous[pos].count", "previous[pos].bad"), "invalid field or array index"),
+            (text.replace("[-1..1]", "[1..0]"), "invalid or oversized array range"),
+            (text.replace("previous : Samples", "previous : ARRAY [1..3] OF Sample"), "incompatible compound"),
+            (text.replace("valid : BOOL;", "count : BOOL;"), "duplicate variable"),
+            (text.replace("buffer[pos].valid", "buffer[advance].valid"), "array index requires"),
+        ]:
+            with self.subTest(detail=detail), self.assertRaisesRegex(ValueError, detail):
+                compile_st(wrong)
+        # A small fixed-index array is still a legacy program.
+        self.assertLess(compile_st(source("motor := a[1];", "a : ARRAY [1..2] OF BOOL;"))[0][5], 15)
+
+    def test_v14_budgets(self):
+        for kib in (4, 8, 16, 64):
+            size = kib * 1024
+            # Account for the header, END and CRC before filling the code area.
+            count, extra = divmod(size - (25 if kib == 4 else 73), 4)
+            program = source("motor := run;" * (count - 1) + "motor := " + "NOT " * extra + "run;")
+            image, meta = compile_st(program, image_limit=size)
+            self.assertEqual(len(image), size)
+            self.assertEqual(image[5], 1 if kib == 4 else 14)
+            self.assertEqual(meta["memory"]["image"]["free_bytes"], 0)
+            with self.assertRaisesRegex(ValueError, f"image bytes: {size} required, target limit {size-1}"):
+                compile_st(program, image_limit=size - 1)
+
+        decl = " ".join(f"v{i} : DINT;" for i in range(130))
+        program = source("v129 := v0;", decl)
+        image, meta = compile_st(program, image_limit=4096, state_limit=526)
+        self.assertEqual(image[5], 14)
+        self.assertEqual(meta["memory"]["state"]["free_bytes"], 0)
+        with self.assertRaisesRegex(ValueError, "state bytes: 526 required"):
+            compile_st(program, state_limit=525)
+        with self.assertRaisesRegex(ValueError, "instruction version: 14 required"):
+            compile_st(program, instruction_limit=13)
+
     def test_limits(self):
         program = source("motor := run;")
         for limit in ("di", "do", "image_limit", "state_limit"):
@@ -445,6 +542,31 @@ END_FUNCTION_BLOCK
                 compile_st(program, **{limit: 0})
         with self.assertRaisesRegex(ValueError, "DI:"):
             compile_st(source("motor := run;", "unused AT %IX0.4 : BOOL;"))
+
+    def test_loops(self):
+        text = (Path(__file__).resolve().parents[2] / "runtime/tests/loops.st").read_text()
+        image, info = compile_st(text)
+        self.assertEqual(image[5], 16)
+        self.assertEqual(info["instruction_version"], 16)
+        with self.assertRaisesRegex(ValueError, "instruction version: 16 required"):
+            compile_st(text, instruction_limit=15)
+        for stop, version in [(2, 2), (300, 16)]:
+            blob, _ = compile_st(source(f"FOR i := 1 TO {stop} DO motor := run; END_FOR;", "i : INT;"))
+            self.assertEqual(blob[5], version)
+        for body, detail in [
+                ("WHILE run DO motor := run; END_REPEAT;", "unexpected END_REPEAT"),
+                ("WHILE 3 DO EXIT; END_WHILE;", "BOOL"),
+                ("REPEAT motor := run; UNTIL i END_REPEAT;", "BOOL"),
+                ("FOR i := 1 TO n BY 0 DO EXIT; END_FOR;", "step must"),
+                ("FOR i := 1 TO n DO i := 2; END_FOR;", "read-only"),
+                ("FOR i := 1 TO n DO FOR i := 1 TO 2 DO EXIT; END_FOR; END_FOR;", "counter"),
+                ("WHILE run DO " * 9 + "EXIT; " + "END_WHILE; " * 9, "nesting")]:
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, detail):
+                compile_st(source(body, "i, n : INT;"))
+        for invalid in ("LOOP", "LOOP\nLD I0\nIF\nEND_LOOP", "LD I0\nBREAK_IF",
+                        "LOOP\nBREAK_IF\nEND_LOOP", "LOOP\nEND_IF", "LD INT:1\nCHECK_STEP"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                assemble(invalid + "\nEND")
 
     def test_budget_origins(self):
         # The first crossing is actionable even if later code increases the total.
@@ -461,16 +583,16 @@ END_FUNCTION_BLOCK
                 compile_st(source("motor := run;", "n : INT;\n    x : REAL;"), **limit)
         with self.assertRaisesRegex(ValueError, r"^project.st:8:1: state bytes: 10 required"):
             compile_st(source("motor := run;\nn := 1 + (2 * 3);", "n : INT;"), state_limit=8)
-        # END takes the 4097th byte. Point to the final assignment, not END_PROGRAM.
+        # The first assignment crossing 4 KiB also promotes the header to v14.
         full = "motor := run;\n" * 1017 + "motor := NOT NOT NOT NOT run;"
-        with self.assertRaisesRegex(ValueError, r"^project.st:1024:1: image bytes: at least 4097"):
-            compile_st(source(full))
+        with self.assertRaisesRegex(ValueError, r"^project.st:1024:1: image bytes: 4149"):
+            compile_st(source(full), image_limit=4096)
         with self.assertRaisesRegex(ValueError, r"^state bytes: 4 required"):
             compile_st(source("motor := run;"), state_limit=3)
         with self.assertRaisesRegex(ValueError, r"^project.st:7:1: missing END_IF"):
             compile_st(source("IF run THEN\nmotor := run;"))
-        with self.assertRaisesRegex(ValueError, r"^project.st:8:1: unsupported ST statement WHILE"):
-            compile_st(source("motor := run;\nWHILE run DO motor := run; END_WHILE;"))
+        with self.assertRaisesRegex(ValueError, r"^project.st:8:1: unsupported ST statement RETURN"):
+            compile_st(source("motor := run;\nRETURN;"))
 
     def test_bistable_allocation(self):
         declarations = " ".join(f"hold{i} : SR;" for i in range(8))
@@ -596,16 +718,16 @@ END_FUNCTION_BLOCK
             ("run := TRUE;", "", "inputs are read-only"),
             ("motor := run;", "alias AT %QX0.0 : BOOL;", "duplicate address"),
             ("motor := run;", "x AT %MW0 : INT;", "unsupported AT"),
-            ("motor := run;", "x : LREAL;", "unsupported type"),
+            ("motor := run;", "x : WSTRING;", "unsupported type"),
             ("motor := run;", "x : REAL := 1.0E40;", "out of range"),
             ("x := REAL#-1.0E-50;", "x : REAL;", "out of range"),
             ("x := 0.5 + INT#2;", "x : REAL;", "expected REAL"),
             ("x := REAL_TO_INT(n);", "x : INT; n : DINT;", "expected REAL"),
             ("x := TRUNC(2.5);", "x : REAL;", "integer result"),
-            ("motor := run;", " ".join(f"f{i} : REAL;" for i in range(65)), "capacity"),
+            ("motor := run;", " ".join(f"f{i} : REAL;" for i in range(256)), "capacity"),
             ("motor := 2;", "", "expected BOOL"),
             ("cnt := 32768;", "cnt : INT;", "range"),
-            ("motor := run;", " ".join(f"b{i} : BOOL;" for i in range(129)), "capacity"),
+            ("motor := run;", " ".join(f"b{i} : BOOL;" for i in range(233)), "capacity"),
             ("(* TIZI_LD 17 *) motor := bad;", "", "17.*unknown variable"),
             ("latch(S := run, R := run);", "latch : SR;", "SR requires"),
             ("latch(S := run);", "latch : RS;", "RS requires"),
@@ -618,7 +740,7 @@ END_FUNCTION_BLOCK
             ("c(CU := run, R := FALSE, PV := n);", "c : CTU; n : INT;", "PV must"),
             ("c(CU := run, CD := run, R := FALSE, PV := 1);", "c : CTUD;", "CTUD requires"),
             ("c(CU := run, R := 1, PV := 2);", "c : CTU;", "expected BOOL"),
-            ("WHILE run DO motor := run; END_WHILE;", "", "WHILE"),
+            ("EXIT;", "", "EXIT outside loop"),
         ]:
             with self.subTest(body=body, decl=decl), self.assertRaisesRegex(
                     ValueError, rf"project.st:\d+:\d+.*{detail}"):

@@ -122,7 +122,7 @@ include/             平台专用头文件 (嵌入式平台)
   "name": "Linux x86_64",
   "mode": ["UCODE", "NCC", "XCODE"],
   "compiler": {
-    "ucode": {"max_instruction_version": 7, "max_image_bytes": 4096, "max_state_bytes": 134, "di_count": 4, "do_count": 4},
+    "ucode": {"max_instruction_version": 16, "max_image_bytes": 65536, "max_state_bytes": 8192, "di_count": 4, "do_count": 4},
     "ncc": {
       "cc": "gcc",
       "cflags": ["-w"],

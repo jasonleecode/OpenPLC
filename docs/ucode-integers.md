@@ -40,7 +40,7 @@ LowPart := UDINT_TO_UINT(Result MOD UDINT#65536);
 
 TZRS 文件格式仍为 1。v12 头部共 52 B，前 46 B 沿用 [v9 布局](ucode-retain.md)。偏移 46～49 依次存放 SI、USI、UI、UDI 的保持掩码。偏移 50 的低、高四位分别存放 SI、USI 的槽数，偏移 51 同理存放 UI、UDI 的槽数。四类初值和状态按上述顺序追加在 UD 之后，按小端存放。
 
-v12 每种整数最多 8 槽。[v13 扩展寻址](ucode-projects.md)将数值区上限提高到每种 64 槽。变量和表达式临时值共用槽位，所有类型共享 134 B 状态区，镜像上限仍为 4096 B。实际用量见[构建报告](ucode-memory.md)。
+v12 每种整数最多 8 槽。[v13 扩展寻址](ucode-projects.md)将数值区上限提高到每种 64 槽。变量和表达式临时值共用槽位，所有类型共享 134 B 状态区，镜像上限仍为 4096 B。[v14](ucode-capacity.md) 将上限提高到每种 255 槽、状态区 8192 B、镜像 65536 B。实际用量见[构建报告](ucode-memory.md)。
 
 数值操作数的槽区编号 8～11 依次表示 SI、USI、UI、UDI。操作码 85 用于数值转换，86 用于 REAL 向四种新整数截断，87 用于 SINT 取绝对值。85 和 86 后紧跟一个字节，高四位表示源类型，低四位表示目标类型。此处类型编号 0～10 依次为 INT、DINT、TIME、REAL、BYTE、WORD、DWORD、SINT、USINT、UINT、UDINT，跳过计数器 CV。TIME 不参与转换。
 

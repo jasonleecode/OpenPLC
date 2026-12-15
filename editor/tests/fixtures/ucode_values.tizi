@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <fileHeader companyName="TiZi" productName="TiZi" productVersion="1"/>
+  <contentHeader name="UCODE Values"/>
+  <types>
+    <dataTypes>
+      <dataType name="Stage">
+        <baseType><enum><values><value name="Idle"/><value name="Busy"/><value name="Done"/></values></enum></baseType>
+        <initialValue><simpleValue value="Idle"/></initialValue>
+      </dataType>
+    </dataTypes>
+    <pous>
+      <pou name="Main" pouType="program">
+        <interface>
+          <localVars retain="true">
+            <variable name="phase"><type><derived name="Stage"/></type></variable>
+            <variable name="labelText"><type><string length="16"/></type><initialValue><simpleValue value="'Idle'"/></initialValue></variable>
+            <variable name="started"><type><DT/></type><initialValue><simpleValue value="DT#1969-12-31-23:59:59.999"/></initialValue></variable>
+          </localVars>
+          <localVars>
+            <variable name="active" address="%QX0.0"><type><BOOL/></type></variable>
+            <variable name="valid" address="%QX0.1"><type><BOOL/></type></variable>
+            <variable name="finished" address="%QX0.2"><type><BOOL/></type></variable>
+            <variable name="samples"><type><array><dimension lower="1" upper="3"/><baseType><INT/></baseType></array></type></variable>
+            <variable name="idx"><type><INT/></type></variable>
+            <variable name="total"><type><INT/></type></variable>
+            <variable name="currentDate"><type><DATE/></type><initialValue><simpleValue value="DATE#2024-02-29"/></initialValue></variable>
+            <variable name="currentTime"><type><TOD/></type><initialValue><simpleValue value="TOD#12:34:56.789"/></initialValue></variable>
+          </localVars>
+        </interface>
+        <body><ST><xhtml:p><![CDATA[total := 0;
+FOR idx := 1 TO 3 DO
+    samples[idx] := idx * 2;
+    total := total + samples[idx];
+END_FOR;
+CASE phase OF
+    Idle:
+        phase := Stage#Busy;
+        labelText := 'Run';
+        started := CONCAT_DATE_TOD(currentDate, currentTime);
+    Busy:
+        phase := Done;
+        labelText := 'Done';
+    ELSE
+        phase := Idle;
+        labelText := 'Idle';
+END_CASE;
+active := phase = Busy AND labelText = 'Run' AND LEN(labelText) = 3;
+valid := total = 12 AND idx = 4 AND DT_TO_DATE(started) = currentDate
+         AND DT_TO_TOD(started) = currentTime;
+finished := phase = Done AND labelText = 'Done';
+]]></xhtml:p></ST></body>
+      </pou>
+    </pous>
+  </types>
+  <TiZiBuild driver="linux" mode="UCODE" targetType="Linux"/>
+  <instances><configurations><configuration name="config"><resource name="resource1">
+    <task name="tick" interval="T#100ms" priority="1">
+      <pouInstance name="inst" typeName="Main"/>
+    </task>
+  </resource></configuration></configurations></instances>
+</project>

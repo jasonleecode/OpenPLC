@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <fileHeader companyName="TiZi" productName="TiZi" productVersion="1"/>
+  <contentHeader name="UCODE Samples"/>
+  <types>
+    <dataTypes>
+      <dataType name="Reading">
+        <baseType><struct>
+          <variable name="Count"><type><LINT/></type><initialValue><simpleValue value="4294967296"/></initialValue></variable>
+          <variable name="Valid"><type><BOOL/></type></variable>
+        </struct></baseType>
+      </dataType>
+      <dataType name="Readings">
+        <baseType><array>
+          <dimension lower="-1" upper="1"/>
+          <baseType><derived name="Reading"/></baseType>
+        </array></baseType>
+      </dataType>
+    </dataTypes>
+    <pous>
+      <pou name="Main" pouType="program">
+        <interface><localVars>
+          <variable name="Buffer"><type><derived name="Readings"/></type></variable>
+          <variable name="Position"><type><INT/></type><initialValue><simpleValue value="-1"/></initialValue></variable>
+          <variable name="Latest"><type><LINT/></type></variable>
+        </localVars></interface>
+        <body><ST><xhtml:p><![CDATA[Buffer[Position].Count := Buffer[Position].Count + 1;
+Buffer[Position].Valid := TRUE;
+Latest := Buffer[Position].Count;
+Position := Position + 1;
+IF Position > 1 THEN
+    Position := -1;
+END_IF;]]></xhtml:p></ST></body>
+      </pou>
+    </pous>
+  </types>
+  <TiZiBuild driver="linux" mode="UCODE" targetType="Linux"/>
+  <instances><configurations><configuration name="config"><resource name="resource1">
+    <task name="tick" interval="T#100ms" priority="1">
+      <pouInstance name="inst" typeName="Main"/>
+    </task>
+  </resource></configuration></configurations></instances>
+</project>

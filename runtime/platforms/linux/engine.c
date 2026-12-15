@@ -70,7 +70,7 @@ static bool module_debug(uint8_t mode, const UserLogic_t*u, uint8_t op, uint16_t
     return false;
 #endif
 }
-static void worker(int fd, const char*path, uint8_t mode, const char *store)
+static void worker(int fd, const char*path, uint8_t mode, const char *store, unsigned watchdog_ms)
 {
     /* Isolate faults/hangs in user code. The parent remains the transport/scheduling supervisor. */
     for (int i = 3; i < 4096; i++) if (i != fd) close(i);
@@ -78,11 +78,16 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store)
     void*module = NULL;
     const UserLogic_t*u = NULL;
 #ifdef TIZI_WITH_UCODE
+    /* Leave time for the worker to report the fault before the RPC watchdog. */
+    const TzScanLimits limits = {.now_us = tz_host_now,
+        .timeout_us = watchdog_ms * 500u < TZ_SCAN_TIMEOUT_US ? watchdog_ms * 500u : TZ_SCAN_TIMEOUT_US};
     TzResource vm = {0};
     TzRetainFile retain = {.store = store};
     uint8_t digest[SHA256_DIGEST_LENGTH], prior_q = 0, prior_m = 0;
-    uint8_t resource[TZ_RESOURCE_MAX_IMAGE + 1], state[TZ_RESOURCE_MAX_STATE];
+    /* One forked worker owns one VM. Keep the full image off its stack. */
+    static uint8_t resource[TZ_RESOURCE_MAX_IMAGE + 1], state[TZ_RESOURCE_MAX_STATE];
 #else
+    (void)watchdog_ms;
     (void)store;
 #endif
 #ifdef TIZI_WITH_XCODE
@@ -167,7 +172,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store)
             else if (mode == TZ_MODE_UCODE) {
                 prior_q = state[0];
                 prior_m = state[1];
-                reply.ok = tz_resource_scan(&vm, clock_ms, inputs, &outputs);
+                reply.ok = tz_resource_scan_limited(&vm, clock_ms, inputs, &outputs, &limits);
                 if (reply.ok && vm.retain && !tz_retain_save(&retain, &vm)) {
                     fprintf(stderr, "UCODE RETAIN storage failure, stopping worker\n");
                     reply.ok = 0;
@@ -227,7 +232,26 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store)
                     reply.length = 40;
                 }
                 reply.ok = 1;
-            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_SNAPSHOT) {
+            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_CAPTURE) {
+                /* The runtime thread collects these pages between two scans. */
+                if (!q.index) {
+                    memcpy(reply.data, digest, sizeof digest);
+                    reply.data[32] = inputs;
+                    reply.data[33] = prior_q;
+                    reply.data[34] = prior_m;
+                    tz_p16(reply.data + 35, vm.state_size);
+                    reply.length = 37;
+                    reply.ok = 1;
+                } else if (q.index <= vm.state_size) {
+                    unsigned offset = q.index - 1;
+                    unsigned n = vm.state_size - offset;
+                    if (n > sizeof reply.data) n = sizeof reply.data;
+                    memcpy(reply.data, state + offset, n);
+                    reply.length = (uint16_t)n;
+                    reply.ok = 1;
+                }
+            } else if (mode == TZ_MODE_UCODE && q.inputs == TZ_UCODE_SNAPSHOT &&
+                       vm.state_size <= TZ_PAYLOAD - TZ_UCODE_HEADER) {
                 memcpy(reply.data, digest, sizeof digest);
                 reply.data[32] = inputs;
                 reply.data[33] = prior_q;
@@ -314,7 +338,7 @@ bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
     }
     if (!child) {
         close(pair[0]);
-        worker(pair[1], path, mode, h->store);
+        worker(pair[1], path, mode, h->store, h->watchdog_ms);
     }
     close(pair[1]);
     TzHost candidate = *h;

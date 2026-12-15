@@ -3183,6 +3183,18 @@ Reopen Project Settings to use the new driver.</source>
 <context>
     <name>UcodeDebug</name>
     <message>
+        <source>Scan instruction budget exhausted</source>
+        <translation>单次扫描的指令预算已耗尽</translation>
+    </message>
+    <message>
+        <source>Scan timed out</source>
+        <translation>单次扫描超时</translation>
+    </message>
+    <message>
+        <source>FOR step is zero</source>
+        <translation>FOR 循环步长为零</translation>
+    </message>
+    <message>
         <source>UCODE execution fault</source>
         <translation>UCODE 执行故障</translation>
     </message>
@@ -3201,6 +3213,10 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>Negative shift count N=%1 for %2-bit input</source>
         <translation>移位量 N=%1 为负数，输入位宽为 %2 位</translation>
+    </message>
+    <message>
+        <source>Array index %1 outside %2..%3</source>
+        <translation>数组下标 %1 超出范围 %2..%3</translation>
     </message>
     <message>
         <source>MUX index K=%1 outside 0..%2</source>
@@ -3224,6 +3240,18 @@ Reopen Project Settings to use the new driver.</source>
 </context>
 <context>
     <name>UcodeDiagnostics</name>
+    <message>
+        <source>EXIT outside loop</source>
+        <translation>EXIT 只能在循环内使用</translation>
+    </message>
+    <message>
+        <source>missing FOR expression</source>
+        <translation>FOR 循环缺少表达式</translation>
+    </message>
+    <message>
+        <source>control nesting exceeds 8</source>
+        <translation>控制结构嵌套超过 8 层</translation>
+    </message>
     <message>
         <source>Initial value has incompatible data type.</source>
         <translation>初值与变量的数据类型不兼容。</translation>
@@ -3617,6 +3645,14 @@ Reopen Project Settings to use the new driver.</source>
         <translation>IL 跳转目标 %1 未定义或位于前方已执行的代码中。</translation>
     </message>
     <message>
+        <source>VAR_IN_OUT requires an uninitialized scalar</source>
+        <translation>VAR_IN_OUT 需要未初始化的标量。</translation>
+    </message>
+    <message>
+        <source>cannot infer IL accumulator type</source>
+        <translation>无法推断 IL 累加器的类型。</translation>
+    </message>
+    <message>
         <source>missing IL accumulator</source>
         <translation>IL 累加器尚未加载。</translation>
     </message>
@@ -3657,10 +3693,6 @@ Reopen Project Settings to use the new driver.</source>
         <translation>未知 SFC 动作 %1。</translation>
     </message>
     <message>
-        <source>RETAIN requires one of the first 8 %1 slots</source>
-        <translation>RETAIN 必须使用 %1 区的前 8 个槽位。</translation>
-    </message>
-    <message>
         <source>Only periodic tasks are supported.</source>
         <translation>目前仅支持周期任务。</translation>
     </message>
@@ -3689,8 +3721,8 @@ Reopen Project Settings to use the new driver.</source>
         <translation>ELSE 重复出现。</translation>
     </message>
     <message>
-        <source>first instruction must be LD or LDN</source>
-        <translation>程序缺少有效的起始指令，应以 LD 或 LDN 开始。</translation>
+        <source>first instruction must be LD or LDN or LOOP</source>
+        <translation>程序缺少有效的起始指令，应以 LD、LDN 或 LOOP 开始。</translation>
     </message>
     <message>
         <source>TIME supports addition, subtraction and comparisons</source>
@@ -3791,6 +3823,158 @@ Reopen Project Settings to use the new driver.</source>
     <message>
         <source>overlapping address %1 for %2 conflicts with %3 AT %4 on line %5</source>
         <translation>%2 的地址 %1 与第 %5 行 %3 的地址 %4 重叠。</translation>
+    </message>
+    <message>
+        <source>unsupported compound return type</source>
+        <translation>暂不支持复合类型的函数返回值。</translation>
+    </message>
+    <message>
+        <source>invalid calendar literal %1</source>
+        <translation>日期或时间字面量 %1 无效。</translation>
+    </message>
+    <message>
+        <source>expected STRING literal</source>
+        <translation>需要 STRING 字面量。</translation>
+    </message>
+    <message>
+        <source>STRING capacity exceeded</source>
+        <translation>字符串超出声明长度。</translation>
+    </message>
+    <message>
+        <source>invalid STRING escape</source>
+        <translation>字符串转义序列无效。</translation>
+    </message>
+    <message>
+        <source>STRING length must be in 1..255</source>
+        <translation>STRING 长度必须在 1 到 255 之间。</translation>
+    </message>
+    <message>
+        <source>unknown enum member %1</source>
+        <translation>未知的枚举成员 %1。</translation>
+    </message>
+    <message>
+        <source>ambiguous enum member %1</source>
+        <translation>枚举成员 %1 存在歧义，请指定枚举类型。</translation>
+    </message>
+    <message>
+        <source>invalid enum member %1</source>
+        <translation>枚举成员 %1 无效。</translation>
+    </message>
+    <message>
+        <source>Invalid enum member %1 in %2</source>
+        <translation>%2 中的枚举成员 %1 无效。</translation>
+    </message>
+    <message>
+        <source>Empty enum %1</source>
+        <translation>枚举 %1 为空。</translation>
+    </message>
+    <message>
+        <source>expected STRING operand</source>
+        <translation>需要 STRING 操作数。</translation>
+    </message>
+    <message>
+        <source>unsupported STRING expression</source>
+        <translation>暂不支持该 STRING 表达式。</translation>
+    </message>
+    <message>
+        <source>CONCAT requires two STRING operands</source>
+        <translation>CONCAT 需要两个 STRING 操作数。</translation>
+    </message>
+    <message>
+        <source>unsupported operation on %1</source>
+        <translation>暂不支持对 %1 执行此操作。</translation>
+    </message>
+    <message>
+        <source>control nesting limit exceeded</source>
+        <translation>控制语句嵌套过深。</translation>
+    </message>
+    <message>
+        <source>FOR counter is read-only in loop body</source>
+        <translation>FOR 计数变量在循环体内只读。</translation>
+    </message>
+    <message>
+        <source>FOR requires a writable integer counter</source>
+        <translation>FOR 需要可写的整数计数变量。</translation>
+    </message>
+    <message>
+        <source>FOR step must not be zero</source>
+        <translation>FOR 步长不能为零。</translation>
+    </message>
+    <message>
+        <source>FOR counter out of range</source>
+        <translation>FOR 计数变量超出范围。</translation>
+    </message>
+    <message>
+        <source>CASE requires an integer or enum selector</source>
+        <translation>CASE 选择值必须是整数或枚举。</translation>
+    </message>
+    <message>
+        <source>invalid or overlapping CASE labels</source>
+        <translation>CASE 分支值无效或范围重叠。</translation>
+    </message>
+    <message>
+        <source>CASE expansion limit exceeded</source>
+        <translation>CASE 分支超过展开上限。</translation>
+    </message>
+    <message>
+        <source>CASE requires at least one label</source>
+        <translation>CASE 至少需要一个分支值。</translation>
+    </message>
+    <message>
+        <source>invalid array bound</source>
+        <translation>数组边界无效。</translation>
+    </message>
+    <message>
+        <source>compound type nesting limit exceeded</source>
+        <translation>复合类型嵌套过深。</translation>
+    </message>
+    <message>
+        <source>invalid or oversized array range</source>
+        <translation>数组范围无效或过大。</translation>
+    </message>
+    <message>
+        <source>empty STRUCT</source>
+        <translation>结构体至少需要一个字段。</translation>
+    </message>
+    <message>
+        <source>compound initializer is not supported</source>
+        <translation>暂不支持复合初值。</translation>
+    </message>
+    <message>
+        <source>compound AT mapping is not supported</source>
+        <translation>暂不支持复合类型的 AT 映射。</translation>
+    </message>
+    <message>
+        <source>duplicate type %1</source>
+        <translation>类型 %1 重复定义。</translation>
+    </message>
+    <message>
+        <source>invalid field or array index %1</source>
+        <translation>字段或数组下标 %1 无效。</translation>
+    </message>
+    <message>
+        <source>invalid array index</source>
+        <translation>数组下标无效。</translation>
+    </message>
+    <message>
+        <source>array index requires INT or DINT</source>
+        <translation>数组下标需要 INT 或 DINT 类型。</translation>
+    </message>
+    <message>
+        <source>incompatible compound types</source>
+        <translation>复合类型不兼容。</translation>
+    </message>
+    <message>
+        <source>compound argument requires a variable</source>
+        <translation>复合类型参数需要传入变量。</translation>
+    </message>
+    <message>
+        <source>LREAL literal out of range: %1</source>
+        <translation>LREAL 字面量 %1 超出范围。</translation>
+    </message>
+    <message>
+        <source>invalid LREAL literal: %1</source>
+        <translation>LREAL 字面量 %1 无效。</translation>
     </message>
     <message>
         <source>unsupported type %1</source>

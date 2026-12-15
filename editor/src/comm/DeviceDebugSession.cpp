@@ -226,6 +226,19 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         emit errorOccurred(m_ucode.faultMessage(quint8(data[32]), pc, index, detailed ? quint8(data[39]) : 0));
         return;
     }
+    if (cmd == TZ_UCODE_CAPTURE) {
+        if (!m_ucodeActive || !m_symbolic) return;
+        if (data.size() != 4 || tz_u32(reinterpret_cast<const uint8_t*>(data.constData())) !=
+                TZ_UCODE_HEADER + m_ucode.stateSize() ||
+                TZ_UCODE_HEADER + m_ucode.stateSize() > m_protocol->snapshotCapacity()) {
+            fail(tr("UCODE snapshot does not match the current build."));
+            return;
+        }
+        m_snapshotSize = TZ_UCODE_HEADER + m_ucode.stateSize();
+        m_snapshotData.clear();
+        readSnapshot();
+        return;
+    }
     if (cmd == TZ_UCODE_SNAPSHOT) {
         m_readIndex = -1;
         if (!m_ucodeActive || !m_symbolic) return;
@@ -320,6 +333,10 @@ void DeviceDebugSession::response(uint8_t cmd, const QByteArray& data)
         m_snapshotData += data;
         if (m_snapshotData.size() < m_snapshotSize) {
             readSnapshot();
+            return;
+        }
+        if (m_ucodeActive) {
+            response(TZ_UCODE_SNAPSHOT, m_snapshotData);
             return;
         }
         const auto* bytes = reinterpret_cast<const uint8_t*>(m_snapshotData.constData());
@@ -417,7 +434,8 @@ void DeviceDebugSession::poll()
     m_values.clear();
     if (m_ucodeActive) {
         m_readIndex = 0;
-        m_protocol->requestCommand(TZ_UCODE_SNAPSHOT);
+        m_protocol->requestCommand(TZ_UCODE_HEADER + m_ucode.stateSize() > TZ_PAYLOAD
+                                   ? TZ_UCODE_CAPTURE : TZ_UCODE_SNAPSHOT);
         return;
     }
     if (m_symbols.isEmpty()) {

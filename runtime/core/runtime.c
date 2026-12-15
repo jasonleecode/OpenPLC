@@ -50,8 +50,10 @@ void tz_runtime_init(TzRuntime*r, TzEngine e, TzPlatform p, uint32_t seed)
     r->engine = e;
     if (p.modes & TZ_MODE_UCODE) {
         if (p.ucode.image_bytes > p.image_limit) p.ucode.image_bytes = p.image_limit;
-        if (p.ucode.image_bytes > TZ_RESOURCE_MAX_IMAGE) p.ucode.image_bytes = TZ_RESOURCE_MAX_IMAGE;
-        if (p.ucode.state_bytes > TZ_RESOURCE_MAX_STATE) p.ucode.state_bytes = TZ_RESOURCE_MAX_STATE;
+        uint32_t image_max = p.ucode.max_version >= 14 ? TZ_RESOURCE_MAX_IMAGE : TZ_RESOURCE_LEGACY_IMAGE;
+        uint32_t state_max = p.ucode.max_version >= 14 ? TZ_RESOURCE_MAX_STATE : TZ_RESOURCE_LEGACY_STATE;
+        if (p.ucode.image_bytes > image_max) p.ucode.image_bytes = image_max;
+        if (p.ucode.state_bytes > state_max) p.ucode.state_bytes = state_max;
         if (!p.ucode.max_version || !p.ucode.image_bytes || !p.ucode.state_bytes)
             p.modes &= (uint8_t)~TZ_MODE_UCODE;
     }
@@ -203,7 +205,7 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
         if (r->fault) return TZ_FAULT;
         if (!debug(r, TZ_UCODE_SNAPSHOT, 0, b, &n)) return r->fault ? TZ_FAULT : TZ_UNSUPPORTED;
-        if (n < 35 + 4 || n > 35 + TZ_RESOURCE_MAX_STATE) return TZ_INVALID;
+        if (n < 35 + 4 || n > TZ_PAYLOAD - 17) return TZ_INVALID;
         /* The worker holds the last completed scan. Pause can independently
          * clear external Q without modifying the program's Q image. */
         memmove(b + 17, b, n);
@@ -213,6 +215,34 @@ static uint8_t execute(TzRuntime*r, const TzMessage*q, TzMessage*a)
         r->platform.read_io(r->platform.context, &di, b + 16);
         if (!r->tick) b[49] = di;
         a->length = 17 + n;
+        return TZ_OK;
+    }
+    case TZ_UCODE_CAPTURE: {
+        if (len) return TZ_INVALID;
+        if (mode(r) != TZ_MODE_UCODE) return TZ_UNSUPPORTED;
+        if (r->fault) return TZ_FAULT;
+        r->snapshot_length = 0;
+        if (!debug(r, TZ_UCODE_CAPTURE, 0, b, &n)) return r->fault ? TZ_FAULT : TZ_UNSUPPORTED;
+        if (n != 37) return TZ_INVALID;
+        uint32_t size = tz_u16(b + 35);
+        if (size < 4 || size > r->platform.ucode.state_bytes || size + TZ_UCODE_HEADER > TZ_SNAPSHOT_BYTES)
+            return TZ_LIMIT;
+        uint8_t di;
+        tz_p64(r->snapshot, r->tick);
+        tz_p64(r->snapshot + 8, r->logical_ms * 1000000);
+        r->platform.read_io(r->platform.context, &di, r->snapshot + 16);
+        memcpy(r->snapshot + 17, b, 35);
+        if (!r->tick) r->snapshot[49] = di;
+        for (unsigned off = 0; off < size; off += n) {
+            n = 0;
+            if (!debug(r, TZ_UCODE_CAPTURE, (uint16_t)(off + 1), b, &n))
+                return r->fault ? TZ_FAULT : TZ_UNSUPPORTED;
+            if (!n || n > TZ_PAYLOAD || n > size - off) return TZ_INVALID;
+            memcpy(r->snapshot + TZ_UCODE_HEADER + off, b, n);
+        }
+        r->snapshot_length = size + TZ_UCODE_HEADER;
+        tz_p32(b, r->snapshot_length);
+        a->length = 4;
         return TZ_OK;
     }
     case TZ_SNAPSHOT: {

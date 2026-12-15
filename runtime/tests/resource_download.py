@@ -107,14 +107,129 @@ def check_retain(binary, store):
         c.close()
 
 
+def check_large(binary, store):
+    image, info = compile_st(Path(__file__).with_name("large.st").read_text())
+    layout = info["memory"]["state"]["layout"]
+    assert image[5] == 14 and info["state_bytes"] > 272
+    digest = hashlib.sha256(image).digest()
+
+    def read(c, advance=False):
+        size, = struct.unpack("<I", c.call(0x37))
+        assert size == 52 + info["state_bytes"]
+        if advance:
+            c.call(0x25, b"\1")
+        data = b"".join(c.call(0x33, struct.pack("<I", off)) for off in range(0, size, 272))
+        assert len(data) == size and data[17:49] == digest
+        tick, = struct.unpack_from("<Q", data)
+        n, = struct.unpack_from("<i", data, 52 + layout["D"]["offset"] + 8*4)
+        x, = struct.unpack_from("<f", data, 52 + layout["F"]["offset"] + 8*4)
+        m = int(info["symbols"]["INST.HIGHBIT"][1][1:])
+        bit = (data[52 + layout["extra_m"]["offset"] + m // 8 - 1] >> (m % 8)) & 1
+        return tick, n, x, bit
+
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        c.download(image, MODE)
+        c.call(0x34, status=2)
+        c.call(0x25, b"\1")
+        # Force the live scan forward between freeze and page retrieval.
+        assert read(c, advance=True) == (1, 1, 1.0, 1)
+        assert read(c) == (2, 2, 2.0, 0)
+        c.call(0x25, b"\1")
+        saved = (store / "retain.bin").read_bytes()
+        assert len(saved) == info["memory"]["retain"]["record_bytes"] == 482
+        assert saved[:4] == b"TZR3"
+        c.close()
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        assert read(c) == (0, 3, 3.0, 1)
+        c.call(0x25, b"\0")
+        assert read(c) == (0, 0, 0.0, 0)
+        c.close()
+
+
+def check_wide(binary, store):
+    image, info = compile_st(Path(__file__).with_name("wide.st").read_text())
+    layout = info["memory"]["state"]["layout"]
+
+    def values(client):
+        frame = client.call(0x34)
+        return tuple(struct.unpack_from("<" + fmt, frame, 52 + layout[bank]["offset"])[0]
+                     for bank, fmt in (("LI", "q"), ("ULI", "Q"), ("LW", "Q"), ("LF", "d")))
+
+    initial = (-4294967296, 2**64 - 1, 2**63, 4294967296.5)
+    first = (-4294967297, 2**64 - 2, 1, 4294967297.5)
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        c.download(image, MODE)
+        assert values(c) == initial
+        c.call(0x25, bytes([1]))
+        assert values(c) == first
+        record = (store / "retain.bin").read_bytes()
+        assert record[:4] == b"TZR4" and len(record) == info["memory"]["retain"]["record_bytes"]
+        c.close()
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        assert values(c) == first
+        c.call(0x25, bytes([0]))
+        assert values(c) == initial
+        c.close()
+
+
+def check_values(binary, store):
+    source = Path(__file__).with_name("values.st").read_text()
+    image, info = compile_st(source)
+    layout = info["memory"]["state"]["layout"]
+
+    def snapshot(client):
+        frame = client.call(0x34)[52:]
+        assert len(frame) == info["state_bytes"]
+        index = int(info["symbols"]["INST.PHASE"][1][1:])
+        phase, = struct.unpack_from("<h", frame, layout["W"]["offset"] + 2*index)
+        length = frame[layout["USI"]["offset"]]
+        text = bytearray()
+        for slot in info["strings"]["INST.LABELTEXT"]["words"]:
+            offset = layout["UDI"]["offset"] + 4*int(slot[3:])
+            text.extend(frame[offset:offset+4][::-1])
+        started, = struct.unpack_from("<q", frame, layout["LI"]["offset"])
+        return phase, bytes(text[:length]), started
+
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        c.download(image, MODE)
+        assert snapshot(c) == (0, b"Idle", -1)
+        c.call(0x25, bytes([1]))
+        saved = snapshot(c)
+        assert saved == (1, b"Run", 1709210096789)
+        c.close()
+    with server(binary, store) as (_, port):
+        c = tcp(port)
+        c.hello()
+        assert snapshot(c) == saved
+        c.call(0x25, bytes([1]))
+        assert snapshot(c) == (2, b"Done", saved[2])
+        changed, _ = compile_st(source.replace("(Idle, Busy, Done)", "(Idle, Done, Busy)"))
+        c.download(changed, MODE)
+        assert snapshot(c) == (0, b"Idle", -1)
+        c.close()
+
+
 def run(binary, root):
+    check_values(binary, root / "values")
+    check_wide(binary, root / "wide")
+    check_large(binary, root / "large")
     source = (ROOT / "runtime/examples/latch.tzil").read_text()
     image = assemble(source)
     branch = assemble((ROOT / "runtime/examples/branch.tzil").read_text())
     assert len(image) == 43
     for invalid in ("LD I0\nST I0\nEND", "LD I0", "END", source + "NOT",
-                    "LD I0\nTON T0 1\nTON T0 2\nEND", "LD I0\nTON T8 0\nEND",
-                    "LD I0\n" + "NOT\n" * 4070 + "END"):
+                    "LD I0\nTON T0 1\nTON T0 2\nEND", "LD I0\nTON T32 0\nEND",
+                    "LD I0\n" + "NOT\n" * 65536 + "END"):
         try:
             assemble(invalid)
         except ValueError:
@@ -127,11 +242,11 @@ def run(binary, root):
         hello, caps = c.hello(), c.call(0x13)
         assert len(hello) == len(caps) == 16 and hello[0] & MODE and caps[5] & 0x18 == 0x18
         assert struct.unpack_from("<I", hello, 3)[0] == 1048576
-        limits = struct.pack("<BBBBII", 1, 1, 1, 13, 4096, 134)
+        limits = struct.pack("<BBBBII", 1, 1, 1, 16, 65536, 8192)
         assert c.call(0x36) == limits and c.status()[0] == 4
         c.call(0x36, b"x", status=1)
         c.call(0x40, struct.pack("<BII", 9, 43, 0), status=2)
-        c.call(0x40, struct.pack("<BII", MODE, 4097, 0), status=10)
+        c.call(0x40, struct.pack("<BII", MODE, 65537, 0), status=10)
         for n in (-1, -2147483648):
             shift = assemble(f"LD DINT:{n}\nST D0\nLD DWORD:1\nROR D0\nEND")
             c.download(shift, MODE)
@@ -141,8 +256,8 @@ def run(binary, root):
             c.call(0x25, b"\0")
             c.call(0x35, status=1)
         # Maximum-size image exercises multiple frames and initial memory.
-        full = assemble("LD M0\n" + "NOT\n" * 4067 + "ST Q0\nEND", 25, 0)
-        assert len(full) == 4096
+        full = assemble("LD M0\n" + "NOT\n" * 65459 + "ST Q0\nEND", 25, 0)
+        assert len(full) == 65536
         c.download(full, MODE)
         assert struct.unpack_from("<I", c.status(), 25)[0] == 25
         c.call(0x25, b"\1")
@@ -171,6 +286,17 @@ def run(binary, root):
             assert c.status()[0] == 3 and c.call(0x12)[1] == 0
             c.call(0x34, status=9)
             assert c.call(0x35) == hashlib.sha256(mux).digest() + struct.pack("<BHiB", 3, 10, index, 2)
+            c.call(0x25, b"\0")
+            c.call(0x35, status=1)
+        # A stuck scan should leave the worker available for inspection and reset.
+        for source, reason, pc in (("LD I0\nST Q0\nLOOP\nEND_LOOP\nEND", 6, 7),
+                                   ("LD I0\nST Q0\nLDN I0\nCHECK_STEP\nEND", 8, 6)):
+            stuck = assemble(source)
+            c.download(stuck, MODE)
+            c.call(0x25, b"\1", status=9)
+            assert c.status()[0] == 3 and c.call(0x12)[1] == 0
+            c.call(0x34, status=9)
+            assert c.call(0x35) == hashlib.sha256(stuck).digest() + struct.pack("<BH", reason, pc)
             c.call(0x25, b"\0")
             c.call(0x35, status=1)
         # First scan succeeds. Second scan must enter Fault and clear outputs.

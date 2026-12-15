@@ -12,6 +12,7 @@ extern "C" {
 #include "../core/compiler/DebugSymbols.h"
 #include "../core/models/ProjectModel.h"
 
+#include <chrono>
 #include <QDateTime>
 #include <QCoreApplication>
 #include <QDir>
@@ -136,7 +137,11 @@ bool SmartSimWidget::scanUcode()
     sim.oldMemory = sim.state[1];
     sim.oldOutputs = sim.state[0];
     sim.sampledInputs = sim.inputs;
-    if (!tz_resource_scan(&sim.vm, quint32((m_tick + 1) * m_cycleMs), sim.inputs, &sim.outputs)) {
+    static const TzScanLimits limits{TZ_SCAN_BUDGET, TZ_SCAN_TIMEOUT_US, [](void *) -> uint64_t {
+        using namespace std::chrono;
+        return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    }, nullptr};
+    if (!tz_resource_scan_limited(&sim.vm, quint32((m_tick + 1) * m_cycleMs), sim.inputs, &sim.outputs, &limits)) {
         sim.fault = true;
         sim.outputs = 0;
         setRunState(RunState::Stopped);
@@ -731,7 +736,7 @@ bool SmartSimWidget::buildSimulator()
         appendLog(tr("cannot write simulation ST file."));
         return false;
     }
-    stOut.write(stCode.toUtf8());
+    stOut.write(StGenerator::forMatiec(stCode).toUtf8());
     stOut.close();
 
     const QString matiecDir = QString(MATIEC_DIR);

@@ -24,6 +24,48 @@ def run(probe, path):
         actual = [int(v) for v in result.stdout.split()]
         assert (result.returncode, actual) == (status, expected), (result, expected, blob.hex())
 
+    # A store or a set/reset is a side effect, not another load.
+    def logic(body, declarations="", library=""):
+        return compile_st(f"""{library}
+PROGRAM main
+VAR motor AT %QX0.0 : BOOL; END_VAR
+VAR {declarations} END_VAR
+{body}
+END_PROGRAM
+CONFIGURATION config RESOURCE resource1 ON PLC
+TASK tick(INTERVAL := T#10ms, PRIORITY := 0);
+PROGRAM inst WITH tick : main;
+END_RESOURCE END_CONFIGURATION""")[0]
+
+    for initial, load, action in (("TRUE", "LD", "R"), ("FALSE", "LDN", "S")):
+        trace(logic(f"{load} flag\n{action} flag\nST motor", f"flag : BOOL := {initial};"),
+              [0, 0], [1, 0])
+    trace(logic("LD flag\nSTN copy\nS copy\nST motor", "flag : BOOL := TRUE; copy : BOOL;"),
+          [0, 0], [1, 1])
+    trace(logic("LD flag\nJMPC taken\nLD FALSE\ntaken:\nR flag\nST motor",
+                "flag : BOOL := TRUE;"), [0, 0], [1, 0])
+    trace(logic("LD flag\nJMPCN taken\nLD TRUE\ntaken:\nNOT\nS flag\nST motor",
+                "flag : BOOL;"), [0, 0], [1, 0])
+    # CAL changes the FB output, while the accumulator holds its previous value.
+    toggle = """FUNCTION_BLOCK ToggleValue
+VAR_OUTPUT value : BOOL; END_VAR
+value := NOT value;
+END_FUNCTION_BLOCK"""
+    trace(logic("LD item.value\nCAL item()\nST motor", "item : ToggleValue;", toggle),
+          [0, 0, 0], [0, 1, 0])
+    trace(logic("LD edge.Q\nCAL edge(CLK := TRUE)\nST motor", "edge : R_TRIG;"),
+          [0, 0, 0], [0, 1, 0])
+    # Two references to the same actual parameter must see each other's writes.
+    alias = """FUNCTION_BLOCK Bump
+VAR_IN_OUT a : INT; b : INT; END_VAR
+a := a + 1;
+b := b + 2;
+END_FUNCTION_BLOCK"""
+    trace(logic("inst1(a := x, b := x); motor := x = 3;", "x : INT; inst1 : Bump;", alias),
+          [0, 0], [1, 0])
+    trace(logic("LD x\nCAL inst1(a := x, b := x)\nEQ 0\nST motor", "x : INT; inst1 : Bump;", alias),
+          [0, 0], [1, 0])
+
     trace(assemble(sample("latch")), [1, 0, 0, 3], [1, 1, 3, 0])
     trace(assemble(sample("branch")), [1, 1, 1, 1, 0], [1, 1, 2, 2, 1])
     trace(assemble(sample("pulses")), [2, 1, 1, 0, 1, 0, 1, 0, 3, 1, 0],
@@ -232,9 +274,9 @@ END""")
                     "LD BYTE:256", "LD WORD:-1", "LD DWORD:4294967296", "LD B0\nADD B1",
                     "LD UW0\nOR UD0", "LD UD0\nST W0", "LD W0\nAND W1",
                     "LD W0\nCOS", "LD I0\nSQRT", "LD MS0\nEXP", "LD F0\nSIN F1",
-                    "LD REAL:NAN", "LD REAL:1E39", "LD REAL:1E-50", "LD F64", "LD F0\nST D0",
+                    "LD REAL:NAN", "LD REAL:1E39", "LD REAL:1E-50", "LD F255", "LD F0\nST D0",
                     "LD D0\nREAL_TO_INT", "LD F0\nADD TIME:0", "LD F0\nMUX F1 F2",
-                    "LD F7\nLD D7\nLD MS7\nLD W7\nLD I0\nTON T7 0",
+                    "LD I0\nTON T32 0",
                     "LD I0\nMUX I0 I1", "LD MS0\nMUX W0 W1", "LD W0\nMUX",
                     "LD D0\nMUX INT:1 DINT:2", "LD W0\nMUX TRUE W1", "LD W0\nMUX " + "I0 " * 256,
                     "LD I0\nTON_ET T0 1 MS0\nTON_ET T0 1 MS1",
@@ -248,7 +290,7 @@ END""")
                     "LD I0\nCTU C0 I1 2\nCTD C0 I1 3", "LD I0\nCTU C0 I1 32768",
                     "LD I0\nTON_ET T0 1 MS0\nLD TIME:0\nST MS0",
                     "LD TIME:0\nST MS0\nLD I0\nTP_ET T0 1 MS0",
-                    "LD CV0\nST CV0", "LD CV8", "LD DINT:2\nADD CV0",
+                    "LD CV0\nST CV0", "LD CV32", "LD DINT:2\nADD CV0",
                     "LD I0\nCTUD C0 E0 I1 I2 I3 1\nR_TRIG E0",
                     "LD I0\nTON_ET T0 1 MS0\nTP_ET T1 1 MS0",
                     "LD I0\nIF\n" * 9 + "END_IF\n" * 9):
@@ -309,6 +351,121 @@ END""")
         body[offset] = value
         trace(body + struct.pack("<I", zlib.crc32(body)), [], [], 2)
 
+    for expr, expected in (
+            ("LD LINT:-9223372036854775808\nMOD LINT:-1", "LINT:0"),
+            ("LD LINT:-9223372036854775808\nDIV LINT:2", "LINT:-4611686018427387904"),
+            ("LD LINT:-2\nMUL LINT:4294967296\nABS", "LINT:8589934592"),
+            ("LD ULINT:18446744073709551615\nDIV ULINT:3", "ULINT:6148914691236517205"),
+            ("LD ULINT:18446744073709551615\nMOD ULINT:2", "ULINT:1"),
+            ("LD ULINT:18446744073709551615\nLIMIT ULINT:1 ULINT:100", "ULINT:100"),
+            ("LD ULINT:18446744073709551615\nMIN ULINT:9\nULINT_TO_DINT", "DINT:9"),
+            ("LD LINT:1\nMAX LINT:4294967297\nST LI254\nLD LI254", "LINT:4294967297"),
+            ("LD LWORD:9223372036854775808\nROL INT:1", "LWORD:1"),
+            ("LD LWORD:1\nROR INT:65\nLWORD_TO_ULINT", "ULINT:9223372036854775808"),
+            ("LD LWORD:1\nSHL INT:64", "LWORD:0"),
+            ("LD LWORD:0\nNOT\nSHR INT:63", "LWORD:1"),
+            ("LD LREAL:4294967296.5\nLREAL_TO_LINT", "LINT:4294967296"),
+            ("LD LREAL:-4294967297.5\nLREAL_TO_LINT", "LINT:-4294967298"),
+            ("LD LREAL:-3.9\nTRUNC_LREAL_INT", "INT:-3"),
+            ("LD LREAL:9223372036854775808\nLREAL_TO_ULINT", "ULINT:9223372036854775808"),
+            ("LD ULINT:4294967297\nULINT_TO_LREAL\nADD LREAL:0.5", "LREAL:4294967297.5"),
+            ("LD LREAL:4\nSQRT\nNEG_LREAL\nABS\nLREAL_TO_REAL", "REAL:2"),
+            ("LD REAL:1.5\nREAL_TO_LREAL\nMUL LREAL:2", "LREAL:3"),
+            ("LD INT:1\nMUX LREAL:1 LREAL:4.5", "LREAL:4.5"),
+            ("LD LINT:3\nSEL I0 LINT:-4294967297", "LINT:-4294967297")):
+        blob = assemble(expr + "\nEQ " + expected + "\nST Q0\nEND")
+        assert blob[5] == 15
+        trace(blob, [1], [1])
+    for expr in ("LD LINT:-9223372036854775808\nABS", "LD LINT:-9223372036854775808\nDIV LINT:-1",
+                 "LD LINT:9223372036854775807\nADD LINT:1", "LD LINT:-9223372036854775808\nSUB LINT:1",
+                 "LD ULINT:18446744073709551615\nMUL ULINT:2", "LD ULINT:0\nSUB ULINT:1",
+                 "LD ULINT:18446744073709551615\nULINT_TO_LINT", "LD LINT:-1\nLINT_TO_ULINT",
+                 "LD LREAL:1.0E200\nMUL LREAL:1E200", "LD LREAL:-1\nSQRT", "LD LREAL:1\nDIV LREAL:0",
+                 "LD LREAL:18446744073709551616\nLREAL_TO_ULINT", "LD LREAL:9223372036854775808\nLREAL_TO_LINT",
+                 "LD LREAL:1E50\nLREAL_TO_REAL", "LD LWORD:1\nSHL W0"):
+        if expr.endswith("SHL W0"):
+            expr = "LD INT:-1\nST W0\n" + expr
+        trace(assemble(expr + "\nEND"), [0], [], 3)
+
+    loops, _ = compile_st((ROOT / "runtime/tests/loops.st").read_text())
+    trace(loops, [0, 1, 1, 0], [1, 3, 3, 1])
+    trace(logic("x := 0; FOR i := 1 TO 300 DO x := x + 1; END_FOR; motor := x = 300 AND i = 301;",
+                "i, x : INT;"), [0], [1])
+    trace(logic("n := 5; s := 2; x := 0; FOR i := 1 TO n BY s DO n := 0; s := 0; x := x + i; END_FOR; "
+                "motor := x = 9 AND i = 7;", "n, i, x, s : INT;"), [0, 0], [1, 1])
+    trace(logic("n := 1; FOR i := n TO -2 BY -32768 DO x := i; END_FOR; motor := x=1 AND i=-32767;",
+                "n, i, x : INT;"), [0], [1])
+    trace(logic("n := 3; FOR i := n TO 1 BY -1 DO x := i; END_FOR; motor := x=1 AND i=0;",
+                "n, i, x : UINT;"), [0], [1])
+    trace(logic("n := 5; x := 0; WHILE more(x, n) DO x := x + 1; END_WHILE; motor := x=5;",
+                "n, x : INT;", """FUNCTION more : BOOL
+VAR_INPUT a, b : INT; END_VAR
+more := a < b;
+END_FUNCTION"""), [0], [1])
+    trace(logic("FOR i := 1 TO 5 DO IF i = 3 THEN EXIT; END_IF; END_FOR; motor := i = 3;",
+                "i : INT;"), [0], [1])
+    trace(logic("x := 0; WHILE FALSE DO x := 1; END_WHILE; REPEAT x := x + 1; UNTIL TRUE END_REPEAT; "
+                "motor := x = 1;", "x : INT;"), [0], [1])
+    trace(logic("n := 2; x := 1; FOR i := n+1 TO n DO x := 0; END_FOR; motor := x=1 AND i=3;",
+                "i, x, n : INT;"), [0], [1])
+    for body in ("WHILE TRUE DO motor := TRUE; END_WHILE;", "REPEAT motor := TRUE; UNTIL FALSE END_REPEAT;",
+                 "FOR i := 1 TO 3 BY s DO motor := TRUE; END_FOR;",
+                 "FOR i := 32767 TO 32767 BY s+1 DO motor := TRUE; END_FOR;"):
+        trace(logic(body, "i, s : INT;"), [0], [], 3)
+    loop = assemble("LOOP\nLD I0\nBREAK_IF\nEND_LOOP\nEND")
+    trace(loop, [1, 0], [0], 3)
+    # Valid CRC, but downgraded version, crossed delimiters or unpaired jump targets.
+    for offset, value in ((5, 15), (73, 10), (78, 10), (81, 4), (80, 17), (77, 18), (75, 8)):
+        reject(loop, offset, value)
+    values, _ = compile_st((ROOT / "runtime/tests/values.st").read_text())
+    trace(values, [0]*6, [3, 6, 2]*2)
+    trace(logic("motor := DT_TO_DATE(a) = D#1969-12-31 AND DT_TO_TOD(a) = TOD#23:59:59.999;",
+                "a : DATE_AND_TIME := DT#1969-12-31-23:59:59.999;"), [0], [1])
+    trace(logic("motor := CONCAT_DATE_TOD(d,t) = DT#2000-02-29-10:15:30.05;",
+                "d : DATE := D#2000-02-29; t : TIME_OF_DAY := TOD#10:15:30.050;"), [0], [1])
+    trace(logic("msg := '中文$''; other := msg; motor := LEN(other) = 7 AND other = '中文$'';",
+                "msg : STRING[7]; other : STRING[8];"), [0], [1])
+    trace(logic("a := 'abcdXYZ'; a := 'abc'; motor := a = 'abc' AND a < 'abcd' AND a <> 'ABC';",
+                "a : STRING[9];"), [0], [1])
+    for prefix in ("", "A", "Ab", "Abc", "Abcd", "Abcde", "中文"):
+        trace(logic(f"a := '{prefix}'; b := '12345'; msg := CONCAT(a, b); "
+                    f"motor := msg = '{prefix}12345';",
+                    "a : STRING[6]; b : STRING[5]; msg : STRING[11];"), [0], [1])
+    trace(logic("x := 0; FOR i := 5 TO 1 BY -2 DO FOR j := 1 TO 2 DO x := x+i; END_FOR; END_FOR; "
+                "FOR j := 4 TO 1 DO x := 0; END_FOR; motor := x=18 AND i=-1 AND j=4;",
+                "x, i, j : INT;"), [0], [1])
+    trace(logic("CASE n OF -1, 1..3: n := 4; 4: n := 5; ELSE n := -1; END_CASE; motor := n = 4;",
+                "n : INT := -1;"), [0]*4, [1, 0, 0, 1])
+    trace(logic("IF n=0 THEN n:=1; ELSIF n=1 THEN n:=2; ELSE n:=0; END_IF; motor:=n=2;",
+                "n : INT;"), [0]*4, [0, 1, 0, 0])
+
+    wide, info = compile_st((ROOT / "runtime/tests/wide.st").read_text())
+    assert info["memory"]["retain"]["record_bytes"] == 568
+    trace(wide, [1, 1, 1], [3, 1, 1])
+    for offset, value in ((5, 14), (67, 3), (68+372+31, 128), (568, 0), (571, 2)):
+        reject(wide, offset, value)
+    compound, info = compile_st((ROOT / "runtime/tests/compound.st").read_text())
+    assert info["symbols"]["INST.BUFFER[-1].COUNT"][0] == "LINT"
+    trace(compound, [1, 1, 0, 0, 1, 0], [3]*6)
+    for index in (-2, 2):
+        decl = f"data : ARRAY [-1..1] OF BOOL; pos : INT := {index};"
+        for stmt in ("data[pos] := TRUE;", "motor := data[pos];"):
+            trace(logic(stmt, decl), [0], [], 3)
+    trace(logic("a[0, 1].n := 7; motor := a[0, 1].n = 7 AND a[0, 2].n = 2;",
+                "a : ARRAY [0..1,1..2] OF Pair;", "TYPE Pair : STRUCT n : INT := 2; END_STRUCT; END_TYPE"),
+          [0], [1])
+
+    large, info = compile_st((ROOT / "runtime/tests/large.st").read_text())
+    trace(large, [1, 1, 0, 1, 1], [1, 2, 1, 4, 7])
+    # v14 bank limits, missing high masks and out-of-range retained slots.
+    for offset, value in ((5, 13), (64, 33), (65, 33), (66, 33), (67, 2), (68+30, 128),
+                          (68+31*2+30, 128)):
+        reject(large, offset, value)
+    for asm in ("LD I0\nST M231\nLD M231", "LD I0\nR_TRIG E31",
+                "LD I0\nCTU C31 I1 3\nLD CV31\nEQ INT:1",
+                "LD DINT:1\nST D254\nLD D254\nEQ DINT:1"):
+        trace(assemble(asm + "\nST Q0\nEND"), [1], [1])
+    trace(assemble("LD I0\nTON_ET T31 10 MS254\nST Q0\nLD MS254\nEQ TIME:10\nST Q1\nEND"), [1, 1, 0], [0, 3, 0])
     # At ticks 0 and 6 the high-priority writer runs before the reader.
     schedule = (ROOT / "runtime/tests/scheduled.st").read_text()
     image, info = compile_st(schedule)

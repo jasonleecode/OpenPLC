@@ -2662,7 +2662,7 @@ void MainWindow::buildProject()
             statusBar()->showMessage(tr("Build failed."), 4000);
             return;
         }
-        const auto bytes = stCode.toUtf8();
+        const auto bytes = (ucode ? stCode : StGenerator::forMatiec(stCode)).toUtf8();
         if (f.write(bytes) != bytes.size() || !f.flush()) {
             m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + stFile);
             return;
@@ -2675,7 +2675,32 @@ void MainWindow::buildProject()
     {
         QProcess proc;
         // -p: 允许前向引用  -i: 允许无参数 POU（PROGRAM 通常无 I/O 参数）
-        QStringList args = {"-p", "-i", "-I", libDir, stFile};
+        QString validationFile = stFile;
+        QTemporaryDir validationDir(buildDir + "/check-XXXXXX");
+        if (ucode && stCode.contains("STRING", Qt::CaseInsensitive)) {
+            // Bundled matiec drops bounded STRING declarations. Let it check
+            // the unbounded type, keeping positions and the original compiler input intact.
+            static const QRegularExpression length(
+                R"re(\(\*.*?\*\)|//[^\n]*|'(?:\$[^\n]|[^'$])*'|\bSTRING[ \t]*(\[[ \t]*[0-9]+[ \t]*\]))re",
+                QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+            QString check = stCode;
+            auto matches = length.globalMatch(stCode);
+            while (matches.hasNext()) {
+                const auto m = matches.next();
+                if (m.capturedStart(1) >= 0)
+                    check.replace(m.capturedStart(1), m.capturedLength(1), QString(m.capturedLength(1), ' '));
+            }
+            if (check != stCode) {
+                validationFile = validationDir.filePath("project.st");
+                QFile f(validationFile);
+                const auto bytes = check.toUtf8();
+                if (!validationDir.isValid() || !f.open(QFile::WriteOnly) || f.write(bytes) != bytes.size() || !f.flush()) {
+                    m_consoleEdit->appendPlainText(tr("       Error: cannot write ") + validationFile);
+                    return;
+                }
+            }
+        }
+        QStringList args = {"-p", "-i", "-I", libDir, validationFile};
         proc.start(matiecDir + "/iec2iec", args);
         if (!proc.waitForFinished(30000)) {
             m_consoleEdit->appendPlainText(tr("       Error: iec2iec timed out."));

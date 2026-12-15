@@ -195,6 +195,9 @@ private slots:
         QTest::newRow("fault") << QString("fault");
         QTest::newRow("bistable ST") << QString("bistable_st");
         QTest::newRow("bistable LD") << QString("bistable_ld");
+        QTest::newRow("ST loops") << QString("loops");
+        QTest::newRow("IEC values") << QString("values");
+        QTest::newRow("large snapshot") << QString("large");
         QTest::newRow("multi-language") << QString("plcc");
         QTest::newRow("traffic") << QString("traffic");
         QTest::newRow("tasks") << QString("ucode_tasks");
@@ -260,6 +263,18 @@ private slots:
             QVERIFY(errors.join("\n").contains("project.st:"));
             QVERIFY(!session.symbolsAvailable());
             QVERIFY(values.isEmpty());
+        } else if (fixture == "loops") {
+            for (quint64 tick = 1; tick <= 2; ++tick) {
+                session.control("step");
+                QTRY_COMPARE(session.snapshotTick(), tick);
+                QCOMPARE(values.value("TOTAL").toInt(), 10);
+                QVERIFY(values.value("VALID").toBool());
+            }
+            session.control("step");
+            QTRY_VERIFY(errors.join("\n").contains("Scan instruction budget exhausted"));
+            QVERIFY(errors.join("\n").contains("project.st:"));
+            QVERIFY(values.isEmpty());
+            QVERIFY(!session.symbolsAvailable());
         } else if (fixture.startsWith("mux_")) {
             quint64 tick = 0;
             for (const auto& scan : MuxTest::scans) {
@@ -290,6 +305,30 @@ private slots:
             QVERIFY(errors.join("\n").contains("project.st:"));
             if (fixture == "math_ld") QVERIFY(errors.join("\n").contains("LD #11"));
             QVERIFY(values.isEmpty());
+        } else if (fixture == "values") {
+            const QStringList phases{"BUSY", "DONE", "IDLE"}, labels{"Run", "Done", "Idle"};
+            for (int i = 0; i < 3; ++i) {
+                session.control("step");
+                QTRY_COMPARE(session.snapshotTick(), quint64(i+1));
+                QCOMPARE(values.value("PHASE").toString(), phases[i]);
+                QCOMPARE(values.value("LABELTEXT").toString(), labels[i]);
+                QCOMPARE(values.value("STARTED").toString(), QString("2024-02-29 12:34:56.789"));
+                QCOMPARE(values.value("TOTAL").toInt(), 12);
+            }
+            QVERIFY(errors.isEmpty());
+        } else if (fixture == "large") {
+            for (int i = 1; i <= 3; ++i) {
+                session.control("step");
+                QTRY_COMPARE(session.snapshotTick(), quint64(i));
+                QCOMPARE(values.value("N0").toInt(), i);
+                QCOMPARE(values.value("N179").toInt(), i);
+                QCOMPARE(values.value("BUFFER[-1]").toLongLong(), -4294967296LL - i);
+                QCOMPARE(values.value("PEAK").toString(), QString("18446744073709551615"));
+                QCOMPARE(values.value("MASK").toString(), QString("9223372036854775808"));
+                QCOMPARE(values.value("PRECISE").toDouble(), 4294967296.5);
+                QCOMPARE(values.value("RESULT").toFloat(), float(i));
+            }
+            QVERIFY(errors.isEmpty());
         } else if (fixture == "plcc" || fixture == "traffic" || fixture == "ucode_tasks") {
             for (int i = 0; i < 7; ++i) {
                 session.control("step");
@@ -299,7 +338,7 @@ private slots:
                         QCOMPARE(values.value(QString("CNT%1").arg(n)).toInt(), i+1);
                     QCOMPARE(values.value("AVCNT").toFloat(), float(i+1));
                 } else if (fixture == "traffic") {
-                    QCOMPARE(values.value("ORANGELIGHT").toBool(), i < 5);
+                    QCOMPARE(values.value("ORANGELIGHT").toBool(), i >= 5);
                 } else {
                     QCOMPARE(values.value("SUMVALUE").toInt(), 4*(i/2+1));
                     QCOMPARE(values.value("COUNTSLOW").toInt(), i/3+1);
@@ -427,8 +466,8 @@ private slots:
             if (mode == "UCODE") {
                 QStringList messages;
                 for (const auto& entry : logs) messages << entry.first().toString();
-                QVERIFY(messages.join(" ").contains("/4096 B, state "));
-                QVERIFY(messages.join(" ").contains("/134 B"));
+                QVERIFY(messages.join(" ").contains("/65536 B, state "));
+                QVERIFY(messages.join(" ").contains("/8192 B"));
                 QFile installed(dir.filePath("program.bin"));
                 QVERIFY(installed.open(QIODevice::ReadOnly));
                 QVERIFY(f.seek(0));

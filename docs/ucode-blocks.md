@@ -10,7 +10,7 @@
 | CTUD | 23 | 计数器号 u8、CD 边沿槽号 u8、CD、R、LD 三个位地址各 u8、PV u16 | 累加器从 CU 变为 QU，CV 保存在计数器槽中 |
 | 读取 CV | 沿用数值操作码 | 数值操作数 24～31 对应 CV0～CV7 | 作为 INT 读取，禁止直接写入或使用立即数标志 |
 
-定时器和计数器每类最多 8 个实例。指令版本 3、4 每个实例只能有一个调用点。[版本 5](ucode-mux.md)允许多个调用点。ET 占一个独立的 TIME 槽。CTUD 的 CU 使用计数器边沿记忆，CD 与显式边沿块共用 E 槽池。CTUD 的 QD 由 CV 等于 0 得出。PV 为 0～32767，PT 为 0～2147483647 ms。类型、实例、通道和槽号在加载时校验。
+v3～v13 定时器和计数器每类最多 8 个实例，[v14](ucode-capacity.md) 每类最多 32 个。指令版本 3、4 每个实例只能有一个调用点。[版本 5](ucode-mux.md)允许多个调用点。ET 占一个独立的 TIME 槽。CTUD 的 CU 使用计数器边沿记忆，CD 与显式边沿块共用 E 槽池。CTUD 的 QD 由 CV 等于 0 得出。PV 为 0～32767，PT 为 0～2147483647 ms。类型、实例、通道和槽号在加载时校验。
 
 ## 从编辑器运行
 
@@ -75,7 +75,7 @@ Linux Runtime 通过 [v2 命令 0x35](runtime-v2.md#ucode-只读监视)返回镜
 | 测试 | 内容 |
 |---|---|
 | [resource_blocks](../runtime/tests/resource_blocks.py) | 直接调用仓库中 matiec 的标准块 C 实现作为参照，对比 ST 编译的 6 种功能块，4 组预置值各执行 1024 次扫描，逐次检查 Q、QU、QD、ET、CV。覆盖跳过调用、回绕、零预置、边沿冲突和饱和。另用[双调用测试程序](../runtime/tests/bistable.st)对照 SR、RS 和两种触发器的 1024 次扫描，检查每个调用点的输出、反馈和复位。[选择与数学函数](ucode-functions.md)另有 1024 次逐扫描对照。[MUX 和重复调用](ucode-mux.md)各对照 1024 次 |
-| [resource_cortex_m0](../runtime/tests/cortex_m0/compare.py) | 使用同一份镜像和输入序列，在 x86-64 与 QEMU Cortex-M0 对照 18 × 128 次输出与状态区 CRC32。另测精简 VM 对旧镜像的兼容性和对 v7～v13 的拒绝行为，详见[栈与 Flash 开销](ucode-math.md#cortex-m0-仿真测量) |
+| [resource_cortex_m0](../runtime/tests/cortex_m0/compare.py) | 使用同一份镜像和输入序列，在 x86-64 与 QEMU Cortex-M0 对照 23 × 128 次输出与状态区 CRC32。另测精简 VM 对旧镜像的兼容性和对 v7～v16 的拒绝行为，详见[栈与 Flash 开销](ucode-math.md#cortex-m0-仿真测量) |
 | [resource_extended](../runtime/tests/resource_extended.py) | 校验新旧版本、编造后重新计算 CRC 的非法操作数、槽位冲突和状态区写保护 |
 | [resource_download](../runtime/tests/resource_download.py) 与 Qt 集成 | 检查 Linux 设备快照、故障记录、清零及恢复。编辑器测试覆盖 ST 计数器、LD 计数器构建、定时器监视、SmartSim 日志双击和实际 TCP 故障回读。双稳态 ST 与 LD 工程在 SmartSim 和 Linux Runtime 中重放相同的 11 次扫描，检查实例端口与 LD 线圈 |
 

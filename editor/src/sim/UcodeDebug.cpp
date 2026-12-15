@@ -1,10 +1,8 @@
-extern "C" {
-#include "../../../runtime/include/tizi_resource.h"
-}
 #include "UcodeDebug.h"
 #include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QtEndian>
+#include <QDateTime>
 #include <cstring>
 
 bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
@@ -24,7 +22,7 @@ bool UcodeDebug::load(const QByteArray& image, const QJsonObject& mapping)
     m_memoryBits = vm.memory_bits;
     m_counters = vm.counters;
     m_cvOffset = vm.offsets[0] - 2 * vm.counters;
-    static_assert(sizeof m_offsets == TZ_RESOURCE_BANKS && sizeof m_counts == TZ_RESOURCE_BANKS);
+    static_assert(sizeof m_offsets == sizeof vm.offsets && sizeof m_counts == TZ_RESOURCE_BANKS);
     for (unsigned i = 0; i < TZ_RESOURCE_BANKS; ++i) {
         m_offsets[i] = vm.offsets[i];
         m_counts[i] = vm.slot_counts[i];
@@ -51,6 +49,8 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
     const QString prefix = m_mapping.contains("instances") ? QString() : m_mapping["instance"].toString() + ".";
     const auto symbols = m_mapping["symbols"].toObject();
     const auto probes = m_mapping["probes"].toObject();
+    const auto enums = m_mapping["enums"].toObject();
+    const auto strings = m_mapping["strings"].toObject();
     QVector<SimDebugValue> result;
     for (auto it = symbols.begin(); it != symbols.end(); ++it) {
         const auto spec = it.value().toArray();
@@ -89,6 +89,20 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
             const auto* base = scan.state.data() + m_offsets[slot];
             value = slot == 4 ? quint8(base[index]) : slot == 5 ? qFromLittleEndian<quint16>(base + 2*index)
                                                                : qFromLittleEndian<quint32>(base + 4*index);
+        } else if (bank == "LI" || bank == "ULI" || bank == "LW" || bank == "LF") {
+            const int slot = bank == "LI" ? 11 : bank == "ULI" ? 12 : bank == "LW" ? 13 : 14;
+            if (index >= m_counts[slot]) continue;
+            const auto* src = scan.state.data() + m_offsets[slot] + 8*index;
+            if (slot == 14) {
+                const auto bits = qFromLittleEndian<quint64>(src);
+                double number;
+                std::memcpy(&number, &bits, sizeof number);
+                value = number;
+            } else {
+                // Match the native debug interface without losing bits through JSON doubles.
+                value = slot == 11 ? QString::number(qFromLittleEndian<qint64>(src))
+                                   : QString::number(qFromLittleEndian<quint64>(src));
+            }
         } else if (bank == "F" && type == "REAL") {
             const int offset = m_offsets[3] + 4*index;
             if (index >= m_counts[3]) continue;
@@ -105,6 +119,36 @@ QVector<SimDebugValue> UcodeDebug::values(const UcodeSnapshot& scan) const
                                           : qFromLittleEndian<qint32>(base + 4*index);
             value = slot == 2 ? qint64(number) * 1000000 : qint64(number);
         } else continue; // Function blocks expose individual output ports.
+        if (type == "STRING" && bank == "USI") {
+            const auto meta = strings[it.key()].toObject();
+            const auto words = meta["words"].toArray();
+            const int capacity = meta["capacity"].toInt(), length = value.toInt();
+            if (capacity < 1 || capacity > 255 || length > capacity || words.size() != (capacity+3)/4) continue;
+            QByteArray bytes;
+            for (const auto word : words) {
+                const QString key = word.toString();
+                bool valid;
+                const int slot = key.mid(3).toInt(&valid);
+                if (!valid || !key.startsWith("UDI") || slot < 0 || slot >= m_counts[10]) break;
+                const auto n = qFromLittleEndian<quint32>(scan.state.data() + m_offsets[10] + 4*slot);
+                char chunk[4];
+                qToBigEndian(n, chunk);
+                bytes.append(chunk, 4);
+            }
+            if (bytes.size() != words.size()*4) continue;
+            value = QString::fromUtf8(bytes.constData(), length);
+        } else if (enums.contains(type)) {
+            const auto names = enums[type].toArray();
+            const int ordinal = value.toInt();
+            if (ordinal < 0 || ordinal >= names.size()) continue;
+            value = names.at(ordinal).toString();
+        } else if (type == "DATE") {
+            value = QDate(1970, 1, 1).addDays(value.toLongLong()).toString("yyyy-MM-dd");
+        } else if (type == "TOD") {
+            value = QTime::fromMSecsSinceStartOfDay(value.toInt()).toString("HH:mm:ss.zzz");
+        } else if (type == "DT") {
+            value = QDateTime::fromMSecsSinceEpoch(value.toLongLong(), Qt::UTC).toString("yyyy-MM-dd HH:mm:ss.zzz");
+        }
         result.append({prefix + it.key(), type, value, false});
     }
     const auto presets = m_mapping["presets"].toObject();
@@ -150,14 +194,31 @@ QString UcodeDebug::faultMessage(quint8 code, quint16 pc, qint32 index, quint8 c
     if (code == TZ_VM_DIV_ZERO) reason = QCoreApplication::translate("UcodeDebug", "Division by zero");
     if (code == TZ_VM_OVERFLOW) reason = QCoreApplication::translate("UcodeDebug", "Arithmetic overflow");
     if (code == TZ_VM_SQRT_DOMAIN) reason = QCoreApplication::translate("UcodeDebug", "SQRT input is negative");
+    if (code == TZ_VM_BUDGET) reason = QCoreApplication::translate("UcodeDebug", "Scan instruction budget exhausted");
+    if (code == TZ_VM_TIMEOUT) reason = QCoreApplication::translate("UcodeDebug", "Scan timed out");
+    if (code == TZ_VM_ZERO_STEP) reason = QCoreApplication::translate("UcodeDebug", "FOR step is zero");
     if (code == TZ_VM_SHIFT_RANGE)
         reason = QCoreApplication::translate("UcodeDebug", "Negative shift count N=%1 for %2-bit input").arg(index).arg(count);
-    if (code == TZ_VM_MUX_RANGE)
-        reason = QCoreApplication::translate("UcodeDebug", "MUX index K=%1 outside 0..%2").arg(index).arg(count - 1);
+    if (code == TZ_VM_MUX_RANGE) {
+        const auto lower = m_mapping["array_bounds"].toObject().value(QString::number(pc));
+        if (lower.isDouble()) {
+            const qint64 low = lower.toInt();
+            reason = QCoreApplication::translate("UcodeDebug", "Array index %1 outside %2..%3")
+                         .arg(low + index).arg(low).arg(low + count - 1);
+        } else {
+            reason = QCoreApplication::translate("UcodeDebug", "MUX index K=%1 outside 0..%2").arg(index).arg(count - 1);
+        }
+    }
     QString message = QString("UCODE PC=%1  %2").arg(pc).arg(reason);
-    for (const auto& entry : m_mapping["instructions"].toArray()) {
+    // The final END has no ST statement. Attribute the publication check to
+    // the last statement while retaining the actual fault PC in the log.
+    const auto instructions = m_mapping["instructions"].toArray();
+    const bool atEnd = (code == TZ_VM_BUDGET || code == TZ_VM_TIMEOUT) && !instructions.isEmpty()
+                       && instructions.last().toObject()["end"].toInt() == pc;
+    const int sourcePc = atEnd ? pc - 1 : pc;
+    for (const auto& entry : instructions) {
         const auto span = entry.toObject();
-        if (pc < span["start"].toInt() || pc >= span["end"].toInt()) continue;
+        if (sourcePc < span["start"].toInt() || sourcePc >= span["end"].toInt()) continue;
         message += QString("  project.st:%1:%2").arg(span["line"].toInt()).arg(span["column"].toInt());
         if (span["node"].toInt()) message += QString(" LD #%1").arg(span["node"].toInt());
         break;

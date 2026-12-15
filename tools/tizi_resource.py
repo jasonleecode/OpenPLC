@@ -9,21 +9,31 @@ import zlib
 
 OPS = {name: i for i, name in enumerate(
     "LD LDN AND ANDN OR ORN XOR ST NOT TON TOF TP R_TRIG F_TRIG CTU CTD IF ELSE END_IF TON_ET TOF_ET TP_ET CTUD".split(), 1)}
+LOOP_OPS = {"LOOP": 26, "END_LOOP": 27, "BREAK_IF": 28, "CHECK_STEP": 29}
+OPS.update(LOOP_OPS)
 OPS["END"] = 255
 FUNCTIONS = {"MIN": 44, "MAX": 45, "ABS": 46, "SEL": 48, "LIMIT": 49, "MUX": 50}
 SEL_BIT, MUX_BIT = 24, 25
 NUMERIC = {name: i for i, name in enumerate(
     "LD ST ADD SUB MUL DIV EQ NE LT LE GT GE".split(), 32)}
 NUMERIC["MOD"] = 84
-BIT_BANKS = {"BYTE": "B", "WORD": "UW", "DWORD": "UD"}
+LEGACY_BITS = {"BYTE": "B", "WORD": "UW", "DWORD": "UD"}
+BIT_BANKS = {**LEGACY_BITS, "LWORD": "LW"}
 BIT_OPS = {"AND": 65, "OR": 66, "XOR": 67}
 SHIFT_OPS = {"SHL": 68, "SHR": 72, "ROL": 76, "ROR": 80}
-SHIFT_TYPES = ("BOOL", "BYTE", "WORD", "DWORD")
+SHIFT_TYPES = ("BOOL", *BIT_BANKS)
 EXT_INTS = {"SINT": "SI", "USINT": "USI", "UINT": "UI", "UDINT": "UDI"}
-INTEGERS = ("INT", "DINT", *EXT_INTS)
-UNSIGNED = ("USINT", "UINT", "UDINT", *BIT_BANKS)
-BANKS = ("W", "D", "MS", "F", *BIT_BANKS.values(), *EXT_INTS.values())
-TYPES = ("INT", "DINT", "TIME", "REAL", *BIT_BANKS, *EXT_INTS)
+INTEGERS = ("INT", "DINT", *EXT_INTS, "LINT", "ULINT")
+UNSIGNED = ("USINT", "UINT", "UDINT", "ULINT", *BIT_BANKS)
+# Never renumber pre-v15 wire types when extending the storage banks.
+LEGACY_TYPES = {"INT": "W", "DINT": "D", "TIME": "MS", "REAL": "F", **LEGACY_BITS, **EXT_INTS}
+WIDE_TYPES = {"LINT": "LI", "ULINT": "ULI", "LWORD": "LW", "LREAL": "LF"}
+LEGACY_BANKS = tuple(LEGACY_TYPES.values())
+BANKS = (*LEGACY_BANKS, *WIDE_TYPES.values())
+TYPES = (*LEGACY_TYPES, *WIDE_TYPES)
+LEGACY_GROUPS = 1 + len(LEGACY_BANKS)  # M plus all numeric groups
+HIGH_MASK_BYTES = 31 * LEGACY_GROUPS
+WIDE_MASK_BYTES = HIGH_MASK_BYTES + 32 * len(WIDE_TYPES)
 CONVERSIONS = {
     "INT_TO_REAL": (52, "INT", "REAL"), "DINT_TO_REAL": (53, "DINT", "REAL"),
     "REAL_TO_INT": (54, "REAL", "INT"), "REAL_TO_DINT": (55, "REAL", "DINT"),
@@ -32,36 +42,53 @@ CONVERSIONS = {
 }
 # v12 uses one byte for the source and destination slot types, excluding CV.
 CAST, TRUNC_EXT, ABS_SINT = 85, 86, 87
-for src in (*INTEGERS, "REAL", *BIT_BANKS):
-    for dest in (*INTEGERS, "REAL", *BIT_BANKS):
-        if src in INTEGERS or dest in INTEGERS:
+for src in (*INTEGERS, "REAL", "LREAL", *BIT_BANKS):
+    for dest in (*INTEGERS, "REAL", "LREAL", *BIT_BANKS):
+        if src in INTEGERS or dest in INTEGERS or {src, dest} == {"REAL", "LREAL"}:
             CONVERSIONS.setdefault(f"{src}_TO_{dest}", (CAST, src, dest))
 for dest in EXT_INTS:
     CONVERSIONS["TRUNC_" + dest] = (TRUNC_EXT, "REAL", dest)
+for dest in INTEGERS:
+    CONVERSIONS["TRUNC_LREAL_" + dest] = (TRUNC_EXT, "LREAL", dest)
+    if dest in WIDE_TYPES:
+        CONVERSIONS["TRUNC_" + dest] = (TRUNC_EXT, "REAL", dest)
 ABS_REAL, NEG_REAL = 51, 60
-MAX_IMAGE, MAX_STATE = 4096, 134
+ABS_LINT, ABS_LREAL, NEG_LREAL, SHIFT_LWORD = 88, 89, 90, 91
+LEGACY_IMAGE, LEGACY_STATE = 4096, 134
+MAX_IMAGE, MAX_STATE = 65536, 8192
 HEADER_BYTES, CRC_BYTES = 20, 4
 SLOT_BYTES = {"T": 4, "C": 2, "W": 2, "D": 4, "MS": 4, "F": 4, "B": 1, "UW": 2, "UD": 4,
-              "SI": 1, "USI": 1, "UI": 2, "UDI": 4}
+              "SI": 1, "USI": 1, "UI": 2, "UDI": 4, **dict.fromkeys(WIDE_TYPES.values(), 8)}
 REAL_MATH = {"SQRT": 61, "SIN": 62, "COS": 63, "EXP": 64}
 
 
-def real_bytes(text):
+def real_bytes(text, kind="REAL"):
+    fmt = "<d" if kind == "LREAL" else "<f"
     if not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?", text):
-        raise ValueError(f"invalid REAL literal: {text}")
+        raise ValueError(f"invalid {kind} literal: {text}")
     value = float(text)
     if math.isfinite(value):
         try:
-            data = struct.pack("<f", value)
-            if struct.unpack("<f", data)[0] or not re.search("[1-9]", text.split("E")[0]):
+            data = struct.pack(fmt, value)
+            if struct.unpack(fmt, data)[0] or not re.search("[1-9]", text.split("E")[0]):
                 return data
         except OverflowError:
             pass
-    raise ValueError(f"REAL literal out of range: {text}")
+    raise ValueError(f"{kind} literal out of range: {text}")
 
 
-def capacity(bank):
-    return 128 if bank == "M" else 64 if bank in BANKS else 8
+def capacity(bank, version=15):
+    if bank in WIDE_TYPES.values() and version < 15:
+        return 0
+    if version < 13:
+        return 8
+    if version == 13:
+        return 128 if bank == "M" else 64 if bank in BANKS else 8
+    return 232 if bank == "M" else 255 if bank in BANKS else 32 if bank in ("T", "C", "E") else 8
+
+
+def flag_bytes(count):
+    return max(1, (count + 7) // 8)
 
 
 def bank_name(address):
@@ -73,12 +100,14 @@ class Assembler:
         self.code = bytearray()
         self.slot_initial = {}
         self.retain_masks = bytearray(1 + len(BANKS))
+        self.extra_masks = bytearray()
         self.layout_id = bytes(16)
         self.literal_bytes = 0
         self.count = dict.fromkeys(("I", "Q", "M", "T", "E", "C", *BANKS), 0)
         self.instances = {}
         self.time_writes = set()
         self.branches = []
+        self.loop_exits = []
         self.acc = None
         self.version = 1
         self.ended = False
@@ -86,6 +115,8 @@ class Assembler:
     def slot(self, name, area):
         if not re.fullmatch(area + r"(?:0|[1-9][0-9]{0,2})", name) or int(name[len(area):]) >= capacity(area):
             raise ValueError(f"expected {area}0..{area}{capacity(area)-1}, got {name}")
+        if area in WIDE_TYPES.values():
+            self.require_version(15)
         if area in EXT_INTS.values():
             self.require_version(12)
         if area == "F":
@@ -93,7 +124,9 @@ class Assembler:
         if area in BIT_BANKS.values():
             self.require_version(8)
         index = int(name[len(area):])
-        if index >= 8:
+        if index >= capacity(area, 13):
+            self.require_version(14)
+        elif index >= 8:
             self.require_version(13)
         self.count[area] = max(self.count[area], index + 1)
         return index
@@ -125,19 +158,26 @@ class Assembler:
 
     def numeric_operand(self, op, value):
         self.require_version(2)
-        literal = re.fullmatch(r"(INT|DINT|SINT|USINT|UINT|UDINT|TIME|BYTE|WORD|DWORD):(-?[0-9]{1,10})", value)
+        literal = re.fullmatch(r"(INT|DINT|SINT|USINT|UINT|UDINT|LINT|ULINT|TIME|BYTE|WORD|DWORD|LWORD):(-?[0-9]{1,20})", value)
         if value.startswith("CV"):
             if op == "ST":
                 raise ValueError("counter CV is read-only")
             self.require_version(3)
             bank = 0
-            address = 24 + self.slot("C" + value[2:], "C")
+            index = self.slot("C" + value[2:], "C")
+            if index >= 8:
+                self.code.append(107)
+                address = index
+            else:
+                address = 24 + index
             data = b""
-        elif value.startswith("REAL:"):
+        elif value.startswith(("REAL:", "LREAL:")):
             if op == "ST":
                 raise ValueError("cannot write a literal")
             self.require_version(6)
-            bank, address, data = 3, 160, real_bytes(value[5:])
+            kind, text = value.split(":")
+            bank = TYPES.index(kind)
+            address, data = 128 + 8 * (bank + 1), real_bytes(text, kind)
         elif literal:
             if op == "ST":
                 raise ValueError("cannot write a literal")
@@ -153,12 +193,17 @@ class Assembler:
                 raise ValueError(f"unknown numeric operand {value}")
             bank = BANKS.index(bank_name(value))
             index = self.slot(value, BANKS[bank])
-            if index >= 8:
+            if bank >= len(LEGACY_BANKS):
+                self.code.append(112 + bank - len(LEGACY_BANKS))
+                address = index
+            elif index >= 8:
                 self.code.append(96 + bank)
                 address = index
             else:
                 address = (bank + (bank >= 3)) * 8 + index
             data = b""
+        if TYPES[bank] in WIDE_TYPES:
+            self.require_version(15)
         if TYPES[bank] in EXT_INTS:
             self.require_version(12)
         if TYPES[bank] in BIT_BANKS:
@@ -206,6 +251,10 @@ class Assembler:
     def function(self, op, args):
         self.require_version(4)
         if op == "ABS":
+            if self.acc in ("LINT", "LREAL", "ULINT"):
+                if self.acc != "ULINT":
+                    self.code.append(ABS_LINT if self.acc == "LINT" else ABS_LREAL)
+                return
             if self.acc == "REAL":
                 self.code.append(ABS_REAL)
                 return
@@ -227,13 +276,37 @@ class Assembler:
             for value in args:
                 self.numeric_operand(op, value)
 
+    def loop(self, op):
+        self.require_version(16)
+        if op == "LOOP":
+            if len(self.branches) >= 8:
+                raise ValueError("control nesting exceeds 8")
+            self.branches.append((op, len(self.code)))
+            self.loop_exits.append([len(self.code)])
+            self.code.extend(bytes(2))
+        elif op == "END_LOOP":
+            if not self.branches or self.branches[-1][0] != "LOOP":
+                raise ValueError("unmatched END_LOOP")
+            _, patch = self.branches.pop()
+            self.code.extend(struct.pack("<H", patch + 2))
+            for offset in self.loop_exits.pop():
+                struct.pack_into("<H", self.code, offset, len(self.code))
+        else:
+            self.require("BOOL")
+            if op == "BREAK_IF":
+                if not self.loop_exits:
+                    raise ValueError("BREAK_IF outside loop")
+                self.loop_exits[-1].append(len(self.code))
+                self.code.extend(bytes(2))
+        self.acc = None
+
     def branch(self, op):
         if op == "IF":
             self.require("BOOL")
             if len(self.branches) >= 8:
                 raise ValueError("IF nesting exceeds 8")
         else:
-            if not self.branches:
+            if not self.branches or self.branches[-1][0] == "LOOP":
                 raise ValueError(f"unmatched {op}")
             previous, patch = self.branches.pop()
             if op == previous:
@@ -247,6 +320,11 @@ class Assembler:
         self.acc = None
 
     def instruction(self, op, *args):
+        if not self.ended and self.acc == "LREAL" and op in (*REAL_MATH, "NEG_LREAL"):
+            if args:
+                raise ValueError(f"{op} expects 0 operands")
+            self.code.append(NEG_LREAL if op == "NEG_LREAL" else REAL_MATH[op] + 34)
+            return
         if not self.ended and (op in CONVERSIONS or op == "NEG_REAL" or op in REAL_MATH):
             if args:
                 raise ValueError(f"{op} expects 0 operands")
@@ -256,6 +334,8 @@ class Assembler:
             else:
                 opcode, source, target = CONVERSIONS.get(op, (NEG_REAL, "REAL", "REAL"))
             self.require(source)
+            if source in WIDE_TYPES or target in WIDE_TYPES:
+                self.require_version(15)
             if opcode == CAST and source == target:
                 return
             self.require_version(6)
@@ -267,8 +347,14 @@ class Assembler:
             return
         if self.ended or (op not in OPS and op not in NUMERIC and op not in FUNCTIONS and op not in SHIFT_OPS):
             raise ValueError(f"unexpected {op}")
-        if not self.code and op not in ("LD", "LDN"):
-            raise ValueError("first instruction must be LD or LDN")
+        if not self.code and op not in ("LD", "LDN", "LOOP"):
+            raise ValueError("first instruction must be LD or LDN or LOOP")
+        if op in LOOP_OPS:
+            if args:
+                raise ValueError(f"{op} expects 0 operands")
+            self.code.append(OPS[op])
+            self.loop(op)
+            return
         if op == "MUX":
             self.mux(args)
             return
@@ -281,7 +367,8 @@ class Assembler:
             if self.acc not in SHIFT_TYPES:
                 raise ValueError(f"{op} requires BOOL or a bit string for IN")
             self.require_version(10)
-            self.code.append(SHIFT_OPS[op] + SHIFT_TYPES.index(self.acc))
+            self.code.append(SHIFT_LWORD + list(SHIFT_OPS).index(op) if self.acc == "LWORD"
+                             else SHIFT_OPS[op] + SHIFT_TYPES.index(self.acc))
             self.numeric_operand(op, args[0])
             return
         if self.acc in BIT_BANKS and (op in BIT_OPS or op == "NOT"):
@@ -307,7 +394,7 @@ class Assembler:
         self.code.append(OPS[op])
         if op == "END":
             if self.branches:
-                raise ValueError("missing END_IF")
+                raise ValueError("missing END_LOOP" if self.loop_exits else "missing END_IF")
             self.ended = True
             return
         if OPS[op] > OPS["TON"]:
@@ -330,7 +417,7 @@ class Assembler:
                     raise ValueError(f"timer ET slot {args[2]} is already written")
                 index = self.instance(args[2], "MS", args[0])
                 if index >= 8:
-                    raise ValueError("timer ET requires MS0..MS7")
+                    self.require_version(14)
                 self.code.append(index)
         elif op in ("R_TRIG", "F_TRIG"):
             self.code.append(self.instance(args[0], "E", op, repeat_version=3))
@@ -351,9 +438,9 @@ class Assembler:
     def state_layout(self):
         # Keep the byte order identical to tz_resource_load. Bits in Q, M,
         # timer flags and history occupy fixed bytes even when unused.
-        sizes = {"Q": 1, "M": 1, "timer_flags": 2, "T": SLOT_BYTES["T"] * self.count["T"],
-                 "history": 2 if self.version >= 2 else 0}
-        for bank in ("C", *(BANKS if self.version >= 12 else BANKS[:7])):
+        sizes = {"Q": 1, "M": 1, "timer_flags": 2 * flag_bytes(self.count["T"]), "T": SLOT_BYTES["T"] * self.count["T"],
+                 "history": flag_bytes(self.count["E"]) + flag_bytes(self.count["C"]) if self.version >= 2 else 0}
+        for bank in ("C", *(BANKS if self.version >= 15 else LEGACY_BANKS if self.version >= 12 else BANKS[:7])):
             sizes[bank] = SLOT_BYTES[bank] * self.count[bank]
         if self.version >= 13:
             sizes["extra_m"] = self.extra_memory()
@@ -367,15 +454,23 @@ class Assembler:
         return max(0, (self.count["M"] - 1) // 8)
 
     def header_size(self):
+        if self.version >= 14:
+            return (72 if self.version >= 15 else 68) + len(self.extra_masks)
         if self.version >= 13:
             return 64
         return HEADER_BYTES + (2 if self.version >= 8 else 0) + (30 if self.version >= 12 else 24 if self.version >= 9 else 0)
 
     def initial_banks(self):
-        return BANKS if self.version >= 9 else BANKS[3:]
+        return BANKS if self.version >= 15 else LEGACY_BANKS if self.version >= 9 else LEGACY_BANKS[3:]
 
     def initial_size(self):
         return self.extra_memory() + sum(self.count[bank] * SLOT_BYTES[bank] for bank in self.initial_banks())
+
+    def update_version(self, pending_end=0):
+        # v14 also changes the initial table and fixed state for old v1 code.
+        if self.version < 14 and (self.image_size() + pending_end > LEGACY_IMAGE or
+                                  self.state_layout()[0] > LEGACY_STATE):
+            self.require_version(14)
 
     def image_size(self):
         return self.header_size() + self.initial_size() + len(self.code) + CRC_BYTES
@@ -383,6 +478,7 @@ class Assembler:
     def image(self, period_ms, initial_memory):
         if not self.ended:
             raise ValueError("missing END")
+        self.update_version()
         n = self.count
         state, _ = self.state_layout()
         initial = b"".join(self.slot_initial.get(f"{bank}{i}", bytes(SLOT_BYTES[bank]))
@@ -403,9 +499,14 @@ class Assembler:
         if self.version >= 9:
             header += self.retain_masks[:8] + self.layout_id
         if self.version >= 12:
-            header += self.retain_masks[8:] + bytes((n["SI"] | n["USI"] << 4, n["UI"] | n["UDI"] << 4))
+            header += self.retain_masks[8:LEGACY_GROUPS] + bytes((n["SI"] | n["USI"] << 4, n["UI"] | n["UDI"] << 4))
         if self.version >= 13:
-            header += bytes(wide[bank] for bank in BANKS) + bytes([wide["M"]])
+            header += bytes(wide[bank] for bank in LEGACY_BANKS) + bytes([wide["M"]])
+        if self.version >= 14:
+            header += bytes((wide["T"], wide["C"], wide["E"], 2 if len(self.extra_masks) > HIGH_MASK_BYTES else bool(self.extra_masks)))
+            header += self.extra_masks
+        if self.version >= 15:
+            header += bytes(wide[b] for b in WIDE_TYPES.values())
         body = header + initial + self.code
         return body + struct.pack("<I", zlib.crc32(body))
 
@@ -420,7 +521,7 @@ def assemble(source, period_ms=10, initial_memory=0):
             try:
                 assembler.instruction(*words)
                 if assembler.image_size() > MAX_IMAGE:
-                    raise ValueError("resource exceeds 4096 bytes")
+                    raise ValueError(f"resource exceeds {MAX_IMAGE} bytes")
             except ValueError as exc:
                 raise ValueError(f"line {number}: {exc}") from None
     return assembler.image(period_ms, initial_memory)

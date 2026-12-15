@@ -35,6 +35,37 @@ static void step(uint32_t now, uint8_t di, uint8_t expected)
     assert(tz_resource_scan(&vm, now, di, &dout) && dout == expected);
 }
 
+static uint64_t test_now(void *context)
+{
+    uint64_t *ticks = context;
+    return (*ticks)++;
+}
+
+static void test_limits(void)
+{
+    assert(load(make_image(latch, sizeof latch)) == TZ_RES_OK);
+    uint8_t out = 42;
+    TzScanLimits limits = {.instructions = 7};
+    assert(!tz_resource_scan_limited(&vm, 0, 1, &out, &limits));
+    assert(vm.fault == TZ_VM_BUDGET && vm.fault_pc == sizeof latch - 1 && out == 42);
+    assert(!tz_resource_scan(&vm, 1, 0, &out) && out == 42);
+    tz_resource_reset(&vm);
+    limits.instructions = 8;
+    assert(tz_resource_scan_limited(&vm, 0, 1, &out, &limits) && out == 1);
+    uint64_t ticks = UINT64_MAX;
+    limits.timeout_us = 1;
+    limits.now_us = test_now;
+    limits.context = &ticks;
+    assert(!tz_resource_scan_limited(&vm, 10, 2, &out, &limits));
+    assert(vm.fault == TZ_VM_TIMEOUT && vm.fault_pc == sizeof latch - 1 && out == 1);
+    tz_resource_reset(&vm);
+    limits.instructions = 34;
+    assert(!tz_resource_scan_limited(&vm, 20, 2, &out, &limits));
+    assert(vm.fault == TZ_VM_TIMEOUT && vm.fault_pc == 4 && out == 1);
+    tz_resource_reset(&vm);
+    step(30, 0, 0);
+}
+
 static void test_scans(void)
 {
     size_t n = make_image(latch, sizeof latch);
@@ -112,6 +143,7 @@ static void test_boolean(void)
 
 int main(void)
 {
+    test_limits();
     test_scans();
     test_validation();
     test_boolean();

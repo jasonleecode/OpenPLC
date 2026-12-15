@@ -70,6 +70,8 @@ inline Context contextFor(const QDomElement& pou) {
         const auto name = def.attribute("name").toUpper();
         const auto base = IecType::child(def, "baseType");
         const auto record = IecType::child(base, "struct");
+        // Preserve the nominal type of PLCopen enumerations.
+        if (!IecType::child(base, "enum").isNull()) continue;
         if (record.isNull()) ctx.underlyingTypes[name] = IecType::fromXml(base);
         else {
             auto& fields = ctx.signatures[name].outputs;

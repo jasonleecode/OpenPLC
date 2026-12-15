@@ -8,9 +8,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include "../comm/UcodeTarget.h"
-extern "C" {
-#include "../../../runtime/include/tizi_resource.h"
-}
 
 namespace DriverModes {
 inline QStringList roots()

@@ -16,7 +16,7 @@ int *__errno(void)
 
 extern volatile uint32_t stack_low[], stack_high[];
 static TzResource vm;
-static uint8_t state[TZ_RESOURCE_MAX_STATE];
+static uint8_t state[2048];
 
 static void host(unsigned op, const void *data)
 {
@@ -67,7 +67,7 @@ void run_cases(void)
         for (unsigned i = 0; i < sizeof inputs; ++i) {
 #ifndef TZ_RESOURCE_NO_MATH
             if (vm.retain && i == 64) {
-                static uint8_t checkpoint[TZ_RETAIN_MAX];
+                static uint8_t checkpoint[2048];
                 size_t n = tz_resource_checkpoint(&vm, checkpoint, sizeof checkpoint);
                 if (!tz_resource_warm_start(&vm, checkpoint, n)) finish(5);
             }

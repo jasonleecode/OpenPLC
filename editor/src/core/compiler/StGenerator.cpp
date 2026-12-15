@@ -1864,7 +1864,20 @@ static QStringList prepareTypes(QDomElement root, bool native)
         }
         auto type = QString("  %1 : ").arg(def.attribute("name"));
         const auto record = fc(base, "struct");
-        if (!record.isNull()) {
+        const auto enumeration = fc(base, "enum");
+        if (!enumeration.isNull()) {
+            QStringList names;
+            QSet<QString> seen;
+            for (const auto& item : ch(fc(enumeration, "values"), "value")) {
+                const auto member = item.attribute("name").trimmed();
+                if (member.isEmpty() || seen.contains(member.toUpper()) || item.hasAttribute("value"))
+                    throw QString("Invalid enum member %1 in %2").arg(member, key);
+                names << member;
+                seen.insert(member.toUpper());
+            }
+            if (names.isEmpty()) throw QString("Empty enum %1").arg(key);
+            type += "(" + names.join(", ") + ")";
+        } else if (!record.isNull()) {
             type += "STRUCT\n";
             for (const auto& field : ch(record, "variable"))
                 type += QString("    %1 : %2%3;\n").arg(field.attribute("name"), itype(fc(field, "type")), initializer(field));
@@ -2058,4 +2071,61 @@ QString StGenerator::fromXml(const QString& xml, bool debug, bool graphLocations
 QString StGenerator::lastError()
 {
     return g_lastError;
+}
+
+QString StGenerator::forMatiec(const QString& source)
+{
+    // The bundled iec2c emits do {...} while (condition) for REPEAT UNTIL.
+    // Use a post-body EXIT so true terminates the loop on all toolchains.
+    if (!source.contains("REPEAT", Qt::CaseInsensitive)) return source;
+    QString result;
+    QList<bool> seenUntil;
+    qsizetype copied = 0;
+    const QStringView text(source);
+    for (qsizetype i = 0; i < text.size();) {
+        const QChar c = text[i];
+        if (c == '\'' || c == '"') {
+            ++i;
+            while (i < text.size()) {
+                const auto ch = text[i++];
+                if (ch == c) break;
+                if (ch == '$' && i < text.size()) ++i;
+            }
+        } else if (text.mid(i, 2) == u"//") {
+            while (i < text.size() && text[i] != '\n') ++i;
+        } else if (text.mid(i, 2) == u"(*") {
+            i += 2;
+            int depth = 1;
+            while (i < text.size() && depth) {
+                if (text.mid(i, 2) == u"(*") { ++depth; i += 2; }
+                else if (text.mid(i, 2) == u"*)") { --depth; i += 2; }
+                else ++i;
+            }
+        } else if (c == '{') {
+            while (i < text.size() && text[i] != '}') ++i;
+            if (i < text.size()) ++i;
+        } else if (c.isLetterOrNumber() || c == '_') {
+            const auto start = i++;
+            while (i < text.size() && (text[i].isLetterOrNumber() || text[i] == '_')) ++i;
+            const auto word = text.mid(start, i - start);
+            QStringView replacement;
+            if (!word.compare(u"REPEAT", Qt::CaseInsensitive)) {
+                seenUntil.append(false);
+                replacement = u"WHILE TRUE DO";
+            } else if (!word.compare(u"UNTIL", Qt::CaseInsensitive)) {
+                if (seenUntil.isEmpty() || seenUntil.last()) return source;
+                seenUntil.last() = true;
+                replacement = u"IF";
+            } else if (!word.compare(u"END_REPEAT", Qt::CaseInsensitive)) {
+                if (seenUntil.isEmpty() || !seenUntil.takeLast()) return source;
+                replacement = u"THEN EXIT; END_IF; END_WHILE";
+            } else continue;
+            result += text.mid(copied, start - copied);
+            result += replacement;
+            copied = i;
+        } else ++i;
+    }
+    if (!seenUntil.isEmpty() || !copied) return source;
+    result += text.mid(copied);
+    return result;
 }

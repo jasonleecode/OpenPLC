@@ -22,6 +22,9 @@ public:
     /// 将 PLCopen XML 字符串转换为 ST 文本
     static QString fromXml(const QString& xmlContent, bool debug=false, bool graphLocations=false);
 
+    /// 为 C 后端转换 REPEAT，保留原始行号。
+    static QString forMatiec(const QString& source);
+
     /// 最后一次调用的错误信息（为空表示成功）
     static QString lastError();
 };

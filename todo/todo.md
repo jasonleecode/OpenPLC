@@ -18,7 +18,7 @@
 - [ ] R5 接入编辑器统一 IR。先实现 ST、LD 到资源的生成、容量诊断和源位置映射，再扩展 FBD、IL、SFC，逐周期对照 NCC/XCODE。
   - [x] R5a Linux 驱动的单程序 ST / LD 编译、镜像和状态区预算、指令到生成 ST 及部分 LD 节点的映射、Runtime v2 下载。见[操作和测试](../docs/ucode-editor.md)。
   - [x] R5b 双击编译诊断定位原始 ST、LD 图元和变量声明。工程变化后拒绝使用旧位置。
-  - [ ] R5c 增加完整连线映射、多 POU 和更多语言，逐周期对比 NCC/XCODE。详见[路线图](../docs/ucode-roadmap.md)。
+  - [ ] R5c 继续补齐连线映射和语言边界用例。多 POU 和plcc、traffic 的本机及 WASI 逐扫描对照已接入。详见[路线图](../docs/ucode-roadmap.md)。
   - [x] R5d 实现驱动版本上限和[下载前能力协商](../docs/runtime-v2.md#ucode-下载前能力协商)。核对镜像格式、指令版本、I/O、可用镜像和状态区字节数，覆盖精简 VM 与旧版设备。
   - [x] R5e 增加[构建内存报告](../docs/ucode-memory.md)，区分程序分区、预留、完整镜像和状态区，按实际地址统计槽位，并与 C 加载器核对偏移。
   - [x] R5f 实现[位串和 AT 地址检查](../docs/ucode-bits.md)，支持 BYTE、WORD、DWORD 初值、按位运算、无符号比较、选择及 ST、LD 在线监视。
@@ -38,6 +38,10 @@
   - [x] R6k 验证 [UCODE v11 整数 MOD](../docs/ucode-mod.md)，覆盖 INT、DINT、零除数、负数和最小负数边界。
   - [x] R6l 验证 [UCODE v12 整数与显式转换](../docs/ucode-integers.md)，覆盖 SINT、USINT、UINT、UDINT、ST 与 LD 对照、越界故障和保持恢复。
   - [x] R6m 验证 [UCODE 多 POU 链接和周期任务](../docs/ucode-projects.md)，覆盖扩展槽、五种语言、用户函数、功能块实例隔离和任务优先级。
+  - [x] R6n 验证 [UCODE v14](../docs/ucode-capacity.md) 的镜像与 RAM 预算、扩展槽、跨页监视和 TZR3 保持。
+  - [x] R6o 验证 [UCODE v15](../docs/ucode-wide.md) 的 64 位标量、结构体数组、越界诊断和 TZR4 保持。
+  - [x] R6p 验证 [UCODE 枚举、STRING、日期和控制流](../docs/ucode-values.md)，覆盖有界 FOR、CASE、ELSIF、保持恢复和在线监视。
+  - [x] R6q 验证 [UCODE v16](../docs/ucode-loops.md) 的动态循环、执行预算、超时、故障定位和复位。
 - [ ] R7 验证 LPC824 和 RISC-V。先交叉编译和评估分区，再做真机计时、断电恢复及下载中断测试。4 KiB 是候选用户 Flash 预算，需扣除提交记录。
 
 ## 既有任务与复核基线

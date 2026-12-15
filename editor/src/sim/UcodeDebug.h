@@ -1,5 +1,8 @@
 #pragma once
 #include "simdebugsession.h"
+extern "C" {
+#include "../../../runtime/include/tizi_resource.h"
+}
 
 // One completed scan, plus the input switches and output LEDs visible now.
 struct UcodeSnapshot {
@@ -21,5 +24,6 @@ private:
     QByteArray m_digest;
     QJsonObject m_mapping;
     int m_memoryBits = 0, m_size = 0, m_cvOffset = 0, m_counters = 0;
-    quint8 m_offsets[11]{}, m_counts[11]{};
+    quint16 m_offsets[TZ_RESOURCE_BANKS]{};
+    quint8 m_counts[TZ_RESOURCE_BANKS]{};
 };

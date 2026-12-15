@@ -177,11 +177,11 @@ static inline double __expt(double in1, double in2) {
 /*******************************/
 
 static inline void __normalize_timespec (IEC_TIMESPEC *ts) {
-  if( ts->tv_nsec < -1000000000 || (( ts->tv_sec > 0 ) && ( ts->tv_nsec < 0 ))){
+  if( ts->tv_nsec <= -1000000000 || (( ts->tv_sec > 0 ) && ( ts->tv_nsec < 0 ))){
     ts->tv_sec--;
     ts->tv_nsec += 1000000000;
   }
-  if( ts->tv_nsec > 1000000000 || (( ts->tv_sec < 0 ) && ( ts->tv_nsec > 0 ))){
+  if( ts->tv_nsec >= 1000000000 || (( ts->tv_sec < 0 ) && ( ts->tv_nsec > 0 ))){
     ts->tv_sec++;
     ts->tv_nsec -= 1000000000;
   }

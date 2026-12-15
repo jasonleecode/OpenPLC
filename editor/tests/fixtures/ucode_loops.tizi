@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TiZiProject name="UCODE_Loops" targetType="Linux" driver="linux" mode="UCODE">
+  <pou name="main" type="program" language="ST">
+    <variables>
+      <var name="Hold" class="Local" type="BOOL" address="%IX0.0"/>
+      <var name="Valid" class="Local" type="BOOL" address="%QX0.0"/>
+      <var name="Idx" class="Local" type="INT"/>
+      <var name="Total" class="Local" type="INT"/>
+      <var name="Stride" class="Local" type="INT"/>
+    </variables>
+    <code><![CDATA[Stride := -2;
+Total := 0;
+FOR Idx := 5 TO 1 BY Stride DO
+    Total := Total + Idx;
+END_FOR;
+REPEAT
+    Total := Total + 1;
+UNTIL Total >= 10 END_REPEAT;
+Valid := Total = 10;
+WHILE Hold DO
+    Valid := FALSE;
+END_WHILE;]]></code>
+  </pou>
+</TiZiProject>

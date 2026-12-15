@@ -1,5 +1,8 @@
 #pragma once
 #include <QJsonObject>
+extern "C" {
+#include "../../../runtime/include/tizi_resource.h"
+}
 
 // Offline driver budgets. The connected PLC is checked independently on download.
 struct UcodeTarget {
@@ -10,11 +13,11 @@ struct UcodeTarget {
 
     int imageLimit() const
     {
-        const int limit = qMin(imageBytes, 4096);
+        const int limit = qMin(imageBytes, int(instructionVersion >= 14 ? TZ_RESOURCE_MAX_IMAGE : TZ_RESOURCE_LEGACY_IMAGE));
         return partitionBytes > 0 ? qMin(limit, partitionBytes - reservedBytes) : limit;
     }
 
-    int stateLimit() const { return qMin(stateBytes, 134); }
+    int stateLimit() const { return qMin(stateBytes, int(instructionVersion >= 14 ? TZ_RESOURCE_MAX_STATE : TZ_RESOURCE_LEGACY_STATE)); }
 
     static UcodeTarget fromDriver(const QJsonObject& config)
     {

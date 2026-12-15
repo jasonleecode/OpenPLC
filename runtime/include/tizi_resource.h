@@ -8,19 +8,34 @@
 #define TZ_RESOURCE_MAGIC "TZRS"
 #define TZ_RESOURCE_FORMAT 1u
 #define TZ_RESOURCE_HEADER 20u
-#define TZ_RESOURCE_MAX_IMAGE 4096u
-#define TZ_RESOURCE_MAX_TIMERS 8u
-/* Q/M, timer flags and timestamps, edge and counter flags, then up to
- * eight slots each for counters, INT, DINT and TIME. REAL, bit strings and
- * v12 integer banks share the same 134-byte state budget. */
-#define TZ_RESOURCE_MAX_STATE (6u + 4u * TZ_RESOURCE_MAX_TIMERS + 8u * (2u + 2u + 4u + 4u))
+/* Format ceilings. Device budgets are independent and can be smaller. */
+#define TZ_RESOURCE_LEGACY_IMAGE 4096u
+#define TZ_RESOURCE_LEGACY_STATE 134u
+#define TZ_RESOURCE_MAX_IMAGE 65536u
+#define TZ_RESOURCE_MAX_STATE 8192u
+#define TZ_RESOURCE_MAX_TIMERS 32u
+#define TZ_RESOURCE_MAX_COUNTERS 32u
+#define TZ_RESOURCE_MAX_EDGES 32u
 
 #define TZ_RETAIN_DESCRIPTOR 24u
-#define TZ_RESOURCE_BANKS 11u
+#define TZ_RESOURCE_LEGACY_BANKS 11u
+#define TZ_RESOURCE_BANKS 15u
 #define TZ_RETAIN_EXTENDED (TZ_RETAIN_DESCRIPTOR + 4u)
-#define TZ_RETAIN_MAX (8u + TZ_RETAIN_EXTENDED + TZ_RESOURCE_MAX_STATE)
+#define TZ_RETAIN_HIGH_MASKS (31u * (1u + TZ_RESOURCE_LEGACY_BANKS))
+#define TZ_RETAIN_WIDE_MASKS (TZ_RETAIN_HIGH_MASKS + 128u)
+#define TZ_RETAIN_MAX (8u + TZ_RETAIN_EXTENDED + TZ_RETAIN_WIDE_MASKS + TZ_RESOURCE_MAX_STATE)
 
-enum { TZ_VM_OK, TZ_VM_DIV_ZERO, TZ_VM_OVERFLOW, TZ_VM_MUX_RANGE, TZ_VM_SQRT_DOMAIN, TZ_VM_SHIFT_RANGE };
+enum { TZ_VM_OK, TZ_VM_DIV_ZERO, TZ_VM_OVERFLOW, TZ_VM_MUX_RANGE, TZ_VM_SQRT_DOMAIN, TZ_VM_SHIFT_RANGE,
+       TZ_VM_BUDGET, TZ_VM_TIMEOUT, TZ_VM_ZERO_STEP };
+
+#define TZ_SCAN_BUDGET 100000u
+#define TZ_SCAN_TIMEOUT_US 50000u
+typedef struct {
+    uint32_t instructions; /* zero selects the default */
+    uint32_t timeout_us;   /* nonzero requires a monotonic microsecond clock */
+    uint64_t (*now_us)(void *);
+    void *context;
+} TzScanLimits;
 
 static inline bool tz_resource_fault_detail(uint8_t fault)
 {
@@ -30,14 +45,16 @@ static inline bool tz_resource_fault_detail(uint8_t fault)
 typedef struct {
     const uint8_t *code;
     const uint8_t *retain; /* NULL unless the image selects RETAIN slots */
+    const uint8_t *extra_masks;
     size_t code_size;
     uint8_t *state;
     uint16_t period_ms, state_size, fault_pc;
     int32_t fault_index;
     uint8_t fault, fault_count;
     uint8_t initial_memory, inputs, outputs, timers;
-    uint8_t initial_offset, counters, retain_size, memory_bits;
-    uint8_t slot_counts[TZ_RESOURCE_BANKS], offsets[TZ_RESOURCE_BANKS];
+    uint8_t counters, retain_size, memory_bits, edges;
+    uint16_t initial_offset, mask_size, offsets[TZ_RESOURCE_BANKS];
+    uint8_t slot_counts[TZ_RESOURCE_BANKS];
 } TzResource;
 
 typedef enum {
@@ -58,6 +75,10 @@ void tz_resource_reset(TzResource *vm);
  * Warm start validates before resetting. On rejection the VM remains untouched. */
 size_t tz_resource_checkpoint(const TzResource *vm, uint8_t *record, size_t capacity);
 bool tz_resource_warm_start(TzResource *vm, const uint8_t *record, size_t size);
+/* Every scan has a finite instruction budget, even without a platform clock.
+ * On fault the output argument is unchanged and reset is required. */
+bool tz_resource_scan_limited(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
+                              uint8_t *outputs, const TzScanLimits *limits);
 bool tz_resource_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs, uint8_t *outputs);
 
 #endif

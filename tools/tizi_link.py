@@ -10,6 +10,8 @@ from math import gcd
 import re
 
 from tizi_ucode import BANK, BLOCK, Frontend, duration, tokenize
+from tizi_values import ValueTypes, ALIASES
+from tizi_control import lower_control
 
 
 def code(at, text):
@@ -71,20 +73,97 @@ def arguments(seq, start):
 class Linker(Frontend):
     def __init__(self, source):
         super().__init__(source)
+        self.values = ValueTypes()
         self.units = {}
         self.globals = {}
+        self.layouts = {}
+        self.compound_roots = set()
         self.tasks = {}
         self.instances = []
         self.decls = []
         self.paths = {}
         self.output = []
         self.constants = set()
+        self.types = {}
         self.debug_probes = []
         self.serial = 0
         self.calls = 0
 
+    def scalar(self, kind):
+        return kind in BANK or self.values.special(kind)
+
+    def bound(self):
+        sign = -1 if self.accept("-") else 1
+        value = self.take()
+        if not value.text.isdigit() or len(value.text) > 10 or not -2147483648 <= sign*int(value.text) <= 2147483647:
+            raise value.error("invalid array bound")
+        return sign * int(value.text)
+
+    def layout(self, depth=0):
+        """Return immutable (path suffix, scalar type, default) leaves in source order."""
+        at = self.current
+        if depth >= 16:
+            raise at.error("compound type nesting limit exceeded")
+        if self.accept("ARRAY"):
+            self.take("[")
+            prefixes = [""]
+            while True:
+                low = self.bound()
+                self.take(".")
+                self.take(".")
+                high = self.bound()
+                if high < low or high - low >= 255 or len(prefixes)*(high-low+1) > 1024:
+                    raise at.error("invalid or oversized array range")
+                prefixes = [p + ("," if p else "[") + str(i) for p in prefixes for i in range(low, high+1)]
+                if not self.accept(","):
+                    break
+            self.take("]")
+            self.take("OF")
+            element = self.layout(depth+1)
+            if len(prefixes)*len(element) > 1024:
+                raise at.error("too many expanded variables")
+            leaves = [(p + "]" + suffix, kind, init) for p in prefixes for suffix, kind, init in element]
+        elif self.accept("STRUCT"):
+            fields, leaves = set(), []
+            while not self.accept("END_STRUCT"):
+                names = [self.name()]
+                while self.accept(","):
+                    names.append(self.name())
+                self.take(":")
+                field = self.layout(depth+1)
+                self.take(";")
+                for name in names:
+                    if name.text in fields:
+                        raise name.error(f"duplicate variable {name.text}")
+                    fields.add(name.text)
+                    leaves.extend(("." + name.text + suffix, kind, init) for suffix, kind, init in field)
+                    if len(leaves) > 1024:
+                        raise name.error("too many expanded variables")
+            if not leaves:
+                raise at.error("empty STRUCT")
+        else:
+            kind = self.name().text
+            kind = ALIASES.get(kind, kind) if kind != "D" else kind
+            if kind == "STRING":
+                size = 80
+                if self.accept("["):
+                    size = self.bound()
+                    self.take("]")
+                kind = self.values.string_type(size, at)
+            leaves = self.layouts.get(kind, [("", kind, "")])
+        if self.accept(":="):
+            if leaves[0][0]:
+                raise at.error("compound initializer is not supported")
+            sign = self.take().text if self.current.text in ("+", "-") else ""
+            leaves = [("", leaves[0][1], sign + self.take().text)]
+        if leaves[0][0]:
+            for _, kind, _ in leaves:
+                if not self.scalar(kind):
+                    raise at.error(f"unsupported type {kind}")
+        return leaves
+
     def groups(self, groups):
-        variables = {}
+        variables, roots = {}, set()
         while self.current.text in groups:
             group = self.take().text
             modifier = self.take().text if self.current.text in ("CONSTANT", "RETAIN", "NON_RETAIN") else ""
@@ -94,20 +173,56 @@ class Linker(Frontend):
                     names.append(self.name())
                 location = self.take().text if self.accept("AT") else ""
                 self.take(":")
-                kind = self.name().text
-                init = ""
-                if self.accept(":="):
-                    if self.current.text in ("+", "-"):
-                        init = self.take().text
-                    init += self.take().text
+                declared = self.current.text
+                leaves = self.layout()
                 self.take(";")
+                if location and leaves[0][0]:
+                    raise names[0].error("compound AT mapping is not supported")
                 for name in names:
-                    if name.text in variables:
+                    if name.text in roots:
                         raise name.error(f"duplicate variable {name.text}")
-                    variables[name.text] = Variable(name, kind, group, modifier, location, init)
+                    roots.add(name.text)
+                    if leaves[0][0]:
+                        self.compound_roots.add(name.text)
+                    if len(variables) + len(leaves) > 1024:
+                        raise name.error("too many expanded variables")
+                    for suffix, kind, init in leaves:
+                        leaf = replace(name, text=name.text + suffix)
+                        if group in ("VAR_EXTERNAL", "VAR_IN_OUT") and (suffix or
+                                (declared in self.layouts and init == self.layouts[declared][0][2])):
+                            init = ""
+                        variables[leaf.text] = Variable(leaf, kind, group, modifier, location, init)
         return variables
 
     def read(self):
+        while self.accept("TYPE"):
+            while not self.accept("END_TYPE"):
+                name = self.name()
+                if (name.text in self.layouts or self.scalar(name.text) or name.text in BLOCK or
+                        name.text in ("STRING", "TIME_OF_DAY", "DATE_AND_TIME")):
+                    raise name.error(f"duplicate type {name.text}")
+                self.take(":")
+                if self.accept("("):
+                    members = []
+                    while True:
+                        member = self.name()
+                        if member.text in members or member.text in ("TRUE", "FALSE") or len(members) >= 32768:
+                            raise member.error(f"invalid enum member {member.text}")
+                        members.append(member.text)
+                        if not self.accept(","):
+                            break
+                    self.take(")")
+                    self.values.enums[name.text] = members
+                    initial = self.take().text if self.accept(":=") else ""
+                    if initial and initial.removeprefix(name.text+"#") not in members:
+                        raise name.error(f"unknown enum member {initial}")
+                    leaves = [("", name.text, initial)]
+                else:
+                    leaves = self.layout()
+                if not self.scalar(leaves[0][1]):
+                    raise name.error(f"unsupported type {leaves[0][1]}")
+                self.layouts[name.text] = leaves
+                self.take(";")
         while self.current.text in ("PROGRAM", "FUNCTION", "FUNCTION_BLOCK"):
             kind = self.take().text
             name = self.name()
@@ -116,21 +231,28 @@ class Linker(Frontend):
             result = ""
             if kind == "FUNCTION":
                 self.take(":")
-                result = self.name().text
-                if result not in BANK:
+                output = self.layout()
+                if output[0][0]:
+                    raise name.error("unsupported compound return type")
+                result = output[0][1]
+                if not self.scalar(result):
                     raise name.error(f"unsupported type {result}")
             variables = self.groups(("VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_TEMP", "VAR_IN_OUT", "VAR_EXTERNAL"))
             body = []
             while self.current.text != "END_" + kind:
                 body.append(self.take())
             end = self.take()
-            unit = Unit(name, kind, variables, body, end.line, result)
+            self.units[name.text] = Unit(name, kind, variables, body, end.line, result)
+        # An IL accumulator may reference an output of a later FB definition.
+        for unit in self.units.values():
+            body = unit.body
             if body and body[0].text in ("INITIAL_STEP", "STEP"):
                 unit.body = lower_sfc(unit)
             elif body and (body[0].text in ("LD", "LDN", "CAL") or
                            len(body) > 1 and body[1].text == ":"):
-                unit.body = lower_il(unit)
-            self.units[name.text] = unit
+                unit.body = lower_il(unit, self.units)
+            if any(t.text in ("CASE", "FOR", "WHILE", "REPEAT", "EXIT", "ELSIF") for t in unit.body):
+                unit.body = lower_control(unit, self.values.enums)
         self.take("CONFIGURATION")
         self.name()
         self.globals = self.groups(("VAR_GLOBAL",))
@@ -190,19 +312,23 @@ class Linker(Frontend):
                 raise self.current.error(f"expected PROGRAM for task {task['name']}")
 
     def declare(self, var, path):
-        if var.kind not in BANK and var.kind not in BLOCK:
+        if not self.scalar(var.kind) and var.kind not in BLOCK:
             raise var.name.error(f"unsupported type {var.kind}")
         self.serial += 1
         if self.serial > 1024:
             raise var.name.error("too many expanded variables")
         key = f"_UC{self.serial}"
         self.paths[key] = path
+        self.types[key] = var.kind
         prefix = "VAR RETAIN" if var.modifier == "RETAIN" else "VAR"
         if var.modifier == "CONSTANT":
             self.constants.add(key)
         addr = " AT " + var.location if var.location else ""
-        init = " := " + var.init if var.init else ""
-        self.decls.extend(code(var.name, f"{prefix} {key}{addr} : {var.kind}{init}; END_VAR"))
+        kind, initial = var.kind, var.init
+        if self.values.special(kind):
+            kind, initial = self.values.declare(self, key, var, path)
+        init = " := " + initial if initial else ""
+        self.decls.extend(code(var.name, f"{prefix} {key}{addr} : {kind}{init}; END_VAR"))
         return key
 
     def frame(self, unit, path, stack=()):
@@ -218,6 +344,10 @@ class Linker(Frontend):
             frame.names[unit.name.text] = self.declare(Variable(unit.name, unit.result), path + ".RESULT")
         for name, var in unit.variables.items():
             full = path + "." + name
+            if var.group == "VAR_IN_OUT":
+                if not self.scalar(var.kind) or var.init or var.location or var.modifier:
+                    raise var.name.error("VAR_IN_OUT requires an uninitialized scalar")
+                continue  # Bind the caller's variable directly at each call site.
             if var.group == "VAR_EXTERNAL":
                 target = self.globals.get(name)
                 if not target or target.kind != var.kind or var.init or var.location:
@@ -239,21 +369,94 @@ class Linker(Frontend):
                 self.debug_probes.append((line, path + "." + probe, value))
         return frame
 
+    def members(self, variables, root):
+        if root not in self.compound_roots:
+            return []
+        return [key for key in variables if key.startswith((root + ".", root + "["))]
+
     def resolve(self, frame, names, at, probe=False):
         while len(names) > 1 and names[0] in frame.children:
             frame = frame.children[names[0]]
             names = names[1:]
-            var = frame.unit.variables.get(names[0])
-            if not var or var.group not in ("VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"):
+            var = frame.unit.variables.get(".".join(names)) or frame.unit.variables.get(names[0])
+            if not var or var.group not in ("VAR_INPUT", "VAR_OUTPUT"):
                 if probe:
                     return ""
                 raise at.error(f"unknown or private port {names[0]}")
+        path = ".".join(names)
+        if path in frame.names:
+            return frame.names[path]
+        root = names[0].partition("[")[0]
+        if not probe and self.members(frame.names, root):
+            raise at.error(f"invalid field or array index {path}")
         key = frame.names.get(names[0])
         if not key:
             if not probe and names[0] in self.paths:
                 raise at.error(f"unknown variable {names[0]}")
-            return ".".join(names)
+            return path
         return ".".join([key, *names[1:]])
+
+    def reference(self, frame, seq, start):
+        """Parse a qualified path. A variable index selects a statically bounded MUX."""
+        at = seq[start]
+        path, i, dynamic = at.text, start+1, None
+        while i < len(seq):
+            if seq[i].text == "." and i+1 < len(seq):
+                path += "." + seq[i+1].text
+                i += 2
+            elif seq[i].text == "[":
+                i += 1
+                path += "["
+                while True:
+                    negative = i < len(seq) and seq[i].text == "-"
+                    i += int(negative)
+                    if i >= len(seq):
+                        raise at.error("invalid array index")
+                    token = seq[i]
+                    if token.text.isdigit() and len(token.text) <= 10:
+                        path += str((-1 if negative else 1)*int(token.text))
+                    elif not negative and dynamic is None and token.text in frame.names:
+                        dynamic = frame.names[token.text]
+                        if self.types[dynamic] not in ("INT", "DINT"):
+                            raise token.error("array index requires INT or DINT")
+                        path += "?"
+                    else:
+                        raise token.error("invalid array index")
+                    i += 1
+                    if i >= len(seq) or seq[i].text not in ("]", ","):
+                        raise token.error("invalid array index")
+                    path += seq[i].text
+                    i += 1
+                    if path.endswith("]"):
+                        break
+            else:
+                break
+        if not dynamic:
+            return self.resolve(frame, path.split("."), at), i, None
+        before, after = path.split("?")
+        match = re.compile(re.escape(before) + r"(-?[0-9]+)" + re.escape(after))
+        choices = [(int(m[1]), key) for name, key in frame.names.items() if (m := match.fullmatch(name))]
+        if not choices or len(choices) > 255:
+            raise at.error(f"invalid field or array index {path}")
+        index = f"INT_TO_DINT({dynamic})" if self.types[dynamic] == "INT" else dynamic
+        low = choices[0][0]
+        if low:
+            index = f"({index} - DINT#{low})"
+        slots = [slot for _, slot in choices]
+        return f"MUX({index}, {', '.join(slots)})", i, (index, slots, low)
+
+    def indexed_store(self, frame, at, selection, rhs, stack):
+        index, slots, low = selection
+        if any(key in self.constants for key in slots):
+            raise at.error("constant is read-only")
+        # Validate before evaluating the RHS. Freeze both operands for self-indexed writes.
+        checked = self.declare(Variable(at, "INT"), frame.path + f".$INDEX{self.serial}")
+        options = ", ".join(str(k) for k in range(len(slots)))
+        self.assign(at, checked, code(replace(at, array_low=low), f"MUX({index}, {options})"))
+        value = self.declare(Variable(at, self.types[slots[0]]), frame.path + f".$VALUE{self.serial}")
+        self.assign(at, value, self.expression_tokens(frame, rhs, stack))
+        for k, slot in enumerate(slots):
+            self.output.extend(code(at, f"IF {checked} = {k} THEN {slot} := {value}; END_IF;"))
 
     def expression_tokens(self, frame, seq, stack):
         result, i = [], 0
@@ -261,6 +464,9 @@ class Linker(Frontend):
             token = seq[i]
             word = token.text
             i += 1
+            if word in frame.names and ("[" in word or "." in word):
+                result.append(replace(token, text=frame.names[word]))
+                continue
             if i < len(seq) and seq[i].text == "(" and word in self.units:
                 fn = self.units[word]
                 if not fn.result:
@@ -272,11 +478,10 @@ class Linker(Frontend):
             elif i < len(seq) and seq[i].text == ":=" and result and result[-1].text in ("(", ","):
                 result.append(token)  # named input of a built-in function or block
             elif re.fullmatch(r"[A-Z_][A-Z_0-9]*", word):
-                names = [word]
-                while i+1 < len(seq) and seq[i].text == ".":
-                    names.append(seq[i+1].text)
-                    i += 2
-                result.extend(code(token, self.resolve(frame, names, token)))
+                operand, i, selection = self.reference(frame, seq, i-1)
+                if selection:
+                    token = replace(token, array_low=selection[2])
+                result.extend(code(token, operand))
             else:
                 result.append(token)
         return result
@@ -286,10 +491,40 @@ class Linker(Frontend):
             raise at.error("constant is read-only")
         self.output.extend(code(at, dest + " :=") + value + code(at, ";"))
 
+    def pair_members(self, target, formal, source, actual):
+        left, right = formal.text, actual.text
+        dest = self.members(target.unit.variables, left)
+        src = self.members(source.unit.variables, right)
+        def signature(unit, root, names):
+            return [(name[len(root):], unit.variables[name].kind) for name in names]
+        if not dest or signature(target.unit, left, dest) != signature(source.unit, right, src):
+            raise actual.error("incompatible compound types")
+        return zip(dest, src)
+
+    def expand_arguments(self, caller, child, at, parts, inputs):
+        roots = list(dict.fromkeys(re.split(r"[.\[]", key)[0] for key in inputs))
+        expanded = []
+        for i, part in enumerate(parts):
+            named = len(part) > 1 and part[1].text in (":=", "=>")
+            formal = part[0] if named else replace(at, text=roots[i] if i < len(roots) else "")
+            if not self.members(child.unit.variables, formal.text):
+                expanded.append(part)
+                continue
+            arg = part[2:] if named else part
+            if len(arg) != 1:
+                raise formal.error("compound argument requires a variable")
+            for dest, src in self.pair_members(child, formal, caller, arg[0]):
+                prefix = [replace(formal, text=dest), part[1]] if named else []
+                expanded.append(prefix + [replace(arg[0], text=src)])
+        return expanded
+
     def invoke(self, caller, child, at, parts, stack):
         unit = child.unit
         inputs = [key for key, var in unit.variables.items() if var.group in ("VAR_INPUT", "VAR_IN_OUT")]
+        if self.compound_roots:
+            parts = self.expand_arguments(caller, child, at, parts, inputs)
         seen, copies, writes = set(), [], []
+        aliases = {}
         named = None
         for index, part in enumerate(parts):
             is_named = len(part) > 1 and part[1].text in (":=", "=>")
@@ -306,7 +541,15 @@ class Linker(Frontend):
             if output or var.group == "VAR_IN_OUT":
                 if len(expr) != 1 or expr[0].text not in caller.names.values():
                     raise at.error(f"{name} requires a writable variable")
-                writes.append((expr[0].text, child.names[name]))
+                actual = expr[0].text
+                if actual in self.constants:
+                    raise at.error("constant is read-only")
+                if not output:
+                    if self.types[actual] != var.kind:
+                        raise at.error(f"expected {var.kind}, got {self.types[actual]}")
+                    aliases[name] = actual
+                    continue
+                writes.append((actual, child.names[name]))
             if not output:
                 copies.append((name, expr))
         for key in inputs:
@@ -320,6 +563,9 @@ class Linker(Frontend):
                 copies[i] = name, code(at, temp)
         for key, value in copies:
             self.assign(at, child.names[key], value)
+        if aliases:
+            # Other calls to this instance may bind different actual parameters.
+            child = replace(child, names={**child.names, **aliases})
         self.run_frame(child, stack)
         for dest, src in writes:
             self.assign(at, dest, code(at, src))
@@ -335,7 +581,7 @@ class Linker(Frontend):
         if unit.result:
             reset.append(Variable(unit.name, unit.result))
         for v in reset:
-            zero = {"BOOL": "FALSE", "TIME": "T#0ms", "REAL": "0.0"}.get(v.kind, "0")
+            zero = {"BOOL": "FALSE", "TIME": "T#0ms", "REAL": "0.0"}.get(v.kind, self.values.default(v.kind))
             self.assign(v.name, frame.names[v.name.text], code(v.name, v.init or zero))
         body = unit.body
         i = depth = 0
@@ -368,6 +614,17 @@ class Linker(Frontend):
                     raise at.error("unexpected tokens after function block call")
                 self.invoke(frame, frame.children[at.text], at, parts, stack)
             else:
+                if len(seq) > 1 and seq[1].text in ("[", ".") and ":=" in [t.text for t in seq]:
+                    _, pos, selection = self.reference(frame, seq, 0)
+                    if selection and pos < len(seq) and seq[pos].text == ":=":
+                        self.indexed_store(frame, at, selection, seq[pos+1:], stack)
+                        i = end + 1
+                        continue
+                if len(seq) == 3 and seq[1].text == ":=" and self.members(frame.names, at.text):
+                    for dest, src in self.pair_members(frame, at, frame, seq[2]):
+                        self.assign(at, frame.names[dest], code(at, frame.names[src]))
+                    i = end + 1
+                    continue
                 flat = self.expression_tokens(frame, seq, stack)
                 if flat[0].text in self.constants and len(flat) > 1 and flat[1].text == ":=":
                     raise at.error("constant is read-only")
@@ -406,11 +663,13 @@ class Linker(Frontend):
                      PROGRAM {root['path']} WITH TICK : {root['pou']}; END_RESOURCE END_CONFIGURATION""")
         front.tokens = iter(code(at, "PROGRAM " + root["pou"]) + self.decls + self.output + end + [self.current])
         front.current, front.following = next(front.tokens), next(front.tokens)
+        front.values = self.values
         front.probes = self.debug_probes
         front.paths = self.paths
         self.schedule = tasks
 
     def metadata(self, info):
+        self.values.metadata(info, self.paths)
         def external(key):
             base, dot, rest = key.partition(".")
             return self.paths.get(base, base) + dot + rest
@@ -430,7 +689,7 @@ def internal(unit, at, kind, init=""):
     return key
 
 
-def lower_il(unit):
+def lower_il(unit, units):
     """Compile acyclic IL control flow. Split a conditional jump into two paths."""
     lines, labels = [], {}
     for token in unit.body:
@@ -449,7 +708,43 @@ def lower_il(unit):
     output = []
     budget = 4096
 
-    def emit(i, acc, depth):
+    # A deferred expression can only survive across instructions that do not
+    # modify its operands. Save the value before a conditional store or CAL.
+    registers = {}
+
+    def operand_type(tokens):
+        if not tokens:
+            return None
+        name = tokens[0].text
+        if name in ("TRUE", "FALSE"):
+            return "BOOL"
+        if "#" in name:
+            prefix = name.partition("#")[0]
+            return "TIME" if prefix == "T" else prefix if prefix in BANK else None
+        if name[0].isdigit() and ("." in name or "E" in name):
+            return "REAL"
+        var = unit.variables.get(name)
+        if not var:
+            return None
+        if len(tokens) == 3 and tokens[1].text == ".":
+            port = tokens[2].text
+            if var.kind in BLOCK:
+                return {"ET": "TIME", "CV": "INT"}.get(port, "BOOL")
+            if var.kind in units:
+                var = units[var.kind].variables.get(port)
+        return var.kind if var and var.kind in BANK else None
+
+    def save(at, acc, kind):
+        if kind not in BANK:
+            raise at.error("cannot infer IL accumulator type")
+        if kind not in registers:
+            registers[kind] = internal(unit, at, kind)
+        slot = registers[kind]
+        if acc != slot:
+            output.extend(code(at, f"{slot} := {acc};"))
+        return slot
+
+    def emit(i, acc, depth, kind=None):
         nonlocal budget
         while i < len(lines):
             row = lines[i]
@@ -462,8 +757,13 @@ def lower_il(unit):
             if budget < 0 or depth > 8 or len(acc) > 8192:
                 raise at.error("IL expansion limit exceeded")
             if op in ("LD", "LDN"):
+                if not arg:
+                    raise at.error("missing IL accumulator")
                 acc = arg if op == "LD" else f"NOT ({arg})"
+                kind = operand_type(row[1:])
             elif op == "CAL":
+                if acc and not re.fullmatch(r"[+-]?\s*\d+", acc):
+                    acc = save(at, acc, kind)
                 output.extend(code(at, arg + ";"))
             elif op == "RET":
                 return
@@ -478,9 +778,9 @@ def lower_il(unit):
                         raise at.error("missing IL accumulator")
                     condition = acc if op == "JMPC" else f"NOT ({acc})"
                     output.extend(code(at, f"IF {condition} THEN"))
-                    emit(target, acc, depth+1)
+                    emit(target, "TRUE" if op == "JMPC" else "FALSE", depth+1, "BOOL")
                     output.extend(code(at, "ELSE"))
-                    emit(i, acc, depth+1)
+                    emit(i, "FALSE" if op == "JMPC" else "TRUE", depth+1, "BOOL")
                     output.extend(code(at, "END_IF;"))
                     return
             elif not acc:
@@ -489,13 +789,20 @@ def lower_il(unit):
                 value = acc if op == "ST" else f"NOT ({acc})"
                 output.extend(code(at, f"{arg} := {value};"))
                 acc = arg if op == "ST" else f"NOT ({arg})"
+                if arg in unit.variables:
+                    kind = unit.variables[arg].kind
             elif op in ("S", "R"):
+                acc = save(at, acc, "BOOL")
                 output.extend(code(at, f"IF {acc} THEN {arg} := {'TRUE' if op == 'S' else 'FALSE'}; END_IF;"))
             elif op == "NOT":
                 acc = f"NOT ({acc})"
             elif op in binary or op in ("ANDN", "ORN", "XORN"):
                 if op.endswith("N"):
                     op, arg = op[:-1], f"NOT ({arg})"
+                if op in ("GT", "GE", "EQ", "NE", "LT", "LE"):
+                    kind = "BOOL"
+                elif not kind:
+                    kind = operand_type(row[1:])
                 acc = f"({acc}) {binary[op]} ({arg})"
             else:
                 raise at.error(f"unsupported IL operation {op}")
@@ -595,6 +902,12 @@ def lower_sfc(unit):
     # Coalesce parallel requests so an action runs at most once each scan.
     requests = {}
     for active, available, enter, calls in steps.values():
+        # Activation is relative to the previous step state. INITIAL_STEP
+        # already has X=TRUE before scan zero, so it has no initial P pulse.
+        previous = None
+        if any(q in ("P", "P1", "P0") for _, q, _ in calls):
+            previous = internal(unit, unit.name, "BOOL")
+            result.extend(code(unit.name, f"{previous} := {active};"))
         result.extend(code(unit.name, f"{active} := {available} OR {enter};"))
         for action, qual, delay in calls:
             guard = active
@@ -606,12 +919,12 @@ def lower_sfc(unit):
                 result.extend(code(action, f"{timer}(IN := {active}, PT := {delay.text});"))
                 guard = f"{timer}.Q" if qual == "D" else f"({active} AND NOT {timer}.Q)"
             elif qual in ("P", "P1", "P0"):
-                edge = internal(unit, action, "F_TRIG" if qual == "P0" else "R_TRIG")
-                result.extend(code(action, f"{edge}(CLK := {active});"))
-                guard = edge + ".Q"
+                guard = (f"({previous} AND NOT {active})" if qual == "P0"
+                         else f"({active} AND NOT {previous})")
             elif qual not in ("N", "S", "R") or delay:
                 raise action.error(f"unsupported SFC action qualifier {qual}")
             requests.setdefault(action.text, []).append((action, qual, guard))
+    enabled = {}
     for name, calls in requests.items():
         at = calls[0][0]
         normal = [g for _, q, g in calls if q not in ("S", "R")]
@@ -629,7 +942,13 @@ def lower_sfc(unit):
         if normal:
             expr = " OR ".join(normal)
             if name in actions:
-                result.extend(code(at, f"IF {expr} THEN") + actions[name] + code(at, "END_IF;"))
+                enabled[name] = (at, expr)
             else:
                 result.extend(code(at, f"{name} := {expr};"))
+    # Process all step associations before executing action bodies in their
+    # declaration order. Actions can read or write other actions' variables.
+    for name, body in actions.items():
+        if name in enabled:
+            at, expr = enabled[name]
+            result.extend(code(at, f"IF {expr} THEN") + body + code(at, "END_IF;"))
     return result

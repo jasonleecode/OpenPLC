@@ -2,6 +2,8 @@
 
 2026-12-14。对应[调研方案](infoteam-openpcs-resource-and-ucode.md)和[待办 R1～R3](../todo/todo.md)。UCODE 表示 TiZi 的通用字节码执行模式，Resource 表示承载 UCODE 的资源文件（`.tzr`）。Linux Runtime 在独立工作进程中执行文件内的字节码。格式仍处于实验阶段，与 infoteam 的 `.pcd` 文件不兼容。
 
+> 完整 VM 的容量和快照协议见 [UCODE v14](ucode-capacity.md)，64 位槽和保持记录见 [UCODE v15](ucode-wide.md)，循环指令和扫描保护见 [UCODE v16](ucode-loops.md)。
+
 > 本页记录提交 `3a6a83c` 的基础指令和测量结果。文件头偏移 5 标识指令版本。原布尔资源仍按版本 1 加载。版本 2 加入[数值类型和控制流](runtime-resource-r4.md)，版本 3 扩展[标准功能块](ucode-blocks.md)，版本 4 加入[选择和数学函数](ucode-functions.md)，版本 5 支持[MUX 和功能块重复调用](ucode-mux.md)，版本 6 支持[REAL 与数值转换](ucode-real.md)，在指令流前增加 REAL 初值表。版本 7 支持[浮点数学函数](ucode-math.md)，沿用版本 6 的布局。版本 8 支持[位串与 AT 映射](ucode-bits.md)，在固定头后增加两字节的槽数信息，并扩展初值表。版本 9 支持[保持布局与冷暖启动](ucode-retain.md)，增加 INT、DINT 和 TIME 初值。版本 10 引入[移位和循环移位](ucode-shifts.md)，沿用版本 9 的布局。版本 11 增加[整数余数 MOD](ucode-mod.md)，布局不变。版本 12 加入[四种整数和显式转换](ucode-integers.md)，扩展槽数、保持掩码和初值表。版本 13 加入[扩展寻址](ucode-projects.md#指令-v13-与内存)，供多 POU 和较大工程使用。
 
 ## 快速验证
@@ -77,7 +79,7 @@ C 单元测试可逐扫描改变输入。Linux 示例的 `--inputs 1` 保持 I0 
 
 - 样例共 43 B，包括 20 B 头、19 B 指令和 4 B CRC。一个定时器的状态区为 8 B。
 - [C 单元测试](../runtime/tests/resource_test.c)覆盖布尔真值表、自保持、互锁、初值、复位、计时回绕、截断、非法指令和失败后保留原状态。地址和未定义行为检查通过。
-- [下载测试](../runtime/tests/resource_download.py)覆盖 4096 B 分片传输、4097 B 拒绝、CRC 和通道不兼容、单步和连续运行、重启恢复及直接加载。旧模式拒绝测试见 [core_test.c](../runtime/tests/core_test.c)。
+- [下载测试](../runtime/tests/resource_download.py)覆盖 65536 B 分片传输、65537 B 拒绝、CRC 和通道不兼容、单步和连续运行、重启恢复及直接加载。旧模式拒绝测试见 [core_test.c](../runtime/tests/core_test.c)。
 - 启用新后端后，现有 `runtime/tests/verify_runtime.py` 的 NCC 和 XCODE 编译、TCP、伪串口、异常隔离和 Qt 客户端回归通过。
 - 提交 `3a6a83c` 中 Cortex-M0+ 的独立 `resource.c` 目标文件在本机使用下列命令测得 text 897 B，data 和 bss 均为 0。这不含链接依赖、调用方提供的状态区和运行栈，不能据此推算完整固件的占用量。
 
