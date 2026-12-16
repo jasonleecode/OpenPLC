@@ -4,21 +4,28 @@
 #include <QDir>
 #include <QComboBox>
 #include <QSet>
+#include <QStandardPaths>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include "../comm/UcodeTarget.h"
 
 namespace DriverModes {
+inline QString installRoot()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/drivers";
+}
+
 inline QStringList roots()
 {
-    return {QCoreApplication::applicationDirPath() + "/drivers", QString(DRIVERS_DIR)};
+    return {installRoot(), QCoreApplication::applicationDirPath() + "/drivers", QString(DRIVERS_DIR)};
 }
 
 inline QString directory(const QString& driver, const QString& target)
 {
     const QString name = !driver.isEmpty() ? driver : target == "Embedded" ? "lpc824"
                          : target == "Mac" ? "macos" : target.toLower();
+    if (name.isEmpty() || name.startsWith('.') || name.contains('/') || name.contains('\\')) return {};
     for (const auto& root : roots()) {
         const auto path = QDir(root).filePath(name);
         if (QFileInfo::exists(path + "/driver.json")) return path;

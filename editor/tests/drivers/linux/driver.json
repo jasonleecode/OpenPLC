@@ -1,4 +1,5 @@
 {
+  "version": "1.0.0",
   "name": "Linux x86_64",
   "description": "Linux desktop / server target. UCODE, NCC (GCC) and XCODE (WASM/WAMR).",
   "mode": [
@@ -14,6 +15,7 @@
       "max_instruction_version": 18,
       "resource_format": 2,
       "firmware_blocks": {
+        "TZ_IO_WORD": {"id": 32771, "version": 1, "inputs": {"CHANNEL":"DINT","VALUE":"DINT"}, "outputs":{"OUT":"DINT","VALID":"BOOL"}, "revision": 1, "state_bytes": 0},
         "TZ_RANGE": {"id": 32770, "version": 1, "inputs": {"VALUE":"DINT","LOW":"DINT","HIGH":"DINT"}, "outputs":{"OUT":"DINT","VALID":"BOOL"}, "revision": 1, "state_bytes": 0},
         "TZ_DI_FILTER": {"id": 32769, "version": 1, "inputs": ["BOOL", "TIME"], "output": "BOOL", "state_bytes": 6}
       },

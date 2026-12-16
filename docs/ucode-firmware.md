@@ -1,4 +1,6 @@
-# UCODE v17 固件功能块
+# UCODE 固件功能块
+
+v18 增加了多输入多输出的 TZ_RANGE 及带设备上下文的 [TZ_IO_WORD](ucode-devices.md)。下文记录首个 v17 接口。
 
 > 本文保留原有阶段说明。v18 的功能范围、使用方法和兼容限制见[第 1 至 5 批验收清单](ucode-batches-1-5.md)。
 

@@ -49,7 +49,9 @@ def compare(native, tmp, compiler="arm-none-eabi-gcc", emulator="qemu-system-arm
             plain.write_bytes(compile_st(source, di=8, do=8, firmware=FIRMWARE, resource_format=2)[0])
             baseline = subprocess.run([native, plain, option], input=trace, text=True,
                                       capture_output=True, check=True, timeout=5)
-            assert baseline.stdout == result.stdout
+            # Optimized programs have different scratch slots. Compare visible outputs
+            # across builds and the full state CRC across platforms for each image.
+            assert tuple(int(row.split()[0]) for row in baseline.stdout.splitlines()) == expected
             count, previous = 1, False
             for sample, actual in zip(inputs, expected):
                 fire = bool(sample & 1)
@@ -73,7 +75,7 @@ def run_cortex(tmp, compiler, emulator, math_enabled):
     subprocess.run([compiler, *options, "-mcpu=cortex-m0", "-mthumb", "-Os", "-std=c11",
                     "-ffreestanding", "-ffunction-sections", "-Wl,--gc-sections", "-nostdlib",
                     "-I", RUNTIME / "include", "-I", tmp, "-T", HERE / "trace.ld",
-                    HERE / "trace.c", RUNTIME / "core/resource.c", RUNTIME / "app/libutil.c",
+                    HERE / "trace.c", RUNTIME / "platforms/mcu/mcu.c", RUNTIME / "core/resource.c", RUNTIME / "app/libutil.c",
                     *libraries, "-lgcc", "-o", elf], check=True)
     emu = subprocess.run([emulator, "-M", "microbit", "-nographic",
                           "-semihosting-config", "enable=on,target=native", "-kernel", elf],

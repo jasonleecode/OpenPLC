@@ -95,6 +95,9 @@ private:
     void openDeployment();
     void downloadProject();  // 下载：打开下载对话框
     void installPlcDriver();
+    void manageDrivers();
+    bool checkConnectedTarget();
+    bool uninstallDriver(const QString& id, const QString& installBase);
     bool editPlc(PlcConnection& profile);
     bool selectConnectionDriver(PlcConnection& draft,QWidget* parent);
     bool connectionSettings(PlcConnection& draft,QWidget* parent);

@@ -34,7 +34,7 @@ extern "C" {
 #include <QCheckBox>
 #ifndef Q_MOC_RUN
 #include "../src/core/compiler/GraphTypes.h"
-#include "../src/core/compiler/CodeGenerator.h"
+#include "legacy/CodeGenerator.h"
 #endif
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
@@ -156,6 +156,8 @@ private slots:
     void switchLanguage();
     void libraryPanel();
     void firmwareLibrary();
+    void libraryPlugins();
+    void beremizRoundtrip();
     void libraryTemplates();
     void libraryBlockEditing();
     void savedProgramExecutes();
@@ -174,6 +176,7 @@ private slots:
     void ucodeBuild();
     void ucodeModern();
     void smartSimMappings();
+    void smartSimDeviceWords();
     void deployment();
     void diagramNetworks();
     void indexedRoutes();
@@ -930,6 +933,62 @@ void EditorPersistenceTest::switchLanguage()
     QCOMPARE(scene->toXmlString(), xml);
     QCOMPARE(scene->undoStack()->index(), history);
     QVERIFY(!window.m_project->isDirty());
+}
+
+void EditorPersistenceTest::beremizRoundtrip()
+{
+    QTemporaryDir dir;
+    for (const QString name : {"plcc", "traffic"}) {
+        const auto original = QString(TIZI_TEST_SOURCE_DIR)+"/tests/first_steps/"+name+".tizi";
+        const auto file = dir.filePath(name+".xml");
+        QByteArray data = read(original);
+        // Simulate a vendor export without editor settings, with opaque extension data.
+        const auto start = data.indexOf("<TiZiBuild ");
+        if (start >= 0) data.remove(start, data.indexOf("/>", start) + 2 - start);
+        data.replace("</project>", R"(<addData><data name="urn:other" handleUnknown="implementation"><v:meta xmlns:v="urn:other" key="kept"/></data></addData></project>)");
+        write(file, data);
+        const auto before = StGenerator::fromFile(file);
+        QVERIFY2(!before.isEmpty(), qPrintable(StGenerator::lastError()));
+        for (int i=0; i<2; ++i) {
+            ProjectModel p;
+            QVERIFY2(p.loadFromFile(file), qPrintable(p.errorString()));
+            QVERIFY(!p.pous.isEmpty());
+            QVERIFY2(p.saveToFile(file), qPrintable(p.errorString()));
+            const auto saved = read(file);
+            QVERIFY(saved.contains("urn:other") && saved.contains("kept"));
+            QVERIFY(saved.contains("Beremiz"));
+            QCOMPARE(StGenerator::fromFile(file).simplified(), before.simplified());
+        }
+    }
+}
+
+void EditorPersistenceTest::libraryPlugins()
+{
+    QTemporaryDir dir;
+    ProjectModel project;
+    project.driver = "linux";
+    project.mode = "UCODE";
+    LibraryPanel panel(nullptr, dir.path());
+    panel.setProject(&project);
+    auto* tree = panel.findChild<QTreeWidget*>("libraryTree");
+    auto catalog = [&] { return tree->findItems("Kit", Qt::MatchExactly | Qt::MatchRecursive).value(0); };
+    const auto file = dir.filePath("test.json");
+    write(file, R"({"api":1,"name":"Kit","blocks":["TON","ton","TZ_IO_WORD","unknown"]})");
+    QTRY_VERIFY(catalog());
+    QCOMPARE(catalog()->childCount(), 2);
+    QSignalSpy inserted(&panel, &LibraryPanel::insertRequested);
+    tree->itemDoubleClicked(catalog()->child(0), 0);
+    QCOMPARE(inserted.takeFirst().first().toString(), QString("TON"));
+    project.mode = "NCC";
+    project.markDirty();
+    QCOMPARE(catalog()->childCount(), 1);
+    write(file, R"({"api":2,"name":"Kit","blocks":["TON"]})");
+    QTRY_VERIFY(!catalog());
+    write(file, R"({"api":1,"name":"Kit","blocks":["CTU"]})");
+    QTRY_VERIFY(catalog());
+    QCOMPARE(catalog()->child(0)->text(0), QString("CTU"));
+    QVERIFY(QFile::remove(file));
+    QTRY_VERIFY(!catalog());
 }
 
 void EditorPersistenceTest::firmwareLibrary()
@@ -3645,6 +3704,43 @@ void EditorPersistenceTest::projectSearchUi()
     QVERIFY(!scene->undoStack()->canUndo());
 }
 
+void EditorPersistenceTest::smartSimDeviceWords()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("device.tizi");
+    write(path, R"XML(<TiZiProject name="Words" targetType="Linux" driver="linux" mode="UCODE">
+    <pou name="Main" type="program" language="ST"><variables>
+    <var name="wordIo" class="Local" type="TZ_IO_WORD"/>
+    <var name="raw" class="Local" type="DINT"/>
+    </variables><code><![CDATA[wordIo(CHANNEL := 0, VALUE := raw);
+raw := wordIo.OUT;
+]]></code></pou></TiZiProject>)XML");
+    MainWindow w;
+    QVERIFY(w.m_projectManager->openProject(path));
+    w.buildProject();
+    QVERIFY2(!w.currentUcodeImage().isEmpty(), qPrintable(w.m_consoleEdit->toPlainText()));
+    w.openSmartSim();
+    w.downloadProject();
+    auto* sim = w.m_smartSimWindow;
+    QVERIFY(sim && sim->programReady());
+    auto* ai = sim->findChild<QProgressBar*>("simAI0");
+    auto* ao = sim->findChild<QProgressBar*>("simAO0");
+    QVERIFY(ai && ao);
+    QTimer::singleShot(0, [] {
+        auto* dlg = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dlg);
+        dlg->setIntValue(2312);
+        dlg->accept();
+    });
+    QTest::mouseClick(ai, Qt::LeftButton);
+    QTRY_COMPARE(ai->value(), 2312);
+    QVERIFY(sim->stepProgram());
+    QVERIFY(sim->stepProgram());
+    QCOMPARE(ao->value(), 2312);
+    QVERIFY(sim->resetProgram());
+    QCOMPARE(ao->value(), 0);
+}
+
 void EditorPersistenceTest::smartSimMappings()
 {
     QTemporaryDir dir;
@@ -3923,7 +4019,7 @@ void EditorPersistenceTest::driverPackage()
     QVERIFY(target.isValid());
     const auto path = target.filePath("driver.json");
     const auto package = tmp.filePath("test.cab");
-    const QByteArray file = R"({"name":"updated","mode":"UCODE"})";
+    const QByteArray file = R"({"name":"updated","version":"1.1.0","mode":"NCC"})";
     const auto digest = QCryptographicHash::hash(file, QCryptographicHash::Sha256).toHex();
     const auto json = QJsonDocument(QJsonObject{
         {"dir_name", QFileInfo(target.path()).fileName()}, {"name","test"},
@@ -3938,6 +4034,13 @@ void EditorPersistenceTest::driverPackage()
     stream.writeRawData("driver.json", 11);
     stream << quint32(file.size());
     stream.writeRawData(file.constData(), file.size());
+    write(target.filePath(".tizi-installed"), QFileInfo(target.path()).fileName().toUtf8());
+    const auto newer = QByteArray(R"({"name":"installed","version":"2.0.0","mode":"NCC"})");
+    write(path, newer);
+    write(package, bytes);
+    chooseMessage(QMessageBox::Yes, [] { chooseMessage(QMessageBox::Ok); });
+    w.installDriverCab(package, tmp.path());
+    QCOMPARE(read(path), newer);
     write(path, "original");
     for (const auto& data : {bytes.left(bytes.size()-1), QByteArray(bytes).replace("updated", "damaged"), bytes}) {
         write(package, data);
@@ -3945,6 +4048,11 @@ void EditorPersistenceTest::driverPackage()
         w.installDriverCab(package, tmp.path());
         QCOMPARE(read(path), data == bytes ? file : QByteArray("original"));
     }
+    QVERIFY(!w.uninstallDriver("linux", tmp.path()));
+    QVERIFY(!w.uninstallDriver("../linux", tmp.path()));
+    chooseMessage(QMessageBox::Yes);
+    QVERIFY(w.uninstallDriver(QFileInfo(target.path()).fileName(), tmp.path()));
+    QVERIFY(!QFileInfo::exists(path));
 }
 
 void EditorPersistenceTest::scheduleEditing()

@@ -15,7 +15,7 @@ def firmware_catalog():
     catalog = {}
     ids = set()
     for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("TZ_FIRMWARE_TYPED("):
+        if line.startswith(("TZ_FIRMWARE_TYPED(", "TZ_FIRMWARE_DEVICE(")):
             number, name, version, ni, no, revision, packed, inputs, outputs, size, _ = (
                 part.strip() for part in line.partition("(")[2].removesuffix(")").split(","))
             def pins(value):

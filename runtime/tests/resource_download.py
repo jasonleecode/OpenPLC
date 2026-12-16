@@ -500,7 +500,7 @@ def run(binary, root):
         limits = struct.pack("<BBBBII", 1, 1, 1, 18, 65536, 8192)
         assert c.call(0x36) == limits and c.status()[0] == 4
         c.call(0x36, b"x", status=1)
-        assert c.call(0x3b) == struct.pack("<H5B", 0x8001, 1, 1, 2, 1, 6) + struct.pack("<H5B", 0x8002, 1, 131, 2, 1, 0)
+        assert c.call(0x3b) == struct.pack("<H5B", 0x8001, 1, 1, 2, 1, 6) + struct.pack("<H5B", 0x8002, 1, 131, 2, 1, 0) + struct.pack("<H5B", 0x8003, 1, 130, 2, 1, 0)
         c.call(0x3b, b"x", status=1)
         filtered = assemble("LD I0\nTZ_DI_FILTER DEB 20\nST Q0\nEND")
         c.download(filtered, MODE)

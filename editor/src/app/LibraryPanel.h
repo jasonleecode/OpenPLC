@@ -11,7 +11,7 @@ class QTextBrowser;
 class LibraryPanel final : public QWidget {
     Q_OBJECT
 public:
-    explicit LibraryPanel(QWidget* parent = nullptr);
+    explicit LibraryPanel(QWidget* parent = nullptr, const QString& plugins = {});
     void setProject(ProjectModel* project);
 
 signals:
@@ -25,6 +25,8 @@ private:
     QTreeWidget* m_tree;
     QTreeWidgetItem* m_users;
     QTreeWidgetItem* m_firmware = nullptr;
+    QTreeWidgetItem* m_plugins = nullptr;
+    QString m_pluginDirectory;
     QFileSystemWatcher m_watcher;
     QStringList m_driverKey;
     QTextBrowser* m_preview;

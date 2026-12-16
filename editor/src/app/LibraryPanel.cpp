@@ -1,6 +1,7 @@
 #include "UiLanguage.h"
 #include "FirmwareBlocks.h"
 #include "LibraryPanel.h"
+#include "../plugins/LibraryPlugins.h"
 #include "BlockPropertiesDialog.h"
 #include "../utils/TreeBranchStyle.h"
 #include <QDrag>
@@ -87,7 +88,8 @@ bool setEntry(QTreeWidgetItem* item, const Definition& d) {
 }
 }
 
-LibraryPanel::LibraryPanel(QWidget* parent) : QWidget(parent) {
+LibraryPanel::LibraryPanel(QWidget* parent, const QString& plugins) : QWidget(parent),
+    m_pluginDirectory(plugins.isEmpty() ? LibraryPlugins::defaultDirectory() : plugins) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
@@ -177,12 +179,33 @@ void LibraryPanel::updateUserBlocks() {
         }
         delete m_firmware;
         m_firmware = nullptr;
-        for (const auto& d : FirmwareBlocks::available(m_project)) {
+        const auto firmware = FirmwareBlocks::available(m_project);
+        for (const auto& d : firmware) {
             if (!m_firmware) {
                 m_firmware = folder(m_tree->invisibleRootItem(), d.category.first());
                 m_firmware->setText(0, UiLanguage::libraryText(d.category.first()));
             }
             setEntry(new QTreeWidgetItem(m_firmware), d);
+        }
+        delete m_plugins;
+        m_plugins = nullptr;
+        const auto catalogs = LibraryPlugins::load(m_pluginDirectory, m_watcher);
+        if (!catalogs.isEmpty()) {
+            QHash<QString, Definition> registry;
+            for (const auto& d : BlockLibrary::standard()) registry.insert(d.name.toUpper(), d);
+            for (const auto& d : firmware) registry.insert(d.name, d);
+            for (auto it = catalogs.cbegin(); it != catalogs.cend(); ++it) {
+                QTreeWidgetItem* category = nullptr;
+                for (const auto& symbol : it.value()) {
+                    if (!registry.contains(symbol)) continue;
+                    if (!m_plugins) {
+                        m_plugins = folder(m_tree->invisibleRootItem(), "Library plugins");
+                        m_plugins->setText(0, UiLanguage::libraryText("Library plugins"));
+                    }
+                    if (!category) category = folder(m_plugins, it.key());
+                    setEntry(new QTreeWidgetItem(category), registry.value(symbol));
+                }
+            }
         }
         changed = true;
     }

@@ -8,6 +8,8 @@ OpenPLC-X 是基于 IEC 61131-3 的开源 PLC 开发平台。TiZi 编辑器支�
 
 ---
 
+[驱动管理、设备功能块与 Modbus](docs/ucode-devices.md)介绍了 SmartSim 和 Linux 的通道映射、MCU 精简库、扫描计时及 Library 插件。
+
 ## 项目组成
 
 | 目录 | 说明 |

@@ -3,3 +3,4 @@ TZ_FIRMWARE_BLOCK(32769, TZ_DI_FILTER, 1, BOOL, TIME, BOOL, 6, di_filter)
 /* ID, name, ABI, input/output counts, signature revision, packed 4-bit banks,
  * named IEC pins, private bytes, typed callback. BOOL = 15. */
 TZ_FIRMWARE_TYPED(32770, TZ_RANGE, 1, 3, 2, 1, 0xf1111, "VALUE:DINT LOW:DINT HIGH:DINT", "OUT:DINT VALID:BOOL", 0, fw_range)
+TZ_FIRMWARE_DEVICE(32771, TZ_IO_WORD, 1, 2, 2, 1, 0xf111, "CHANNEL:DINT VALUE:DINT", "OUT:DINT VALID:BOOL", 0, fw_io_word)

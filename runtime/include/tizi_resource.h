@@ -57,6 +57,12 @@ typedef struct {
 
 /* Host-owned, immutable for the loaded resource lifetime. The v17 ABI
  * takes BOOL and TIME (ms), returns BOOL, and owns one private state slice. */
+/* Per-VM process image, owned by the host. Only publish output after a
+ * complete, successful scan. A paused instruction keeps its original input. */
+#define TZ_IO_WORDS 16u
+typedef struct {
+    uint16_t input[TZ_IO_WORDS], output[TZ_IO_WORDS];
+} TzDeviceIO;
 enum { TZ_FW_BOOL = 1, TZ_FW_TIME = 2, TZ_FW_MAX = 32, TZ_FW_DESCRIPTOR = 8 };
 typedef struct {
     uint16_t id;
@@ -65,6 +71,8 @@ typedef struct {
     bool (*call)(uint8_t *state, bool input, uint32_t preset_ms, uint32_t now_ms);
     uint64_t pin_types;
     void (*typed)(uint8_t *state, const uint64_t *inputs, uint64_t *outputs, uint32_t now_ms);
+    void (*device)(TzDeviceIO *io, uint8_t *state, const uint64_t *inputs,
+                   uint64_t *outputs, uint32_t now_ms);
 } TzFirmwareBlock;
 typedef struct TzFirmwareRegistry {
     const TzFirmwareBlock *blocks;
@@ -93,6 +101,7 @@ typedef struct {
     const uint8_t *build_id, *task_table;
     uint8_t task_count;
     struct TzProfile *profile;
+    TzDeviceIO *device_io;
     bool (*rtc_ms)(void *context, uint64_t *utc_ms);
     void *rtc_context;
     const TzFirmwareRegistry *registry;

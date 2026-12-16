@@ -1,5 +1,8 @@
 #define _GNU_SOURCE
 #include "host.h"
+#include "tizi_metrics.h"
+#include <inttypes.h>
+#include "modbus_server.h"
 #include "tizi_resource.h"
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -28,7 +31,7 @@ typedef struct {
     uint8_t tx[TZ_ENCODED_MAX * 2];
     size_t sent, queued;
 } Connection;
-static int serial_open(const char*path, unsigned baud)
+static int serial_open(const char*path, unsigned baud, bool rtu)
 {
     speed_t speed = baud == 9600 ? B9600 : baud == 19200 ? B19200 : baud == 38400 ? B38400 : baud ==
                     57600 ? B57600 : baud == 115200 ? B115200 : 0;
@@ -49,6 +52,8 @@ static int serial_open(const char*path, unsigned baud)
     }
     cfmakeraw(&t);
     t.c_cflag |= CLOCAL | CREAD;
+    if (rtu) t.c_cflag |= CSTOPB;
+    else t.c_cflag &= ~CSTOPB;
     t.c_cflag &= ~CRTSCTS;
     cfsetispeed(&t, speed);
     cfsetospeed(&t, speed);
@@ -71,18 +76,27 @@ int main(int argc, char**argv)
     const char*bind_address = "127.0.0.1", *serial = NULL, *store = "./tizi-state", *image = NULL, *token = getenv(
         "TIZI_ACCESS_TOKEN");
     unsigned port = 6699, baud = 115200, watchdog = 200;
+    unsigned mb_unit = 1, mb_baud = 19200;
+    int mb_port = -1;
+    const char *mb_serial = NULL;
+    bool mb_write = false;
+    bool metrics = false;
+    TzMetrics timing = {0};
     bool autostart = false, stop_disconnect = true;
     uint8_t mode = 0, inputs[256] = {0};
     size_t input_count = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg=argv[i];
+        if(!strcmp(arg,"--modbus-write")){mb_write=true;continue;}
+        if(!strcmp(arg,"--metrics")){metrics=true;continue;}
         if(!strcmp(arg,"--autostart")){autostart=true;continue;}
         if(!strcmp(arg,"--continue-on-disconnect")){stop_disconnect=false;continue;}
-        if(!strcmp(arg,"--help")){puts("tizi-runtime [--bind IPv4 --port N] [--serial PATH --baud 115200] [--store DIR] [--image FILE --mode UCODE|NCC|XCODE] [--watchdog-ms 200] [--inputs BITMASK[,BITMASK...]] [--autostart] [--continue-on-disconnect]");return 0;}
+        if(!strcmp(arg,"--help")){puts("tizi-runtime [--bind IPv4 --port N] [--serial PATH --baud 115200] [--store DIR] [--image FILE --mode UCODE|NCC|XCODE] [--watchdog-ms 200] [--inputs BITMASK[,BITMASK...]] [--metrics] [--autostart] [--continue-on-disconnect] [--modbus-port N] [--modbus-rtu PATH --modbus-baud 19200] [--modbus-unit 1] [--modbus-write]");return 0;}
         if(i+1>=argc){fprintf(stderr,"Missing value for %s\n",arg);return 2;}
         const char *value=argv[++i];
         if(!strcmp(arg,"--bind"))bind_address=value;
         else if(!strcmp(arg,"--serial"))serial=value;
+        else if(!strcmp(arg,"--modbus-rtu"))mb_serial=value;
         else if(!strcmp(arg,"--store"))store=value;
         else if(!strcmp(arg,"--image"))image=value;
         else if (!strcmp(arg, "--inputs")) {
@@ -109,11 +123,18 @@ int main(int argc, char**argv)
         else {
             char *end;errno=0;unsigned long n=strtoul(value,&end,0);
             if(errno || !*value || *end || n>UINT32_MAX){fprintf(stderr,"Invalid numeric option %s\n",arg);return 2;}
-            if(!strcmp(arg,"--port"))port=(unsigned)n;
+            if(!strcmp(arg,"--modbus-port") && n<=65535)mb_port=(int)n;
+            else if(!strcmp(arg,"--modbus-baud"))mb_baud=(unsigned)n;
+            else if(!strcmp(arg,"--modbus-unit"))mb_unit=(unsigned)n;
+            else if(!strcmp(arg,"--port"))port=(unsigned)n;
             else if(!strcmp(arg,"--baud"))baud=(unsigned)n;
             else if(!strcmp(arg,"--watchdog-ms"))watchdog=(unsigned)n;
             else {fprintf(stderr,"Invalid option %s (see --help)\n",arg);return 2;}
         }
+    }
+    if (mb_unit < 1 || mb_unit > 247 || (mb_write && (input_count || (mb_port < 0 && !mb_serial)))) {
+        fprintf(stderr, "Invalid Modbus unit or conflicting virtual input sources\n");
+        return 2;
     }
     if (port > 65535 || !watchdog || watchdog > 2000 || strlen(store) > PATH_MAX - 64 || (image && !mode) ||
         (token && strlen(token) > 128)) {
@@ -195,13 +216,19 @@ int main(int argc, char**argv)
     for (unsigned i = 0; i < 9; i++) clients[i].fd = -1;
     uint32_t channel = 1;
     if (serial) {
-        clients[0].fd = serial_open(serial, baud);
+        clients[0].fd = serial_open(serial, baud, false);
         if (clients[0].fd < 0) {
             perror("serial");
             return 1;
         }
         clients[0].serial = true;
         clients[0].channel = channel++;
+    }
+    TzModbusServer mb;
+    int mb_fd = mb_serial ? serial_open(mb_serial, mb_baud, true) : -1;
+    if ((mb_serial && mb_fd < 0) || !tz_modbus_start(&mb,mb_port,mb_fd,mb_baud,mb_unit)) {
+        perror("Modbus");
+        return 1;
     }
     signal(SIGINT, quit);
     signal(SIGTERM, quit);
@@ -212,12 +239,25 @@ int main(int argc, char**argv)
     uint64_t reopen_at = 0;
     while (!closing) {
         if (serial && clients[0].fd < 0 && tz_host_now(NULL) >= reopen_at) {
-            clients[0].fd = serial_open(serial, baud);
+            clients[0].fd = serial_open(serial, baud, false);
             clients[0].serial = true;
             clients[0].channel = channel++;
             reopen_at = tz_host_now(NULL) + 1000000;
         }
-        tz_runtime_poll(&runtime);
+        if (metrics && runtime.state == TZ_RUNNING) {
+            uint64_t start = tz_host_now(NULL), due = runtime.next_us;
+            uint64_t period = runtime.period_ms * 1000u, tick = runtime.tick;
+            tz_runtime_poll(&runtime);
+            if (runtime.tick != tick)
+                tz_measure(&timing, start, runtime.scan_us, period,
+                           start > due ? (start - due) / period : 0, false);
+            if (runtime.state != TZ_RUNNING) timing.consecutive = false;
+        } else {
+            timing.consecutive = false;
+            tz_runtime_poll(&runtime);
+        }
+        if (mb_serial || mb_port >= 0)
+            tz_modbus_service(&mb,(TzModbusMap){&host.inputs, host.outputs, &host.io, mb_write});
         struct pollfd fds[10];
         fds[0] = (struct pollfd){
             listener, POLLIN, 0
@@ -225,7 +265,8 @@ int main(int argc, char**argv)
         for (unsigned i = 0; i < 9; i++) fds[i + 1] = (struct pollfd){
                 clients[i].fd, (short)(POLLIN | (clients[i].queued ? POLLOUT : 0)), 0
             };
-        if (poll(fds, 10, 1) < 0) {
+        struct timespec wait = {0, mb_serial ? 200000 : 1000000};
+        if (ppoll(fds, 10, &wait, NULL) < 0) {
             if (errno == EINTR) continue;
             break;
         }
@@ -282,6 +323,13 @@ int main(int argc, char**argv)
         }
     }
     for (unsigned i = 0; i < 9; i++) if (clients[i].fd >= 0) disconnect_client(&runtime, &clients[i]);
+    if (metrics)
+        fprintf(stderr, "scans=%" PRIu64 " period_us=%" PRIu64 " max_jitter_us=%" PRIu64
+                " max_duration_us=%" PRIu64 " missed=%" PRIu64 " task_timeouts=%" PRIu64
+                " scan_timeouts=%" PRIu64 " rpc_timeouts=%" PRIu64 "\n",
+                timing.scans, timing.period_us, timing.max_jitter_us, timing.max_duration_us,
+                timing.missed, host.task_timeouts, host.scan_timeouts, host.rpc_timeouts);
+    tz_modbus_close(&mb);
     close(listener);
     tz_host_close(&host);
     close(lock);

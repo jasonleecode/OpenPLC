@@ -34,6 +34,13 @@ def measure(work):
               f"static RAM {data+bss:4} (free after stack {RAM-STACK-data-bss:+5})")
 
     report("NCC", "firmware.elf")
+    # Standalone library roots without NCC, board startup, GPIO or protocol.
+    (work / "board.c").write_text('#include "tizi_mcu.h"\nTzMcu board;\n')
+    run("arm-none-eabi-gcc", *CPU, "-Os", "-ffreestanding", "-ffunction-sections",
+        "-DTZ_RESOURCE_NO_MATH", "-Iinclude", "-nostdlib", "-Wl,--gc-sections",
+        "-Wl,-e,tz_mcu_start", "-Wl,-u,board", "-Wl,-u,tz_mcu_load", "-Wl,-u,tz_mcu_poll",
+        "board.c", "platforms/mcu/mcu.c", "core/resource.c", "app/libutil.c", "-lgcc", "-o", "mcu.elf")
+    report("MCU v6 library only", "mcu.elf")
     for compact in (True, False):
         for edits in (False, True):
             roots = ["tz_resource_load", "tz_resource_scan_limited", "tz_resource_reset"]
@@ -50,7 +57,7 @@ def measure(work):
                 *["-Wl,-u," + name for name in roots + ["vm", "state"] + (["forces"] if edits else [])],
                 *objects, "reserve.c", "core/resource.c",
                 *(["-DTZ_RESOURCE_NO_MATH"] if compact else ["-lm"]), "-lgcc", "-o", "estimate.elf")
-            report("NCC + " + ("v6" if compact else "v17") + (" + edits" if edits else ""), "estimate.elf")
+            report("NCC + " + ("v6" if compact else "v18") + (" + edits" if edits else ""), "estimate.elf")
 
 
 if __name__ == "__main__":

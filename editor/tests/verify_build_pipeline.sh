@@ -3,10 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 EDITOR_DIR="$ROOT_DIR/editor"
-QT_ROOT="${QT_ROOT:-$HOME/Qt/6.5.3/gcc_64}"
 MATIEC_DIR="$EDITOR_DIR/tools/matiec_linux"
-WORK_DIR="${TMPDIR:-/tmp}/tizi-build-pipeline-test"
-STGEN_BIN="$WORK_DIR/stgen_cli"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tizi-build-pipeline-test.XXXXXX")"
+STGEN_BIN="$WORK_DIR/build/TiZiStgen"
 
 if [[ ! -x "$MATIEC_DIR/iec2iec" || ! -x "$MATIEC_DIR/iec2c" ]]; then
     echo "matiec_linux tools are missing or not executable: $MATIEC_DIR" >&2
@@ -16,27 +15,8 @@ fi
 "$EDITOR_DIR/tests/verify_matiec_tools.sh" > "$WORK_DIR.matiec.out"
 "$EDITOR_DIR/tests/verify_tcp_runtime_server.sh" > "$WORK_DIR.tcp.out"
 
-if [[ ! -d "$QT_ROOT/include/QtCore" || ! -d "$QT_ROOT/include/QtXml" ]]; then
-    echo "Qt root not found. Set QT_ROOT to a Qt 6 gcc_64 installation." >&2
-    echo "Current QT_ROOT: $QT_ROOT" >&2
-    exit 1
-fi
-
-rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"
-
-c++ -std=gnu++17 -fPIC -pthread \
-    -I"$EDITOR_DIR" \
-    -isystem "$QT_ROOT/include" \
-    -isystem "$QT_ROOT/include/QtCore" \
-    -isystem "$QT_ROOT/include/QtXml" \
-    -isystem "$QT_ROOT/mkspecs/linux-g++" \
-    "$EDITOR_DIR/tests/stgen_cli.cpp" \
-    "$EDITOR_DIR/src/core/compiler/StGenerator.cpp" \
-    -Wl,-rpath,"$QT_ROOT/lib" \
-    "$QT_ROOT/lib/libQt6Core.so.6.5.3" \
-    "$QT_ROOT/lib/libQt6Xml.so.6.5.3" \
-    -o "$STGEN_BIN"
+bash "$EDITOR_DIR/tests/build_stgen.sh" "$WORK_DIR/build"
 
 run_case() {
     local name="$1"

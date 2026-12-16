@@ -1,3 +1,4 @@
+#include "../app/DriverModes.h"
 extern "C" {
 #include "../../../runtime/include/tizi_resource.h"
 }
@@ -97,6 +98,9 @@ struct SmartSimWidget::UcodeSimulation {
     QByteArray migrationRows, projectId;
     TzResource vm{};
     TzProfile profile{};
+    TzDeviceIO io{}, panel{};
+    TzDeviceIO display{}; // GUI thread only
+    bool wordChannels = false;
     QStringList taskNames;
     TzExecution execution{};
     TzForces forces{};
@@ -126,6 +130,7 @@ struct SmartSimWidget::UcodeSimulation {
         int scanUs;
         QString timings;
         quint8 inputs, outputs;
+        TzDeviceIO words;
         QString error;
         bool position = false, trace = false;
         int reason, pc;
@@ -175,6 +180,7 @@ struct SmartSimWidget::UcodeSimulation {
         timer->stop();
         status = RunState::Stopped;
         outputs = 0;
+        memset(panel.output, 0, sizeof panel.output);
         execution = {};
         tz_resource_clear_forces(&vm);
         debug.setForces({});
@@ -208,6 +214,9 @@ bool SmartSimWidget::loadUcode(const QByteArray& image, const QJsonObject& mappi
     }
     m_retainProject = path;
     sim->vm.profile = &sim->profile;
+    sim->vm.device_io = &sim->io;
+    for (const auto& block : mapping["firmware"].toArray())
+        sim->wordChannels |= block.toObject()["name"].toString() == "TZ_IO_WORD";
     for (const auto& entry : mapping["tasks"].toArray()) {
         const auto task = entry.toObject();
         if (task.contains("start")) sim->taskNames << task["resource"].toString() + "." + task["name"].toString();
@@ -241,6 +250,10 @@ bool SmartSimWidget::UcodeSimulation::scan()
         using namespace std::chrono;
         return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
     }, nullptr};
+    if (!pending) {
+        sim.io = {};
+        memcpy(sim.io.input, panel.input, sizeof panel.input);
+    }
     if (!tz_resource_execute(&sim.vm, quint32((tick + 1) * vm.period_ms), inputs, &sim.outputs,
                              &limits, &sim.execution)) {
         stop();
@@ -253,12 +266,14 @@ bool SmartSimWidget::UcodeSimulation::scan()
     if (execution.reason) {
         timer->stop();
         outputs = 0;
+        memset(panel.output, 0, sizeof panel.output);
         status = RunState::Paused;
     }
     if (tz_execution_pending(&execution)) {
         snapshot(false, true);
         return true;
     }
+    if (!execution.reason) memcpy(panel.output, io.output, sizeof panel.output);
     sim.oldMemory = oldMemory;
     sim.oldOutputs = oldOutputs;
     sim.sampledInputs = tz_resource_debug_bits(&sim.vm, TZ_EDIT_I, inputs);
@@ -315,6 +330,7 @@ void SmartSimWidget::UcodeSimulation::snapshot(bool completedScan, bool position
         frame.timings += "\n" + describe(taskNames.at(i), profile.tasks[i]);
     frame.inputs = inputs;
     frame.outputs = outputs;
+    frame.words = panel;
     frame.status = status;
     frame.error = error;
     frame.reason = execution.reason;
@@ -347,6 +363,7 @@ void SmartSimWidget::consumeUcode()
     m_scanText->setToolTip(frame.timings);
     m_inputBits = frame.inputs;
     m_outputBits = frame.outputs;
+    sim.display = frame.words;
     if (m_state != frame.status) setRunState(frame.status);
     else updateStatusLabels();
     if (frame.position)
@@ -601,6 +618,7 @@ void SmartSimWidget::pauseProgram() {
         sim.dispatch(m_queued, [&sim] {
             sim.timer->stop();
             sim.outputs = 0;
+            memset(sim.panel.output, 0, sizeof sim.panel.output);
             if (!sim.fault) sim.status = RunState::Paused;
             sim.snapshot();
             return true;
@@ -1202,13 +1220,8 @@ bool SmartSimWidget::buildWasmSimulator(const QString& buildDir,const QString& o
     if(!QFileInfo(wamr+"/lib/libiwasm.a").isFile() || !QFileInfo(wamr+"/include/wasm_export.h").isFile()) {
         appendLog(tr("XCODE requires a native WAMR library and headers; set WAMR_DIR."));return false;
     }
-    QString driverName=m_project->driver;
-    if(driverName.isEmpty()) driverName=m_project->targetType=="Embedded" ? "lpc824" : m_project->targetType=="Mac" ? "macos" : "linux";
-    QString driverDir;QJsonObject driver;
-    for(const auto& base : {QCoreApplication::applicationDirPath()+"/drivers",QString(DRIVERS_DIR)}) {
-        QFile file(base+"/"+driverName+"/driver.json");if(!file.open(QIODevice::ReadOnly)) continue;
-        driver=QJsonDocument::fromJson(file.readAll()).object();driverDir=QFileInfo(file).absolutePath();break;
-    }
+    const auto driverDir = DriverModes::directory(m_project->driver, m_project->targetType);
+    const auto driver = DriverModes::read(driverDir);
     const auto modes=driver["mode"];
     if(!(modes.isArray() ? modes.toArray().contains("XCODE") : modes.toString()=="XCODE")) {
         appendLog(tr("Selected driver does not support XCODE."));return false;
@@ -1349,8 +1362,13 @@ void SmartSimWidget::refreshIoPanel()
             if (leds[i]->styleSheet() != style) leds[i]->setStyleSheet(style);
         }
     };
-    const auto setAnalog = [this](const QStringList& names, const QList<QProgressBar*>& bars) {
+    const auto setAnalog = [this](const QStringList& names, const QList<QProgressBar*>& bars, bool output) {
         for (int i = 0; i < bars.size(); ++i) {
+            if (names.value(i).isEmpty() && m_ucode && m_debugValid && m_ucode->wordChannels && i < int(TZ_IO_WORDS)) {
+                const auto& words = m_ucode->display;
+                bars[i]->setValue(qMin(10000, int(output ? words.output[i] : words.input[i])));
+                continue;
+            }
             const auto var = m_lastValues.value(names.value(i));
             const bool volts = var.type == "REAL" || var.type == "LREAL";
             const double scaled = var.value.toDouble() * (volts ? 1000.0 : 1.0);
@@ -1359,8 +1377,8 @@ void SmartSimWidget::refreshIoPanel()
     };
     setDigital(m_diVars, m_diLeds, "#22c55e", m_inputBits);
     setDigital(m_doVars, m_doLeds, "#38bdf8", m_outputBits);
-    setAnalog(m_aiVars, m_aiBars);
-    setAnalog(m_aoVars, m_aoBars);
+    setAnalog(m_aiVars, m_aiBars, false);
+    setAnalog(m_aoVars, m_aoBars, true);
 }
 
 void SmartSimWidget::stopRuntime()
@@ -1447,6 +1465,19 @@ bool SmartSimWidget::eventFilter(QObject* watched, QEvent* event)
 void SmartSimWidget::setAnalogInput(int index)
 {
     const auto name = m_aiVars.value(index);
+    if (name.isEmpty() && m_ucode && m_debugValid && m_ucode->wordChannels && index >= 0 && index < int(TZ_IO_WORDS)) {
+        bool ok = false;
+        auto* sim = m_ucode.get();
+        const auto value = QInputDialog::getInt(this, QString("AI%1").arg(index), tr("Voltage (mV)"),
+                                                sim->display.input[index], 0, 10000, 1, &ok);
+        if (!ok || !m_debugValid || m_ucode.get() != sim || !m_aiVars.value(index).isEmpty()) return;
+        sim->dispatch(true, [sim, index, value] {
+            sim->panel.input[index] = quint16(value);
+            sim->snapshot();
+            return true;
+        });
+        return;
+    }
     const auto var = m_lastValues.value(name);
     if (name.isEmpty() || !var.forceable || !var.value.isValid())
         return appendLog(tr("AI requires a forceable numeric variable."));

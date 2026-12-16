@@ -33,10 +33,11 @@
 
 ## 驱动能声明哪些属性
 
-驱动 ID 为安装目录名。编辑器优先读取可执行文件旁 `drivers/<id>/driver.json`，源码构建还可读取 [editor/tests/drivers](../editor/tests/drivers)。硬件信息直接从驱动读取，未声明的数值显示“未声明”。
+驱动 ID 为安装目录名。编辑器先查找 Qt `AppLocalDataLocation/drivers/<id>/driver.json`，再读取可执行文件旁的内置 `drivers/<id>/driver.json`。可通过 **扩展 → 工具 → 驱动管理** [查看版本、升级或卸载](ucode-devices.md#10驱动管理)。源码构建还可读取 [editor/tests/drivers](../editor/tests/drivers)。硬件信息直接从驱动读取，未声明的数值显示“未声明”。
 
 | 字段 | 含义 |
 |---|---|
+| `version` | 驱动版本，如 `1.0.0`。独立于 TZDR 版本和固件 ABI |
 | `name`、`target_type`、`mcu`、`arch`、`clock_mhz` | 型号、目标类别、芯片、架构、配置主频。架构可以描述 ARM、x86 或 RISC-V，实际编译还需要对应的工具链、模板和运行时 |
 | `ram_total_kb`、`flash_total_kb` | 物理容量，按 1024 字节换算 |
 | `memory_map` | `runtime_flash_size_kb` 和 `runtime_ram_size_kb` 分配给运行时，`user_flash_size_kb` 和 `user_ram_size_kb` 分配给 PLC 程序和数据 |

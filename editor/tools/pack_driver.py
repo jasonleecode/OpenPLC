@@ -51,6 +51,7 @@ def pack_driver(driver_dir: Path, output_path: Path) -> None:
 
     # 构建 manifest（供安装端读取元数据）
     manifest = {
+        "driver_version": driver_info.get("version", ""),
         "dir_name":    driver_dir.name,
         "name":        driver_info.get("name", driver_dir.name),
         "description": driver_info.get("description", ""),
@@ -121,6 +122,7 @@ def inspect_cab(cab_path: Path) -> None:
         print(f"TiZi Driver Package — {cab_path.name}")
         print(f"  Name       : {manifest.get('name', '?')}")
         print(f"  dir_name   : {manifest.get('dir_name', '?')}")
+        print(f"  Version    : {manifest.get('driver_version') or 'legacy'}")
         print(f"  Mode       : {manifest.get('mode', '?')}")
         print(f"  Description: {manifest.get('description', '')}")
         print(f"  Packed     : {manifest.get('pack_time', '?')}")

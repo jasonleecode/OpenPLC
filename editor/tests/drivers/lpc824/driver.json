@@ -1,4 +1,5 @@
 {
+  "version": "1.0.0",
   "name": "NXP LPC824 (Cortex-M0+)",
   "description": "NXP LPC824M201JDH20 — 32KB Flash / 8KB SRAM, Cortex-M0+. RAM 太小无法运行 WAMR，仅支持 NCC 模式。",
   "mode": "NCC",

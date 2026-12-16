@@ -1,4 +1,5 @@
 {
+  "version": "1.0.0",
   "name": "macOS (Apple Silicon / x86_64)",
   "description": "macOS desktop target. 支持 NCC（GCC/Clang 原生）和 XCODE（WASM/WAMR）两种模式。",
   "mode": [

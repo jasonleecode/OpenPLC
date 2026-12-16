@@ -1,3 +1,4 @@
+#include "../comm/DeviceDebugSession.h"
 #include "MainWindow.h"
 #include "DriverModes.h"
 #include "PlcConnection.h"
@@ -44,13 +45,6 @@ QString summary(const PlcConnection& p)
 {
     return p.name+"  ·  "+driverName(p)+"  ·  "+p.uri();
 }
-}
-
-void MainWindow::installPlcDriver()
-{
-    const auto path=QFileDialog::getOpenFileName(this,tr("Select Driver Package"),{},
-        tr("TiZi Driver Packages (*.cab);;All Files (*)"));
-    if (!path.isEmpty()) installDriverCab(path,QCoreApplication::applicationDirPath()+"/drivers");
 }
 
 namespace {
@@ -697,4 +691,64 @@ void MainWindow::choosePlc(const QString& selection)
     m_plcUri=address;
     setPlcConnState(PlcConnState::Connecting);
     connectDevice(address);
+}
+
+void MainWindow::requestDeviceControl(const QString& command) {
+    if(m_deviceDebug && (command=="stop" || command=="pause" || (m_project && !m_project->isDirty() && DebugSymbols::fingerprint(m_project)==m_deviceFingerprint)))m_deviceDebug->control(command);
+}
+
+void MainWindow::connectToPlc()
+{
+    if (m_connState == PlcConnState::Connecting) return;
+    if (m_connState == PlcConnState::Connected) {
+        // 已连接 → 断开
+        int ret = QMessageBox::question(
+            this, tr("Disconnect"),
+            tr("Disconnect from %1?").arg(
+                m_plcUri.isEmpty() ? "PLC" : PlcConnection::displayUri(m_plcUri)),
+            QMessageBox::Yes | QMessageBox::No);
+        if (ret == QMessageBox::Yes) {
+            const bool disconnectingSim = (m_plcUri == "SIM://SmartSim");
+            if (disconnectingSim && m_smartSimWindow)
+                m_smartSimWindow->close();
+            if(m_deviceDebug)m_deviceDebug->disconnectDevice();
+            m_activePlc.clear();
+            m_plcUri.clear();updateDebuggerValues({});
+            setPlcConnState(PlcConnState::Disconnected);
+            setPlcRunState(PlcRunState::Unknown);
+            statusBar()->showMessage(tr("Disconnected from PLC."),3000);
+        }
+        return;
+    }
+
+    choosePlc();
+}
+
+bool MainWindow::connectDevice(const QString& uri)
+{
+    m_connectedDriver=PlcConnection::projectDriver(m_project);
+    m_deviceFingerprint = DebugSymbols::fingerprint(m_project);
+    UcodeDebug debug;
+    if (m_project && m_project->mode == "UCODE")
+        debug.load(currentUcodeImage(), m_lastUcodeMap);
+    const bool started=m_deviceDebug->connectTo(uri, m_deviceFingerprint, debug);
+    if (started && !m_deviceDebug->isConnected()) setPlcConnState(PlcConnState::Connecting);
+    if (!started) {
+        m_plcUri.clear();
+        m_activePlc.clear();
+        setPlcConnState(PlcConnState::Disconnected);
+    }
+    return started;
+}
+
+bool MainWindow::checkConnectedTarget()
+{
+    if (m_activePlc.isEmpty()) return true;
+    for (const auto& p : PlcConnection::all()) {
+        if (p.id == m_activePlc && p.validationError(m_project).isEmpty() &&
+            QUrl(p.uri()) == QUrl(PlcConnection::displayUri(m_plcUri)) &&
+            m_connectedDriver == PlcConnection::projectDriver(m_project)) return true;
+    }
+    QMessageBox::warning(this, tr("Download"), tr("PLC settings changed. Reconnect to the target before downloading."));
+    return false;
 }

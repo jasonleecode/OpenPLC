@@ -63,6 +63,8 @@ set(PROJECT_SOURCES
     src/app/ProjectScheduleDialog.cpp
     src/app/ProjectScheduleDialog.h
     src/app/TypeEditor.h
+    src/plugins/plugins.cpp
+    src/plugins/LibraryPlugins.h
     src/app/LibraryPanel.cpp
     src/app/LibraryPanel.h
     src/app/MainWindow.cpp
@@ -75,6 +77,9 @@ set(PROJECT_SOURCES
     src/app/ProjectManager.cpp
     src/app/ProjectManager.h
     src/app/DriverModes.h
+    src/app/BuildProject.cpp
+    src/core/compiler/UcodeBuild.cpp src/core/compiler/UcodeBuild.h
+    src/app/DriverManager.cpp
     src/app/UcodeDiagnostics.h
     src/app/UcodeDiagnostics.cpp
     src/app/BlockPropertiesDialog.h
@@ -251,7 +256,7 @@ if(TIZI_BUILD_TESTS)
     # Only the compatibility test exercises the old scene-to-C prototype.
     # The editor and SmartSim both compile the saved model via StGenerator.
     add_executable(TiZiPersistenceTests tests/editor_persistence_test.cpp
-        src/core/compiler/CodeGenerator.cpp src/core/compiler/CodeGenerator.h ${TEST_SOURCES})
+        tests/legacy/CodeGenerator.cpp tests/legacy/CodeGenerator.h ${TEST_SOURCES})
     add_dependencies(TiZiPersistenceTests TiZi_lrelease)
     qt6_add_resources(TiZiPersistenceTests test_translations PREFIX "/i18n" FILES ${TIZI_QM})
     get_target_property(EDITOR_DEFINITIONS TiZi COMPILE_DEFINITIONS)

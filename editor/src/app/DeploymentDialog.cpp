@@ -1,18 +1,28 @@
+#include "../comm/DownloadDialog.h"
 #include "MainWindow.h"
+#include "ProjectManager.h"
+#include "DriverModes.h"
+#include "PlcConnection.h"
 #include "../comm/DeviceDebugSession.h"
+#include "../comm/PlcProtocol.h"
 #include "../core/compiler/DebugSymbols.h"
 #include "../sim/smartsim.h"
+#include <QAction>
+#include <QCryptographicHash>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QUrlQuery>
+
 #include "../../../runtime/include/tizi_wire.h"
 #include <QCheckBox>
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDialog>
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QLabel>
-#include <QMessageBox>
-#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSaveFile>
@@ -295,6 +305,7 @@ void MainWindow::openDeployment()
         QMessageBox::information(this, tr("Not Connected"), tr("Please connect to a PLC first."));
         return;
     }
+    if (!checkConnectedTarget()) return;
     QByteArray source;
     if (!image.isEmpty() && m_project) {
         QFile file(m_project->filePath);
@@ -308,4 +319,80 @@ void MainWindow::openDeployment()
     if (!image.isEmpty() && image == currentUcodeImage()) debug.load(image, m_lastUcodeMap);
     m_deviceDebug->bindProgram(debug);
     appendPlcLog(tr("PLC program switched. Refreshing debug symbols."));
+}
+
+void MainWindow::downloadProject()
+{
+    if (m_connState != PlcConnState::Connected || m_plcUri.isEmpty()) {
+        QMessageBox::information(this, tr("Download"), tr("Please connect to a PLC before downloading."));
+        statusBar()->showMessage(tr("Not connected to PLC."), 3000);
+        return;
+    }
+
+    if (m_plcUri == "SIM://SmartSim") {
+        if (!m_project) {
+            QMessageBox::warning(this, "SmartSim", tr("Please create or open a project first."));
+            return;
+        }
+        if (m_project->filePath.isEmpty()) {
+            QMessageBox::warning(this, "SmartSim", tr("Please save the project before downloading to simulation."));
+            return;
+        }
+
+        if (!m_projectManager->saveProject()) {
+            statusBar()->showMessage(tr("Save failed or cancelled; download stopped."), 5000);
+            return;
+        }
+
+        const auto image = currentUcodeImage();
+        if (m_project->mode == "UCODE" && image.isEmpty()) {
+            const auto message = tr("Build the current UCODE project before downloading to SmartSim.");
+            appendPlcLog(message);
+            statusBar()->showMessage(message, 5000);
+            return;
+        }
+        if (!m_smartSimWindow)
+            openSmartSim();
+        if (!m_smartSimWindow)
+            return;
+
+        statusBar()->showMessage(tr("Downloading program to SmartSim..."), 3000);
+        if (m_smartSimWindow->downloadProgram(image, m_lastUcodeMap)) {
+            setPlcConnState(PlcConnState::Connected);
+            setPlcRunState(PlcRunState::Stopped);
+            statusBar()->showMessage(tr("Program downloaded to SmartSim."), 3000);
+        } else {
+            setPlcRunState(PlcRunState::Error);
+            statusBar()->showMessage(tr("SmartSim download failed."), 5000);
+        }
+        return;
+    }
+
+    const QString targetUri=m_plcUri;
+    const QString active=m_activePlc;
+    if (!checkConnectedTarget()) return;
+    if(m_deviceDebug)m_deviceDebug->disconnectDevice();
+    { DownloadDialog dlg(this);dlg.setTargetUri(targetUri);
+    if (!active.isEmpty() || QUrlQuery(QUrl(targetUri)).hasQueryItem("token")) dlg.lockTarget();
+    if(m_project) {
+        const auto driver = DriverModes::read(DriverModes::directory(m_project->driver, m_project->targetType));
+        const auto modes = DriverModes::supported(driver);
+        dlg.setAllowedModes((modes.contains("UCODE") ? TZ_MODE_UCODE : 0)
+                            | (modes.contains("NCC") ? 1 : 0) | (modes.contains("XCODE") ? 2 : 0));
+        if (modes.contains("UCODE"))
+            dlg.setUcodeTarget(UcodeTarget::fromDriver(DriverModes::compiler(driver, "UCODE")));
+        const auto compiler = DriverModes::compiler(driver, m_project->mode);
+        const auto limit = compiler["max_image_bytes"].toInteger(driver["memory_map"].toObject()["user_flash_size_kb"].toInteger()*1024);
+        if (limit > 0) dlg.setImageLimit(limit);
+    }
+    if (m_project && !m_project->isDirty() && m_lastBuildIdentity==DebugSymbols::fingerprint(m_project) && !m_lastBuildOutput.isEmpty() && QFileInfo::exists(m_lastBuildOutput)
+        && (m_project->mode != "UCODE" || !currentUcodeImage().isEmpty())) {
+        dlg.setBinaryPath(m_lastBuildOutput, m_lastUcodeMap["sha256"].toString().toLatin1());
+    } else {
+        statusBar()->showMessage(tr("No matching build output. Build the current project or select a matching binary."), 5000);
+    }
+    dlg.exec(); }
+    m_plcUri=targetUri;
+    m_activePlc=active;
+    connectDevice(targetUri);
 }

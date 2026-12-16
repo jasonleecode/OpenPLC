@@ -166,7 +166,7 @@ static bool di_filter(uint8_t *s, bool input, uint32_t pt, uint32_t now)
 }
 
 #define TZ_FIRMWARE_BLOCK(id, name, version, in, pt, out, size, impl) \
-    {id, #name, version, TZ_FW_##in, TZ_FW_##pt, TZ_FW_##out, size, impl, 0, NULL},
+    {id, #name, version, TZ_FW_##in, TZ_FW_##pt, TZ_FW_##out, size, impl, 0, NULL, NULL},
 
 static void fw_range(uint8_t *state, const uint64_t *inputs, uint64_t *outputs, uint32_t now)
 {
@@ -177,10 +177,24 @@ static void fw_range(uint8_t *state, const uint64_t *inputs, uint64_t *outputs, 
     outputs[1] = low <= value && value <= high;
 }
 #define TZ_FIRMWARE_TYPED(id, name, version, in, out, revision, types, ins, outs, size, impl) \
-    {id, #name, version, 128 | in, out, revision, size, NULL, types, impl},
+    {id, #name, version, 128 | in, out, revision, size, NULL, types, impl, NULL},
+
+static void fw_io_word(TzDeviceIO *io, uint8_t *state, const uint64_t *in, uint64_t *out, uint32_t now)
+{
+    (void)state;
+    (void)now;
+    if (!io || in[0] >= TZ_IO_WORDS || in[1] > UINT16_MAX) return;
+    io->output[in[0]] = (uint16_t)in[1];
+    out[0] = io->input[in[0]];
+    out[1] = 1;
+}
+
+#define TZ_FIRMWARE_DEVICE(id, name, version, in, out, revision, types, ins, outs, size, impl) \
+    {id, #name, version, 128 | in, out, revision, size, NULL, types, NULL, impl},
 static const TzFirmwareBlock builtins[] = {
 #include "tizi_firmware.def"
 };
+#undef TZ_FIRMWARE_DEVICE
 #undef TZ_FIRMWARE_TYPED
 #undef TZ_FIRMWARE_BLOCK
 static const TzFirmwareRegistry defaults = {builtins, sizeof builtins / sizeof *builtins};
@@ -192,7 +206,7 @@ static const TzFirmwareBlock *binding(const TzFirmwareRegistry *registry, const 
     for (size_t i = 0; i < registry->count; ++i) {
         const TzFirmwareBlock *b = registry->blocks + i;
         if (b->id != tz_u16(d) || b->version != d[2]) continue;
-        if ((d[3] & 128) ? (!b->typed || !(d[3] & 127) || !d[4] || (d[3]&127)+d[4] > 16) : !b->call)
+        if ((d[3] & 128) ? ((!!b->typed == !!b->device) || !(d[3] & 127) || !d[4] || (d[3]&127)+d[4] > 16) : !b->call)
             return NULL;
         if (result || b->input_type != d[3] || b->preset_type != d[4] ||
             b->output_type != d[5] || b->state_bytes != d[6]) return NULL;
@@ -1587,7 +1601,8 @@ static bool run_scan(TzResource *vm, uint32_t logical_ms, uint8_t inputs,
                     for (unsigned k = 0; k < slot_width[bank]; ++k) pins[j] |= (uint64_t)data[k] << (8*k);
                 }
             }
-            block->typed(private_state, pins, pins+in, logical_ms);
+            if (block->device) block->device(vm->device_io, private_state, pins, pins+in, logical_ms);
+            else block->typed(private_state, pins, pins+in, logical_ms);
             for (unsigned j = 0; j < d[4]; ++j) {
                 unsigned bank = *p++, slot = *p++;
                 uint8_t *data = state + edit_offset(vm, bank, slot);

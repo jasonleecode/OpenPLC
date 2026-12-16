@@ -80,6 +80,14 @@ END_RESOURCE END_CONFIGURATION""")[0]
         END_PROGRAM CONFIGURATION C RESOURCE R ON PLC
         TASK fast(INTERVAL := T#10ms, PRIORITY := 1);
         PROGRAM inst WITH fast : P; END_RESOURCE END_CONFIGURATION"""
+    arithmetic = base.replace("f:TZ_RANGE;", "f:TZ_RANGE; a:DINT:=1; b:DINT:=2; c:DINT:=3; x:DINT;").replace(
+        "f(VALUE := 12, LOW := 1, HIGH := 9)", "x:=a+(b*c); f(VALUE := x, LOW := a, HIGH := c)").replace(
+        "f.out = 9", "f.out = 3 AND x = 7")
+    plain, before = compile_st(arithmetic, firmware=FIRMWARE)
+    compact, after = compile_st(arithmetic, firmware=FIRMWARE, optimize=True)
+    assert len(compact) < len(plain) and after["state_bytes"] < before["state_bytes"]
+    for variant in (plain, compact):
+        trace(variant, [0, 0], [1, 1])
     v2, _ = compile_st(base, firmware=FIRMWARE, resource_format=2)
     trace(v2, [0,0], [1,1])
     trace(upgrade(downgrade(v2)), [0,0], [1,1])

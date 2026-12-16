@@ -37,6 +37,7 @@ typedef struct {
     uint16_t index, length;
     uint64_t ms;
     uint8_t data[264];
+    uint16_t words[TZ_IO_WORDS];
 } Rpc;
 static uint32_t clock_ms;
 static uint8_t inputs, outputs;
@@ -93,6 +94,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
         .timeout_us = watchdog_ms * 500u < TZ_SCAN_TIMEOUT_US ? watchdog_ms * 500u : TZ_SCAN_TIMEOUT_US};
     TzResource vm = {0};
     TzProfile profile = {0};
+    TzDeviceIO io = {0};
     TzForces forces = {0};
     TzExecution execution = {0};
     TzRetainFile retain = {.store = store};
@@ -134,6 +136,7 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                                                          tz_firmware_default(), &missing);
         vm.rtc_ms = utc_ms;
         vm.profile = &profile;
+        vm.device_io = &io;
         if (result == TZ_RES_FIRMWARE)
             fprintf(stderr, "UCODE requires %s (0x%04x) ABI v%u with matching signature and state size\n",
                     missing.name ? missing.name : "unknown firmware block", missing.id, missing.version);
@@ -207,8 +210,15 @@ static void worker(int fd, const char*path, uint8_t mode, const char *store, uns
                 uint8_t sample = tz_execution_pending(&execution) ? execution.inputs : q.inputs;
                 uint8_t old_q = tz_resource_debug_bits(&vm, TZ_EDIT_Q, state[0]);
                 uint8_t old_m = tz_resource_debug_bits(&vm, TZ_EDIT_M, state[1]);
+                if (!tz_execution_pending(&execution)) {
+                    memcpy(io.input, q.words, sizeof io.input);
+                    memset(io.output, 0, sizeof io.output);
+                }
                 reply.ok = tz_resource_execute(&vm, clock_ms, sample, &outputs, &limits, &execution);
                 reply.data[0] = execution.reason;
+                memset(reply.words, 0, sizeof reply.words);
+                if (reply.ok && !tz_execution_pending(&execution))
+                    memcpy(reply.words, io.output, sizeof reply.words);
                 if (tz_execution_pending(&execution)) outputs = 0;
                 else if (reply.ok) {
                     inputs = sample;
@@ -391,6 +401,7 @@ static bool receive(TzHost*h, Rpc*r, unsigned timeout)
     do {
         result = poll(&p, 1, (int)timeout);
     } while (result < 0 && errno == EINTR);
+    if (!result) h->rpc_timeouts++;
     if (result <= 0 || recv(h->rpc, r, sizeof *r, 0) != (ssize_t)sizeof *r || !r->ok) {
         kill_worker(h);
         return false;
@@ -438,6 +449,7 @@ static uint8_t supported_modes(void)
 static void rewind_inputs(TzHost*h)
 {
     h->input_index = 0;
+    memset(h->io.output, 0, sizeof h->io.output);
     if (h->input_count) h->inputs = h->input_sequence[0];
 }
 bool tz_host_load(TzHost*h, const char*path, uint8_t mode)
@@ -512,11 +524,16 @@ static bool engine_scan(void*ctx, uint64_t ms)
     // Consume one virtual input per successful scan, then hold the last mask.
     if (h->input_count) h->inputs = h->input_sequence[h->input_index];
     r.inputs = h->inputs;
-    if (!rpc(h, &r) || r.index) return false;
+    if (h->mode == TZ_MODE_UCODE) memcpy(r.words, h->io.input, sizeof r.words);
+    if (!rpc(h, &r)) return false;
+    if (r.index == TZ_VM_WATCHDOG) h->task_timeouts++;
+    if (r.index == TZ_VM_TIMEOUT) h->scan_timeouts++;
+    if (r.index) return false;
     h->halt_reason = r.data[0];
     if (h->halt_reason != TZ_HALT_BREAK && h->halt_reason != TZ_HALT_STEP &&
         h->input_index + 1 < h->input_count) ++h->input_index;
     h->outputs = r.outputs;
+    memcpy(h->io.output, r.words, sizeof r.words);
     return true;
 }
 static bool engine_debug(void*ctx, uint8_t op, uint16_t index, uint8_t*b, uint16_t*n)
@@ -571,7 +588,9 @@ TzEngine tz_host_engine(TzHost*h)
 }
 static void off(void*ctx)
 {
-    ((TzHost*)ctx)->outputs = 0;
+    TzHost *h = ctx;
+    h->outputs = 0;
+    memset(h->io.output, 0, sizeof h->io.output);
 }
 static void read_io(void*ctx, uint8_t*di, uint8_t*dout)
 {

@@ -3,6 +3,9 @@
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
 <context>
     <name>BlockLibrary</name>
+    <message><source>Exchange a 16-bit word with the device process image (channels 0 to 15).</source><translation>与设备过程映像交换一个 16 位字（通道 0 到 15）。</translation></message>
+    <message><source>Library plugins</source><translation>元件库插件</translation></message>
+
     <message><source>Firmware Blocks</source><translation>固件功能块</translation></message>
     <message><source>Digital input filter. PT is a constant delay, e.g. T#20ms.</source><translation>数字输入滤波器。PT 为固定延时，例如 T#20ms。</translation></message>
     <message>
@@ -1154,6 +1157,26 @@ Runtime is stopped; use Run to start.</source>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>Cannot downgrade driver %1.</source><translation>不能将驱动 %1 降级。</translation></message>
+    <message><source>Cannot move the driver to the backup directory.</source><translation>无法将驱动移至备份目录。</translation></message>
+    <message><source>Compatibility</source><translation>兼容性</translation></message>
+    <message><source>Disconnect the PLC and check project mode and saved connection settings.</source><translation>请断开 PLC，并检查项目模式和已保存的连接设置。</translation></message>
+    <message><source>Driver Manager</source><translation>驱动管理</translation></message>
+    <message><source>Driver Manager...</source><translation>驱动管理…</translation></message>
+    <message><source>Driver backup saved in %1</source><translation>驱动已备份到 %1</translation></message>
+    <message><source>Install or upgrade...</source><translation>安装或升级…</translation></message>
+    <message><source>Invalid driver</source><translation>无效驱动</translation></message>
+    <message><source>Location</source><translation>位置</translation></message>
+    <message><source>Mode</source><translation>模式</translation></message>
+    <message><source>This driver is used by the current project or a PLC connection.</source><translation>当前项目或 PLC 连接正在使用此驱动。</translation></message>
+    <message><source>Uninstall</source><translation>卸载</translation></message>
+    <message><source>Uninstall %1? A bundled version, if present, will become active.</source><translation>卸载 %1 吗？如果有内置版本，将恢复使用内置版本。</translation></message>
+    <message><source>Unsupported project mode</source><translation>不支持当前项目模式</translation></message>
+    <message><source>Unversioned</source><translation>未标明版本</translation></message>
+    <message><source>Valid</source><translation>有效</translation></message>
+    <message><source>Version</source><translation>版本</translation></message>
+    <message><source>Version %1 → %2</source><translation>版本 %1 → %2</translation></message>
+
     <message><source>View(&amp;V)</source><translation>视图(&amp;V)</translation></message>
     <message><source>Project(&amp;J)</source><translation>项目(&amp;J)</translation></message>
     <message><source>Build Active Resource</source><translation>构建当前资源</translation></message>

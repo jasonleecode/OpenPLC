@@ -1,6 +1,21 @@
 # 当前待办与优先级
 
-## 首要方向 · UCODE 模式（2026-12-15）
+## 2026-12-16 复核归档
+
+编号沿用本轮普通功能复核清单。实现与测量记录见[设备接口、通信和精简运行时](../docs/ucode-devices.md)。
+
+| 编号 | 已完成的软件工作 | 验证入口 |
+|---|---|---|
+| 10 | 驱动版本、安装升级、兼容检查、可恢复卸载 | driverPackage |
+| 16 | 减少表达式和固件输入的临时槽，缩小镜像及状态区 | resource_extended |
+| 17 | 独立 VM 设备上下文、字通道及 SmartSim AI/AO | smartSimDeviceWords |
+| 20 | 独立 MCU v6 库、离线驱动、交叉链接测量 | resource_cortex_m0、lpc824_budget.py |
+| 23 | Linux 扫描间隔、最大抖动、任务超时计数和 MCU 栈水位 | resource_vm、modbus、resource_cortex_m0 |
+| 26 | Linux Modbus TCP 回环服务端与 RTU 从站 | modbus |
+
+实体板卡、现场串口和最坏工况的测量保留在 R4d、R7 和 P2-02。架构与维护归档见 P1 和 P3。
+
+## 首要方向 · UCODE 模式（2026-12-16）
 
 后续编译器、SmartSim 和跨平台运行时开发以 UCODE 为主。ST、IL、LD、FBD、SFC 已支持编译子集，SmartSim 和 Linux Runtime 可加载同一份 `.tzr`。NCC 和 XCODE 继续维护，用于现有项目和逐周期结果对照。
 
@@ -100,7 +115,7 @@
 
 ## 既有任务与复核基线
 
-复核基线：2026-10-29 / 04f28a1；最近更新：2026-12-15。P0-01～07、P1-01、P1-04、P1-05、P1-06、P1-07 和 P1-08 已完成；本轮已修复专项检查新增的四个 P0，并通过编译、保存往返及仿真回归。证据见 [保存回归](../docs/editor-persistence.md)、[类型语义修复](../docs/editor-type-semantics.md) 和 [画图/图转 ST 检查](../docs/editor-graph-audit.md)。历史问题见 [逐项复盘](architectural-review.md)。
+复核基线：2026-10-29 / 04f28a1；最近更新：2026-12-16。P0-01～07、P1-01、P1-04、P1-05、P1-06、P1-07 和 P1-08 已完成；本轮已修复专项检查新增的四个 P0，并通过编译、保存往返及仿真回归。证据见 [保存回归](../docs/editor-persistence.md)、[类型语义修复](../docs/editor-type-semantics.md) 和 [画图/图转 ST 检查](../docs/editor-graph-audit.md)。历史问题见 [逐项复盘](architectural-review.md)。
 
 排序假设：先保证“编辑 → 保存 → 重开 → 编译 → PC 仿真”结果一致，再完成现有 Runtime 的连接、下载和真实 I/O，之后扩展平台及插件。P0 表示阻断这一开发闭环，不代表已发生生产事故。若下一阶段明确以某块真机为交付目标，应提前安排该目标的工具链、I/O 与硬件验收。
 
@@ -158,11 +173,9 @@
 | P0-02 | 场景、撤销栈和 XML 一致性 | 活动图元注册表与 undo/redo 同步；按逻辑端口保存连接；保存完整 FB 端口；SFC 后续已接入编辑（2026-11-04） | LD/FBD 增删、属性、移动、重连、多折点连线、撤销重做及保存重开通过；修改后的 LD、新画 FBD 经 matiec 编译并运行正确 |
 | P0-03 | 未保存状态与失败传播 | 文本/变量/图形编辑标脏；新建/打开/退出统一 Save/Discard/Cancel；保存失败中止 Build/仿真下载 | 自动化窗口测试覆盖标脏、取消、放弃、保存失败、另存取消、重开当前文件、项目切换；失败未继续构建/仿真 |
 
-## P1：基础行为正确且可重复验证
+## P1 已归档
 
-| ID | 待办 | 证据与影响 | 完成标准 |
-|---|---|---|---|
-| P1-03 | 本地测试环境可移植性 | 已新增生产模型/场景/窗口往返回归及 Qt CMake/CTest 入口；按用户要求移除 GitHub Actions，仓库仅管理代码；旧编译/仿真脚本仍硬编码 Qt 路径/库名 | 干净本机环境能安装并发现 Qt、构建 Editor，并手动运行 verify_persistence.sh 与编译/仿真回归；区分 PASS/FAIL/SKIP；保留真实 Qt TCP 客户端覆盖 |
+- [x] P1-03 编译和仿真测试通过 CMake 查找 Qt 6，复用 TiZiStgen，支持 QT_ROOT 和已有构建配置。已复测本机 TCP、编译及仿真流程。
 
 ## P2：补齐现有产品能力
 
@@ -174,11 +187,11 @@
 
 ## P3：扩展与维护
 
-- [ ] 编辑器插件接口和 Library 插件化：保留原始目标；入口仍为空。先确定扩展点、数据契约和生命周期，避免保存模型未稳定就冻结插件 API。
-- [ ] 随功能修改提取连接会话、构建服务、驱动管理、仿真符号表；不以文件行数为由先大范围重写。
-- [ ] 清理占位文件和未调用的旧 CodeGenerator，见 [check.md](check.md)。不能删除已投入使用的 ProjectManager/SmartSim。
+- [x] Library 声明式插件 API v1，支持按驱动过滤、热加载、移除和插入。
+- [x] 拆分构建、设备连接、驱动管理、下载和在线部署。提取 UcodeBuild，共用 DebugSymbols 和目标校验。
+- [x] 清理无引用的占位文件，旧 CodeGenerator 移到测试目录。新增 Beremiz 双样例往返保存、扩展保留和 ST 对照测试。
 - [ ] 按交付需求改进 matiec/平台工具分发；当前工具校验已可用。
-- [ ] 多协议扩展和高级语言特性由目标设备/项目需求驱动；Modbus 不是接通现有 TiZi Runtime 的前置条件。
+- [x] Linux Runtime 增加可选 Modbus TCP 服务端及 RTU 从站，保持 TiZi 编程协议独立。
 
 ## 本轮 Debug 已完成（2026-11-05）
 

@@ -1,11 +1,11 @@
 // CodeGenerator.cpp — FBD/LD 场景图 → C 代码生成器
 #include "CodeGenerator.h"
 
-#include "../../editor/items/ContactItem.h"
-#include "../../editor/items/CoilItem.h"
-#include "../../editor/items/FunctionBlockItem.h"
-#include "../../editor/items/VarBoxItem.h"
-#include "../../editor/items/WireItem.h"
+#include "../../src/editor/items/ContactItem.h"
+#include "../../src/editor/items/CoilItem.h"
+#include "../../src/editor/items/FunctionBlockItem.h"
+#include "../../src/editor/items/VarBoxItem.h"
+#include "../../src/editor/items/WireItem.h"
 
 #include <QList>
 #include <QDateTime>

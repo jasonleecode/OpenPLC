@@ -105,11 +105,15 @@ inline const QList<Definition>& firmware() {
           for (bool input : {true, false}) for (const auto& pin : QString(input ? ins : outs).split(' ')) \
               d.pin(input, pin.section(':',0,0), pin.section(':',1)); \
           d.category << "Firmware Blocks"; result << d; }
+#define TZ_FIRMWARE_DEVICE TZ_FIRMWARE_TYPED
 #include "../../../../runtime/include/tizi_firmware.def"
+#undef TZ_FIRMWARE_DEVICE
 #undef TZ_FIRMWARE_TYPED
 #undef TZ_FIRMWARE_BLOCK
         for (auto& d : result)
-            if (d.name == "TZ_DI_FILTER")
+            if (d.name == "TZ_IO_WORD")
+                d.comment = "Exchange a 16-bit word with the device process image (channels 0 to 15).";
+            else if (d.name == "TZ_DI_FILTER")
                 d.comment = "Digital input filter. PT is a constant delay, e.g. T#20ms.";
         return result;
     }();

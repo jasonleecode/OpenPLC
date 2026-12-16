@@ -1,0 +1,18 @@
+{
+  "name": "Cortex-M0 UCODE (offline)",
+  "version": "1.0.0",
+  "target_type": "Embedded",
+  "mode": "UCODE",
+  "arch": "ARM Cortex-M0",
+  "compiler": {
+    "ucode": {
+      "resource_format": 1,
+      "max_instruction_version": 6,
+      "max_image_bytes": 4096,
+      "max_state_bytes": 134,
+      "optimize": true,
+      "di_count": 4,
+      "do_count": 4
+    }
+  }
+}

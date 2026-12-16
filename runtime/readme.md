@@ -1,5 +1,7 @@
 # TiZi Runtime v2
 
+[设备与精简运行时](../docs/ucode-devices.md)涵盖 Linux Modbus TCP 服务端、RTU 从站、扫描统计及独立 MCU 静态库。
+
 Runtime 已拆为平台无关核心、执行后端和平台适配层。它不依赖 RT-Thread：Linux 使用 POSIX，LPC824 使用裸机主循环；其他 MCU/RTOS 可以实现同一组 `TzEngine` / `TzPlatform` 回调。
 
 **UCODE 模式是运行时后续开发的首要方向。** 当前通过 `-DTIZI_ENABLE_UCODE=ON` 启用，默认构建仍使用 NCC 和 XCODE。见 [Resource 文件格式](../docs/runtime-resource-v1.md)和 [UCODE 指令与跨架构验证](../docs/runtime-resource-r4.md)。

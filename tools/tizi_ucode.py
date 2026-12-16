@@ -586,7 +586,8 @@ class Frontend:
 
 
 class Backend:
-    def __init__(self, frontend, project, firmware):
+    def __init__(self, frontend, project, firmware, optimize=False):
+        self.optimize = optimize
         self.src = frontend
         self.firmware = firmware
         self.il_origin = None
@@ -793,6 +794,12 @@ class Backend:
                 raise expr.token.error("MOD requires integer operands")
             if kind == "BOOL" and op not in ("AND", "OR", "XOR"):
                 raise expr.token.error(f"invalid BOOL operation {op}")
+            # Keep the compound operand in the accumulator. Only commute a
+            # plain load: no reordering of faults, RTC reads or floating math.
+            if (self.optimize and right.args and not left.args and left.op not in ("TRUE","FALSE","RTC")
+                    and ((kind in INTEGERS and op in ("ADD","MUL")) or
+                         (kind == "BOOL" and op in ("AND","OR","XOR")))):
+                left, right = right, left
             # Expressions have no side effects. Spill a compound RHS before loading LHS.
             if right.args or right.op in ("TRUE", "FALSE"):
                 self.evaluate(right, kind)
@@ -855,6 +862,11 @@ class Backend:
                     area = BANK[scalar]
                     pins.extend((15 if area == "M" else BANKS.index(area), self.asm.slot(addr, area)))
                 for kind, expr in zip(expected["inputs"].values(), (stmt.value, *stmt.controls)):
+                    # TYPED_CALL samples all pins before writing any result.
+                    # Direct VM slots need no accumulator round-trip or scratch RAM.
+                    if self.optimize and not expr.args and expr.op in self.src.used and bank_name(expr.op) == BANK[kind]:
+                        pin(kind, self.operand(expr, kind))
+                        continue
                     self.evaluate(expr, kind)
                     slot = self.src.allocate(BANK[kind], stmt.token, "scratch")
                     self.emit("ST", slot)
@@ -1099,7 +1111,7 @@ def compile_st(source, *, di=4, do=4, image_limit=MAX_IMAGE, state_limit=MAX_STA
         Backend(deepcopy(front, {id(front.tokens): None}), project, firmware or {}).build()
         optimization = optimize_ir(front)
         check(front)
-    backend = Backend(front, project, firmware or {})
+    backend = Backend(front, project, firmware or {}, optimize)
     backend.build()
     if instruction_limit < 14:
         image_limit = min(LEGACY_IMAGE, image_limit)
